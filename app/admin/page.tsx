@@ -586,7 +586,7 @@ export default async function AdminPage({
           {demo && (
             <div className="demo-reset-panel">
               <h3>{en ? "Client demo data" : "Data demo klien"}</h3>
-              <p>{en ? "Restore seeded examples and the official 1,685-ticket venue inventory." : "Pulihkan contoh awal dan inventaris venue resmi 1.685 tiket."}</p>
+              <p>{en ? "Restore seeded examples and the official 985-ticket venue inventory." : "Pulihkan contoh awal dan inventaris venue resmi 985 tiket."}</p>
               <DemoReset locale={locale} />
             </div>
           )}
