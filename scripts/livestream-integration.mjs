@@ -91,14 +91,18 @@ try {
   assert.equal((await access(anonymous)).status, 401);
   const operator = await staff("STREAM_OPERATOR");
   const finance = await staff("FINANCE");
-  await finance.goto(base.origin + `/admin/livestream?query=${tag}`);
+  await finance.goto(base.origin + `/admin/livestream?query=${tag}`, {
+    waitUntil: "domcontentloaded",
+  });
   assert.doesNotMatch(
     await finance.locator("body").innerText(),
     new RegExp(mainEmail),
   );
 
   const page = await anonymous.newPage();
-  await page.goto(base.origin + "/livestream");
+  await page.goto(base.origin + "/livestream", {
+    waitUntil: "domcontentloaded",
+  });
   await page.locator('input[name="destination"]').fill(mainEmail);
   await page.locator("form button").click();
   await page.waitForURL("**/livestream?otp=1**");
@@ -114,6 +118,7 @@ try {
     "No real email should be sent",
   );
   const otp = jobs[0].payload.code;
+  console.log("Livestream OTP queued once for the eligible guest.");
   await page.locator('input[name="destination"]').fill(mainEmail);
   await page
     .locator('input[name="code"]')
@@ -173,7 +178,10 @@ try {
   const otherContext = otherSessionIdx === 0 ? otherGuest : concurrentGuest;
   const otherToken = fitsOne[otherSessionIdx].body.session;
 
-  await operator.goto(base.origin + `/admin/livestream?query=${tag}#buyers`);
+  console.log("Livestream session ownership and concurrency verified.");
+  await operator.goto(base.origin + `/admin/livestream?query=${tag}#buyers`, {
+    waitUntil: "domcontentloaded",
+  });
   const labels = await operator.locator("#buyers table").innerText();
   assert.match(labels, new RegExp("Guest " + tag));
   assert.match(labels, new RegExp("Repeat " + tag));
