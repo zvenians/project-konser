@@ -87,6 +87,7 @@ try {
       const image = document.querySelector(".qris-image-shell img");
       return image?.complete && image.naturalWidth === 1400;
     },
+    undefined,
     { timeout: 90000 },
   );
   assert.equal(
