@@ -7,7 +7,7 @@ export type TransactionRow = {
   source_type: "ORDER" | "DONATION";
   venue: boolean;
   livestream: boolean;
-  status: "REVIEW" | "PENDING" | "REJECTED" | "CONFIRMED" | "CLOSED";
+  status: "REVIEW" | "PENDING" | "REJECTED" | "CONFIRMED" | "REFUNDED" | "CLOSED";
   source_status: string;
   total: string;
   name: string | null;
@@ -35,6 +35,7 @@ function transactionRows(demo: boolean, id?: string) {
       CASE
         WHEN o.status='PAYMENT_REVIEW' AND p.status='SUBMITTED' THEN 'REVIEW'
         WHEN o.status='CONFIRMED' THEN 'CONFIRMED'
+        WHEN o.status='REFUNDED' THEN 'REFUNDED'
         WHEN o.status='PAYMENT_REJECTED' THEN 'REJECTED'
         WHEN o.status IN ('PENDING','PAYMENT_REVIEW') THEN 'PENDING'
         ELSE 'CLOSED'

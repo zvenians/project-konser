@@ -80,6 +80,7 @@ export default async function TransactionsPage({
                 "PENDING",
                 "CONFIRMED",
                 "REJECTED",
+                "REFUNDED",
                 "CLOSED",
                 "ALL",
               ] as const

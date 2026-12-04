@@ -12,7 +12,7 @@ Open `/admin/login` for staff access. Buyer checkout and ticket claims remain se
 
 ## Production
 
-- Back up the production database and confirm new `019`–`020` migrations against a sanitized snapshot before release. Migration 019 records canonical QRIS references without rewriting historical receipts. Migration 020 adds donation outbox support and dispatch state without changing verified payments.
+- Back up the production database and confirm new `019`–`020` migrations against a sanitized snapshot before release. Migration 019 records canonical QRIS references without rewriting historical receipts. Migration 020 adds donation outbox support and dispatch state without changing verified payments. Migration 021 restores the legacy refund status so refunded livestream orders can revoke access.
 - Confirm that preview and production databases, Blob stores, and provider settings are separate. Set all signing/authentication secrets only in the deployment environment.
 - Confirm the job recovery cadence separately from immediate dispatch. Approval schedules a scoped job after commit. The current daily Vercel cron is an emergency recovery sweep, not a guarantee of minute-level retries. If minute-level recovery is required, call the same protected cron endpoint from an approved scheduler with that cadence. See [Vercel cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing).
 - Obtain explicit release approval before pushing to `main`, running production migrations, or deploying. Check the deployed staff sign-in and guest checkout routes afterward without making a payment.

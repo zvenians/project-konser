@@ -35,6 +35,7 @@ export function parseTransactionFilters(params: TransactionSearch) {
       status === "PENDING" ||
       status === "CONFIRMED" ||
       status === "REJECTED" ||
+      status === "REFUNDED" ||
       status === "CLOSED"
         ? status
         : "REVIEW",
@@ -112,6 +113,7 @@ export const transactionLabels = {
     PENDING: "Menunggu pembayaran",
     CONFIRMED: "Terverifikasi",
     REJECTED: "Ditolak",
+    REFUNDED: "Dana dikembalikan",
     CLOSED: "Ditutup",
     ALL: "Semua",
   },
@@ -124,6 +126,7 @@ export const transactionLabels = {
     PENDING: "Awaiting payment",
     CONFIRMED: "Verified",
     REJECTED: "Rejected",
+    REFUNDED: "Refunded",
     CLOSED: "Closed",
     ALL: "All",
   },

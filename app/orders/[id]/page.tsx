@@ -97,6 +97,8 @@ export default async function OrderPage({
     ? en
       ? "Payment verified"
       : "Pembayaran terverifikasi"
+    : order.status === "REFUNDED"
+      ? (en ? "Payment refunded" : "Pembayaran dikembalikan")
     : closed
       ? en
         ? "Reservation closed"
