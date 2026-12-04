@@ -370,7 +370,7 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
     for (const [channel, recipient] of [["WHATSAPP", order.buyer_phone], ["EMAIL", order.buyer_email]]) {
       if (recipient) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},${channel},'ORDER_FULFILLMENT',${recipient}) ON CONFLICT(order_id,channel,kind,recipient) DO NOTHING`;
     }
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json(payment)})`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
   });
   if (payment) after(async () => {
     await processDeliveryJobs(3, { orderId: id }).catch(() => console.error("Order delivery will retry from outbox"));
@@ -412,7 +412,7 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
       VALUES (${payment.bankReference},${payment.receivedAmount},'DONATION',${id},${admin.id},${payment.paidAt})`;
     await tx`UPDATE donations SET status='VERIFIED',bank_reference=${payment.bankReference},verified_by=${admin.id},verified_at=now() WHERE id=${id}`;
     await enqueueDonationDelivery(tx, id);
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${tx.json(payment)})`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
   });
   if (payment) after(async () => {
     await processDeliveryJobs(3, { donationId: id }).catch(() => console.error("Donation delivery will retry from outbox"));
