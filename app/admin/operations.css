@@ -1,0 +1,58 @@
+
+.ops-shell {
+  --ops-line: color-mix(in srgb, currentColor 18%, transparent);
+  width: min(100%, 1640px);
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(13rem, 16rem) minmax(0, 1fr);
+  min-height: 100svh;
+  gap: clamp(1rem, 3vw, 3rem);
+}
+.ops-sidebar {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  height: 100svh;
+  overflow-y: auto;
+  padding: 1.75rem 1.1rem;
+  border-inline-end: 1px solid var(--ops-line);
+}
+.ops-brand { display: grid; gap: .4rem; }
+.ops-brand span { font-size: .68rem; letter-spacing: .16em; color: var(--gold); }
+.ops-brand strong { font-size: 1.1rem; }
+.ops-sidebar nav { display: grid; gap: .25rem; }
+.ops-sidebar nav a { display: block; padding: .65rem .7rem; border-inline-start: 2px solid transparent; text-decoration: none; }
+.ops-sidebar nav a:hover, .ops-sidebar nav a[aria-current=page] { background: color-mix(in srgb, currentColor 8%, transparent); }
+.ops-sidebar nav a[aria-current=page] { border-inline-start-color: var(--gold); }
+.ops-user { margin-top: auto; display: grid; gap: .7rem; }
+.ops-user strong { overflow-wrap: anywhere; }
+.ops-content { min-width: 0; padding: 1.65rem clamp(1rem, 3vw, 3rem) 2.5rem 0; }
+.ops-crumb { font-size: .8rem; margin-bottom: 1.4rem; }
+.ops-content .admin-dashboard { display: block; width: 100%; max-width: none; margin: 0; padding: 0; min-width: 0; }
+.ops-content .admin-dashboard > * { grid-column: auto; }
+.ops-content .dashboard-section { margin-block: 1.35rem; }
+.ops-page > h1 { font-size: clamp(2rem, 4vw, 3.25rem); margin-block: 0 1rem; line-height: 1.05; }
+.ops-login { width: min(100% - 2rem, 34rem); margin: 5vh auto; }
+.ops-login .eyebrow { margin-top: 2rem; }
+.ops-login form { margin-block: 1rem; }
+.ops-skip { position: fixed; z-index: 50; top: -5rem; left: .5rem; padding: .65rem; background: #181816; color: #fff; }
+.ops-skip:focus { top: .5rem; }
+.ops-links { display: flex; flex-wrap: wrap; gap: 1rem; }
+.ops-loading { display: grid; gap: 1rem; padding: 1rem; }
+.ops-loading span { display: block; height: 2rem; border-radius: .4rem; background: color-mix(in srgb, currentColor 12%, transparent); }
+.ops-loading span:first-child { width: 45%; }
+
+@media (max-width: 760px) {
+  .ops-shell { display: block; }
+  .ops-sidebar { position: static; height: auto; border-inline-end: 0; border-bottom: 1px solid var(--ops-line); padding: .85rem 1rem; gap: .7rem; }
+  .ops-sidebar nav { display: flex; flex-wrap: wrap; gap: .3rem; }
+  .ops-sidebar nav a { padding: .4rem .45rem; font-size: .82rem; }
+  .ops-user { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; font-size: .8rem; }
+  .ops-content { padding: 1rem 1rem 2rem; }
+}
+
+.ops-status-note { display: block; max-width: 18rem; }
+.ops-page .metric-grid a { display: grid; gap: .45rem; text-decoration: none; }

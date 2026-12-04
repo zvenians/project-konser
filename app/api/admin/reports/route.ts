@@ -25,10 +25,11 @@ export async function GET(request: Request) {
         "status",
         "total",
         "payment_reference",
-        "bank_reference",
+        "qris_reference",
+        "merchant_paid_at",
       ];
       rows =
-        await db()`SELECT o.id,o.created_at,coalesce(u.name,o.buyer_name) AS buyer,coalesce(u.email,o.buyer_email) AS email,o.buyer_phone AS whatsapp,o.status,o.total,o.payment_reference,br.bank_reference FROM orders o LEFT JOIN users u ON u.id=o.user_id LEFT JOIN bank_receipts br ON br.source_type='ORDER' AND br.source_id=o.id WHERE o.is_demo=${demo} ORDER BY o.created_at DESC`;
+        await db()`SELECT o.id,o.created_at,coalesce(u.name,o.buyer_name) AS buyer,coalesce(u.email,o.buyer_email) AS email,o.buyer_phone AS whatsapp,o.status,o.total,o.payment_reference,br.bank_reference AS qris_reference,br.merchant_paid_at FROM orders o LEFT JOIN users u ON u.id=o.user_id LEFT JOIN bank_receipts br ON br.source_type='ORDER' AND br.source_id=o.id WHERE o.is_demo=${demo} ORDER BY o.created_at DESC`;
     } else if (kind === "venue" || kind === "livestream") {
       headers = [
         "order_id",
@@ -58,10 +59,11 @@ export async function GET(request: Request) {
         "amount",
         "contribution_tier",
         "payment_reference",
-        "bank_reference",
+        "qris_reference",
+        "merchant_paid_at",
       ];
       rows =
-        await db()`SELECT id,created_at,donor_name,donor_phone,donor_email,anonymous,status,amount,contribution_tier,payment_reference,bank_reference FROM donations WHERE is_demo=${demo} ORDER BY created_at DESC`;
+        await db()`SELECT d.id,d.created_at,d.donor_name,d.donor_phone,d.donor_email,d.anonymous,d.status,d.amount,d.contribution_tier,d.payment_reference,coalesce(br.bank_reference,d.bank_reference) AS qris_reference,br.merchant_paid_at FROM donations d LEFT JOIN bank_receipts br ON br.source_type='DONATION' AND br.source_id=d.id WHERE d.is_demo=${demo} ORDER BY d.created_at DESC`;
     } else
       return NextResponse.json(
         { error: "Jenis laporan tidak dikenal." },

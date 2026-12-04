@@ -10,5 +10,5 @@ const grants: Record<StaffRole, ReadonlySet<StaffCapability>> = {
 };
 
 export function hasCapability(role: string, capability: StaffCapability) {
-  return role in grants && grants[role as StaffRole].has(capability);
+  return Object.hasOwn(grants, role) && grants[role as StaffRole].has(capability);
 }

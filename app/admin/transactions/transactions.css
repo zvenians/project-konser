@@ -1,0 +1,77 @@
+.qris-admin-transactions .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: 1rem;
+}
+
+.qris-admin-transactions table {
+  width: 100%;
+  min-width: 38rem;
+  border-collapse: collapse;
+}
+
+.qris-admin-transactions th,
+.qris-admin-transactions td {
+  padding: 0.8rem;
+  text-align: start;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.qris-admin-transactions tr:target {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+
+.qris-admin-transactions td a {
+  display: inline-grid;
+  gap: 0.2rem;
+}
+
+.qris-admin-transactions .transaction-ref {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.qris-review-facts,
+.qris-review-form {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  margin-block: 1rem;
+}
+
+.qris-review-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.qris-review-facts dt {
+  opacity: 0.8;
+  font-size: 0.82rem;
+}
+
+.qris-proof-preview {
+  max-width: 100%;
+  max-height: 32rem;
+  overflow: auto;
+  margin-block: 0.8rem 1.5rem;
+}
+
+.qris-proof-preview img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  min-height: 4rem;
+  margin-block: 0.5rem;
+}
+
+.qris-proof-preview img.is-zoomed {
+  width: 140%;
+  max-width: none;
+}
+
+.qris-review-form > .check,
+.qris-review-form > button,
+.qris-review-form > label:has(textarea) {
+  grid-column: 1 / -1;
+}

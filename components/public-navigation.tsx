@@ -65,7 +65,7 @@ export function PublicNavigation({ locale = "id" }: { locale?: Locale }) {
         <div className="event-nav-actions">
           <LanguageSwitcher locale={locale} />
           <Link className="nav-account" href="/claim-ticket">
-            {locale === "id" ? "Claim Ticket" : "Claim Ticket"}
+            {locale === "id" ? "Klaim tiket" : "Claim tickets"}
           </Link>
           <Link className="nav-buy" href="/#tickets">
             {locale === "id" ? "Beli tiket" : "Get tickets"}

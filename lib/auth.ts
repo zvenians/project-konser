@@ -10,7 +10,7 @@ const digest = (token: string) =>
 
 export async function currentUser() {
   const token = (await cookies()).get("sof_session")?.value;
-  if (!token || !process.env.DATABASE_URL) return null;
+  if (!token) return null;
   const demo = demoModeEnabled();
   const [user] =
     await db()`SELECT u.id,u.name,u.email,u.role,u.is_demo FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=${digest(token)} AND s.expires_at>now() AND u.is_demo=${demo}`;
@@ -50,15 +50,18 @@ export async function requireStreamOperator() {
   return user;
 }
 
-export async function createSession(userId: string) {
+export async function createSession(userId: string, expected?: { role: string; passwordHash: string }) {
   const token = randomBytes(32).toString("base64url");
-  await db().begin(async (tx) => {
-    const [user] = await tx`SELECT is_demo,role FROM users WHERE id=${userId} FOR UPDATE`;
+  const created = await db().begin(async (tx) => {
+    const [user] = await tx`SELECT is_demo,role,password_hash FROM users WHERE id=${userId} FOR UPDATE`;
     if (!user) throw new Error("Akun tidak ditemukan.");
+    if (expected && (user.role !== expected.role || user.password_hash !== expected.passwordHash)) return false;
     if (user.is_demo && user.role === "CUSTOMER")
       await tx`DELETE FROM sessions WHERE user_id=${userId}`;
     await tx`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES (${digest(token)},${userId},now()+interval '7 days')`;
+    return true;
   });
+  if (!created) return false;
   (await cookies()).set("sof_session", token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -66,11 +69,12 @@ export async function createSession(userId: string) {
     path: "/",
     maxAge: 604800,
   });
+  return true;
 }
 
 export async function endSession() {
   const token = (await cookies()).get("sof_session")?.value;
-  if (token && process.env.DATABASE_URL)
+  if (token)
     await db()`DELETE FROM sessions WHERE token_hash=${digest(token)}`;
   (await cookies()).delete("sof_session");
 }

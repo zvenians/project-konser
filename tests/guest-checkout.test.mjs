@@ -12,11 +12,11 @@ test("guest checkout collects required contact details without customer login", 
 });
 
 test("claim OTPs are scoped, expiring, single use and attempt limited", async () => {
-  const actions = await readFile(new URL("../app/actions.ts", import.meta.url), "utf8");
+  const actions = await readFile(new URL("../lib/claim-actions.ts", import.meta.url), "utf8");
   assert.match(actions, /now\(\)\+interval '5 minutes'/);
   assert.match(actions, /otp\.attempts >= 5/);
   assert.match(actions, /UPDATE claim_otps SET used_at=now\(\)/);
-  assert.match(actions, /sof_claim/);
+  assert.match(actions, /claimCookieName\(values\.scope\)/);
 });
 
 test("Midtrans webhook verifies signature, server status and exact amount", async () => {
@@ -44,7 +44,7 @@ test("success modal exposes ticket downloads, delivery state and livestream acti
 });
 
 test("claim flow has persistent throttling, atomic verification and no public demo OTP", async () => {
-  const actions = await readFile(new URL("../app/actions.ts", import.meta.url), "utf8");
+  const actions = await readFile(new URL("../lib/claim-actions.ts", import.meta.url), "utf8");
   const claim = await readFile(new URL("../app/claim-ticket/page.tsx", import.meta.url), "utf8");
   const livestream = await readFile(new URL("../app/livestream/page.tsx", import.meta.url), "utf8");
   assert.match(actions, /claim_rate_limits/);
@@ -54,16 +54,18 @@ test("claim flow has persistent throttling, atomic verification and no public de
   assert.doesNotMatch(claim + livestream, /Kode simulasi/);
 });
 
-test("delivery worker supports WhatsApp documents, Brevo attachments and bounded retries", async () => {
+test("delivery worker uses private WhatsApp links, Brevo attachments and bounded retries", async () => {
   const worker = await readFile(new URL("../lib/delivery-worker.ts", import.meta.url), "utf8");
   const providers = await readFile(new URL("../lib/providers.ts", import.meta.url), "utf8");
-  assert.match(worker, /sendDocument/);
+  assert.match(worker, /sendTemplate/);
+  assert.match(worker, /createTicketDownloadToken/);
+  assert.doesNotMatch(worker, /sendDocument/);
   assert.match(worker, /attachments/);
   assert.match(worker, /attempts<5/);
   assert.match(providers, /api\.brevo\.com\/v3\/smtp\/email/);
 });
 
-test("livestream heartbeat is tied to entitlement and verified claim session", async () => {
+test("livestream access is tied to entitlement and verified claim session", async () => {
   const route = await readFile(new URL("../app/api/livestream/access/route.ts", import.meta.url), "utf8");
   assert.match(route, /claim_session_id/);
   assert.match(route, /e\.active=true/);

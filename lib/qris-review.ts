@@ -1,0 +1,130 @@
+export type TransactionSearch = Record<string, string | string[] | undefined>;
+
+function first(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function validDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000"))
+    return false;
+  const date = new Date(value + "T00:00:00Z");
+  return (
+    Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value
+  );
+}
+
+export function parseTransactionFilters(params: TransactionSearch) {
+  const q = (first(params.q) ?? "").trim().slice(0, 100);
+  const kind = first(params.kind);
+  const status = first(params.status);
+  const from = first(params.from) ?? "";
+  const to = first(params.to) ?? "";
+  const page = first(params.page) ?? "";
+  const cursor = first(params.cursor) ?? "";
+  return {
+    q,
+    cursor: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(cursor)
+      ? cursor
+      : "",
+    kind:
+      kind === "VENUE" || kind === "LIVESTREAM" || kind === "DONATION"
+        ? kind
+        : "ALL",
+    status:
+      status === "ALL" ||
+      status === "PENDING" ||
+      status === "CONFIRMED" ||
+      status === "REJECTED" ||
+      status === "CLOSED"
+        ? status
+        : "REVIEW",
+    from: validDate(from) ? from : "",
+    to: validDate(to) ? to : "",
+    sort: first(params.sort) === "oldest" ? "oldest" : "newest",
+    page: /^\d{1,5}$/.test(page) ? Math.max(1, Number(page)) : 1,
+  };
+}
+
+export function transactionFilterQuery(
+  filters: ReturnType<typeof parseTransactionFilters>,
+) {
+  const params = new URLSearchParams({
+    q: filters.q,
+    cursor: filters.cursor,
+    kind: filters.kind,
+    status: filters.status,
+    from: filters.from,
+    to: filters.to,
+    sort: filters.sort,
+    page: String(filters.page),
+  });
+  for (const [key, value] of [...params]) if (!value) params.delete(key);
+  return params.toString();
+}
+
+type ReviewErrorCode =
+  | "INVALID_AMOUNT"
+  | "INVALID_REFERENCE"
+  | "INVALID_TIME"
+  | "UNCONFIRMED"
+  | "INVALID_REASON"
+  | "AMOUNT_MISMATCH"
+  | "ALREADY_REVIEWED"
+  | "DUPLICATE_REFERENCE"
+  | "STOCK_CONFLICT";
+export class QrisReviewError extends Error {
+  constructor(code: ReviewErrorCode) {
+    super(code);
+  }
+}
+
+export function parseMerchantPayment(form: FormData, now = Date.now()) {
+  const amount = String(form.get("receivedAmount") ?? "").trim();
+  const reference = String(form.get("qrisReference") ?? "").trim();
+  const time = String(form.get("merchantPaidAt") ?? "");
+  if (!/^[1-9][0-9]{0,11}$/.test(amount))
+    throw new QrisReviewError("INVALID_AMOUNT");
+  if (
+    !/^[A-Za-z0-9 ._/-]{4,100}$/.test(reference) ||
+    reference.replace(/[^a-z0-9]/gi, "").length < 4
+  )
+    throw new QrisReviewError("INVALID_REFERENCE");
+  if (
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ||
+    !validDate(time.slice(0, 10))
+  )
+    throw new QrisReviewError("INVALID_TIME");
+  const paidAt = new Date(time + ":00+07:00");
+  if (paidAt.valueOf() >= now + 60_000)
+    throw new QrisReviewError("INVALID_TIME");
+  if (form.get("merchantConfirmed") !== "on")
+    throw new QrisReviewError("UNCONFIRMED");
+  return { receivedAmount: Number(amount), bankReference: reference, paidAt };
+}
+
+export const transactionLabels = {
+  id: {
+    VENUE: "Tiket fisik",
+    LIVESTREAM: "Livestream",
+    MIXED: "Tiket fisik + livestream",
+    DONATION: "Donasi",
+    REVIEW: "Perlu verifikasi",
+    PENDING: "Menunggu pembayaran",
+    CONFIRMED: "Terverifikasi",
+    REJECTED: "Ditolak",
+    CLOSED: "Ditutup",
+    ALL: "Semua",
+  },
+  en: {
+    VENUE: "Venue tickets",
+    LIVESTREAM: "Livestream",
+    MIXED: "Venue + livestream",
+    DONATION: "Donation",
+    REVIEW: "Needs review",
+    PENDING: "Awaiting payment",
+    CONFIRMED: "Verified",
+    REJECTED: "Rejected",
+    CLOSED: "Closed",
+    ALL: "All",
+  },
+} as const;

@@ -5,6 +5,7 @@ import "./concert.css";
 import { getLocale } from "@/lib/i18n";
 import { PublicNavigation } from "@/components/public-navigation";
 import { demoModeEnabled } from "@/lib/demo-config";
+import { PublicChrome } from "@/components/public-chrome";
 import { SmoothScroll } from "@/components/smooth-scroll";
 import { InterfaceFeedback } from "@/components/interface-feedback";
 
@@ -37,6 +38,7 @@ export default async function Layout({ children }: { children: ReactNode }) {
   return (
     <html lang={locale} data-scroll-behavior="smooth">
       <body>
+        <PublicChrome>
         <SmoothScroll />
         <InterfaceFeedback locale={locale} />
         {demo && (
@@ -50,6 +52,7 @@ export default async function Layout({ children }: { children: ReactNode }) {
           </div>
         )}
         <PublicNavigation locale={locale} />
+        </PublicChrome>
         {children}
       </body>
     </html>

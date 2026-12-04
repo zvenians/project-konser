@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { chromium } from "playwright";
+import postgres from "postgres";
+import { browserLaunchOptions } from "./browser-launch.mjs";
+
+const base = new URL(process.env.APP_URL || "http://127.0.0.1:3190");
+const database = new URL(process.env.DATABASE_URL || "");
+assert.equal(base.hostname, "127.0.0.1");
+assert.equal(database.hostname, "127.0.0.1");
+assert.ok(
+  ["/sof_operations_test", "/sof_livestream_test"].includes(database.pathname),
+);
+const sql = postgres(database.href);
+const browser = await chromium.launch(browserLaunchOptions());
+const tag = randomUUID();
+const mainEmail = `guest-${tag}@example.test`;
+const otherEmail = `other-${tag}@example.test`;
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+const orderIds = [];
+const staffIds = [];
+const buyerContexts = [];
+let eventId;
+let classId;
+
+async function order(name, email, status = "CONFIRMED") {
+  const [o] =
+    await sql`INSERT INTO orders(idempotency_key,buyer_name,buyer_email,total,status,expires_at)
+    VALUES (${randomUUID()},${name},${email},100000,${status},now()+interval '1 hour') RETURNING id`;
+  orderIds.push(o.id);
+  await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price) VALUES (${o.id},${classId},1,100000)`;
+  const [e] =
+    await sql`INSERT INTO stream_entitlements(event_id,order_id,active)
+    VALUES (${eventId},${o.id},${status === "CONFIRMED"}) RETURNING id`;
+  return { orderId: o.id, entitlementId: e.id };
+}
+
+async function staff(role) {
+  const ctx = await browser.newContext();
+  ctx.setDefaultTimeout(90_000);
+  const token = randomUUID();
+  const [user] = await sql`INSERT INTO users(name,email,password_hash,role)
+    VALUES (${role},${`${role}-${tag}@example.test`},'unused',${role}) RETURNING id`;
+  staffIds.push(user.id);
+  await sql`INSERT INTO sessions VALUES (${hash(token)},${user.id},now()+interval '1 hour')`;
+  await ctx.addCookies([
+    { name: "sof_session", value: token, url: base.origin },
+  ]);
+  return ctx.newPage();
+}
+
+async function guest() {
+  const context = await browser.newContext();
+  context.setDefaultTimeout(90_000);
+  buyerContexts.push(context);
+  return context;
+}
+
+async function claim(context, email) {
+  const token = randomUUID();
+  await sql`INSERT INTO claim_sessions(token_hash,destination_hash,scope,expires_at)
+    VALUES (${hash(token)},${hash(email)},'LIVESTREAM',now()+interval '6 hours')`;
+  await context.addCookies([
+    { name: "sof_stream_claim", value: token, url: base.origin },
+  ]);
+}
+
+async function access(context, body = {}) {
+  const response = await context.request.post(
+    base.origin + "/api/livestream/access",
+    { data: body },
+  );
+  return {
+    status: response.status(),
+    body: await response.json(),
+    cache: response.headers()["cache-control"],
+  };
+}
+
+try {
+  const [ticketClass] =
+    await sql`SELECT id,event_id FROM ticket_classes WHERE mode='LIVESTREAM' LIMIT 1`;
+  classId = ticketClass.id;
+  eventId = ticketClass.event_id;
+  const main = await order("Guest " + tag, mainEmail);
+  const duplicate = await order("Repeat " + tag, mainEmail);
+  const other = await order("Other " + tag, otherEmail);
+  await order("Pending " + tag, `pending-${tag}@example.test`, "PENDING");
+
+  const anonymous = await guest();
+  assert.equal((await access(anonymous)).status, 401);
+  const operator = await staff("STREAM_OPERATOR");
+  const finance = await staff("FINANCE");
+  await finance.goto(base.origin + `/admin/livestream?query=${tag}`);
+  assert.doesNotMatch(
+    await finance.locator("body").innerText(),
+    new RegExp(mainEmail),
+  );
+
+  const page = await anonymous.newPage();
+  await page.goto(base.origin + "/livestream");
+  await page.locator('input[name="destination"]').fill(mainEmail);
+  await page.locator("form button").click();
+  await page.waitForURL("**/livestream?otp=1**");
+  const jobs =
+    await sql`SELECT payload,status FROM delivery_jobs WHERE recipient=${mainEmail} AND kind='LIVESTREAM_OTP'`;
+  assert.equal(
+    jobs.length,
+    1,
+    "OTP must not be repeated for multiple orders sharing one email",
+  );
+  assert.ok(
+    ["PENDING", "SIMULATED"].includes(jobs[0].status),
+    "No real email should be sent",
+  );
+  const otp = jobs[0].payload.code;
+  await page.locator('input[name="destination"]').fill(mainEmail);
+  await page
+    .locator('input[name="code"]')
+    .fill(otp === "000000" ? "111111" : "000000");
+  await page.locator("form button").click();
+  await page.waitForURL("**invalid=1");
+  await page.locator('input[name="destination"]').fill(mainEmail);
+  await page.locator('input[name="code"]').fill(otp);
+  await page.locator("form button").click();
+  await page.waitForURL(base.origin + "/livestream");
+  await page.getByText(/Akses terverifikasi|Access verified/).waitFor();
+  const cookies = await anonymous.cookies();
+  assert.ok(
+    cookies.some(
+      (cookie) => cookie.name === "sof_stream_claim" && cookie.httpOnly,
+    ),
+  );
+  const [session] =
+    await sql`SELECT expires_at FROM claim_sessions WHERE token_hash=${hash(cookies.find((cookie) => cookie.name === "sof_stream_claim").value)}`;
+  assert.ok(
+    new Date(session.expires_at).getTime() - Date.now() > 5 * 60 * 60 * 1000,
+  );
+  const mainToken = await page.evaluate(() =>
+    sessionStorage.getItem("sof_stream_session"),
+  );
+  const renewal = await access(anonymous, { session: mainToken });
+  assert.equal(renewal.status, 200);
+  assert.equal(renewal.cache, "private, no-store");
+  assert.equal(renewal.body.config.videoId, undefined);
+  assert.equal(renewal.body.playback, null);
+  await page.close();
+
+  const second = await guest();
+  await claim(second, mainEmail);
+  assert.equal((await access(second)).body.error, "SESSION_LIMIT_REACHED");
+  const moved = await access(second, { takeover: true });
+  assert.equal(moved.status, 200);
+  assert.equal(
+    (await access(anonymous, { session: mainToken })).body.error,
+    "SESSION_ENDED",
+  );
+  assert.equal(
+    (await access(anonymous, { session: moved.body.session })).body.error,
+    "SESSION_ENDED",
+  );
+
+  const otherGuest = await guest();
+  const concurrentGuest = await guest();
+  await claim(otherGuest, otherEmail);
+  await claim(concurrentGuest, otherEmail);
+  const fitsOne = await Promise.all([
+    access(otherGuest),
+    access(concurrentGuest),
+  ]);
+  assert.deepEqual(fitsOne.map((result) => result.status).sort(), [200, 409]);
+  const otherSessionIdx = fitsOne.findIndex((result) => result.status === 200);
+  const otherContext = otherSessionIdx === 0 ? otherGuest : concurrentGuest;
+  const otherToken = fitsOne[otherSessionIdx].body.session;
+
+  await operator.goto(base.origin + `/admin/livestream?query=${tag}#buyers`);
+  const labels = await operator.locator("#buyers table").innerText();
+  assert.match(labels, new RegExp("Guest " + tag));
+  assert.match(labels, new RegExp("Repeat " + tag));
+  assert.match(labels, new RegExp("Other " + tag));
+  assert.doesNotMatch(labels, new RegExp("Pending " + tag));
+  const sessions = await operator.locator("#sessions").innerText();
+  assert.match(sessions, new RegExp(mainEmail));
+  assert.match(sessions, new RegExp(otherEmail));
+  const row = operator.locator("#buyers tbody tr", { hasText: "Guest " + tag });
+  await row.locator("button").click();
+  await operator.waitForURL("**saved=revoked#buyers");
+  const [revoked] =
+    await sql`SELECT active,revoked_at FROM stream_entitlements WHERE id=${main.entitlementId}`;
+  assert.equal(revoked.active, false);
+  assert.ok(revoked.revoked_at);
+  assert.equal(
+    (await access(second, { session: moved.body.session })).body.error,
+    "SESSION_ENDED",
+  );
+  const [stillValid] =
+    await sql`SELECT active FROM stream_entitlements WHERE id=${duplicate.entitlementId}`;
+  assert.equal(stillValid.active, true);
+  assert.equal(
+    (await access(otherContext, { session: otherToken })).status,
+    200,
+  );
+
+  await sql`UPDATE orders SET status='REFUNDED' WHERE id=${other.orderId}`;
+  assert.equal(
+    (await access(otherContext, { session: otherToken })).body.error,
+    "LIVESTREAM_ENTITLEMENT_REQUIRED",
+  );
+  const [revokedAfterRefund] =
+    await sql`SELECT active FROM stream_entitlements WHERE id=${other.entitlementId}`;
+  assert.equal(revokedAfterRefund.active, false);
+  console.log(
+    "Livestream E2E passed: guest OTP, entitlement scope, parallel sessions, transfer, operator access and refund revocation.",
+  );
+} finally {
+  await browser.close();
+  await sql.begin(async (tx) => {
+    await tx`DELETE FROM delivery_jobs WHERE order_id=ANY(${orderIds}::uuid[])`;
+    await tx`DELETE FROM stream_viewer_sessions WHERE entitlement_id IN (SELECT id FROM stream_entitlements WHERE order_id=ANY(${orderIds}::uuid[]))`;
+    await tx`DELETE FROM claim_sessions WHERE destination_hash=ANY(${[hash(mainEmail), hash(otherEmail)]}::text[])`;
+    await tx`DELETE FROM claim_otps WHERE destination_hash=ANY(${[hash(mainEmail), hash(otherEmail)]}::text[])`;
+    await tx`DELETE FROM audit_logs WHERE actor_id=ANY(${staffIds}::uuid[]) OR (action='STREAM_SESSION_TAKEOVER' AND details->>'guest'='true' AND details->>'fixture'=${tag})`;
+    await tx`DELETE FROM stream_entitlements WHERE order_id=ANY(${orderIds}::uuid[])`;
+    await tx`DELETE FROM order_items WHERE order_id=ANY(${orderIds}::uuid[])`;
+    await tx`DELETE FROM orders WHERE id=ANY(${orderIds}::uuid[])`;
+    await tx`DELETE FROM sessions WHERE user_id=ANY(${staffIds}::uuid[])`;
+    await tx`DELETE FROM users WHERE id=ANY(${staffIds}::uuid[])`;
+  });
+  await sql.end();
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Camera, ScanLine } from "lucide-react";
 import type { Locale } from "@/lib/i18n";
 
@@ -8,32 +9,66 @@ type Detector = {
   detect(source: HTMLVideoElement): Promise<Array<{ rawValue: string }>>;
 };
 
-export function DemoCheckIn({ locale }: { locale: Locale }) {
+const results: Record<string, [string, string]> = {
+  SUCCESS: ["Check-in berhasil. Tiket diterima.", "Check-in complete. Ticket accepted."],
+  INVALID: ["Kode tiket tidak dikenal.", "Ticket code not found."],
+  ALREADY_USED: ["Tiket sudah digunakan untuk masuk.", "This ticket has already been used."],
+  DENIED: ["Tiket tidak memiliki pesanan aktif.", "This ticket has no active order."],
+  FORBIDDEN: ["Akses ditolak.", "Access denied."],
+};
+
+export function DemoCheckIn({ locale, demo = true }: { locale: Locale; demo?: boolean }) {
   const en = locale === "en";
+  const router = useRouter();
   const [barcode, setBarcode] = useState("");
   const [message, setMessage] = useState("");
   const [camera, setCamera] = useState(false);
+  const [pending, setPending] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
+  const submitting = useRef(false);
+  const stopCamera = useCallback(() => {
+    stream.current?.getTracks().forEach((track) => track.stop());
+    stream.current = null;
+    setCamera(false);
+  }, []);
 
-  const validate = useCallback(async (value = barcode) => {
-    setMessage(en ? "Validating…" : "Memvalidasi…");
-    const response = await fetch("/api/admin/check-in", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ barcode: value }),
-    });
-    const result = await response.json();
-    setMessage(result.message);
-  }, [barcode, en]);
+  const validate = useCallback(async (value: string) => {
+    if (submitting.current || value.trim().length < 3) return;
+    submitting.current = true;
+    setPending(true);
+    setMessage(en ? "Validating." : "Memvalidasi.");
+    try {
+      const response = await fetch("/api/admin/check-in", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ barcode: value }),
+      });
+      const result = await response.json();
+      setMessage(results[result.code]?.[en ? 1 : 0] ?? (en ? "Could not validate this ticket." : "Tiket tidak berhasil diperiksa."));
+      if (response.ok && result.code === "SUCCESS") {
+        setBarcode("");
+        router.refresh();
+      }
+    } catch {
+      setMessage(en ? "Network error. Try again." : "Koneksi bermasalah. Coba lagi.");
+    } finally {
+      setPending(false);
+      submitting.current = false;
+    }
+  }, [en, router]);
 
   async function startCamera() {
     if (!("BarcodeDetector" in window) || !navigator.mediaDevices?.getUserMedia) {
-      setMessage(en ? "Camera scanning is not supported in this browser. Use manual entry." : "Pemindaian kamera tidak didukung browser ini. Gunakan input manual.");
+      setMessage(en ? "Camera scanning is not supported in this browser. Use manual entry." : "Browser ini tidak mendukung pemindaian kamera. Masukkan kode secara manual.");
       return;
     }
-    stream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-    setCamera(true);
+    try {
+      stream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      setCamera(true);
+    } catch {
+      setMessage(en ? "Camera unavailable. Allow camera access or enter the code manually." : "Kamera tidak tersedia. Izinkan akses kamera atau masukkan kode secara manual.");
+    }
   }
 
   useEffect(() => {
@@ -41,38 +76,41 @@ export function DemoCheckIn({ locale }: { locale: Locale }) {
     video.current.srcObject = stream.current;
     const DetectorClass = (window as unknown as { BarcodeDetector: new (options: { formats: string[] }) => Detector }).BarcodeDetector;
     const detector = new DetectorClass({ formats: ["qr_code"] });
+    let active = true;
+    let detecting = false;
     const timer = window.setInterval(async () => {
-      if (!video.current) return;
+      if (!active || detecting || !video.current) return;
+      detecting = true;
       const [found] = await detector.detect(video.current).catch(() => []);
-      if (found?.rawValue) {
+      detecting = false;
+      if (active && found?.rawValue) {
+        active = false;
         setBarcode(found.rawValue);
-        window.clearInterval(timer);
-        stream.current?.getTracks().forEach((track) => track.stop());
-        setCamera(false);
+        stopCamera();
         await validate(found.rawValue);
       }
-    }, 600);
-    return () => window.clearInterval(timer);
-  }, [camera, validate]);
+    }, 500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [camera, stopCamera, validate]);
 
   useEffect(() => () => stream.current?.getTracks().forEach((track) => track.stop()), []);
 
   return (
-    <div className="panel admin-form demo-checkin" data-demo-checkin>
+    <form className="panel admin-form demo-checkin" data-demo-checkin={demo || undefined} onSubmit={(event) => { event.preventDefault(); void validate(barcode); }}>
       <label>
-        {en ? "Demo QR code or ticket code" : "Kode QR atau kode tiket demo"}
-        <input name="barcode" value={barcode} onChange={(event) => setBarcode(event.target.value)} required minLength={3} />
+        {demo ? (en ? "Demo QR code or ticket code" : "Kode QR atau kode tiket demo") : (en ? "QR or ticket code" : "Kode QR atau kode tiket")}
+        <input name="barcode" value={barcode} onChange={(event) => setBarcode(event.target.value)} autoComplete="off" required minLength={3} maxLength={512} />
       </label>
       <div className="demo-payment-actions">
-        <button type="button" onClick={() => validate()} disabled={barcode.length < 3}>
-          <ScanLine size={17} /> {en ? "Validate check-in" : "Validasi check-in"}
+        <button type="submit" disabled={pending || barcode.trim().length < 3}>
+          <ScanLine aria-hidden size={17} /> {en ? "Validate check-in" : "Validasi check-in"}
         </button>
-        <button type="button" className="secondary-button" onClick={startCamera}>
-          <Camera size={17} /> {en ? "Scan with camera" : "Pindai dengan kamera"}
+        <button type="button" className="secondary-button" disabled={pending} onClick={camera ? stopCamera : startCamera}>
+          <Camera aria-hidden size={17} /> {camera ? (en ? "Stop camera" : "Tutup kamera") : (en ? "Scan with camera" : "Pindai dengan kamera")}
         </button>
       </div>
-      {camera && <video ref={video} autoPlay muted playsInline className="checkin-camera" />}
+      {camera && <video ref={video} autoPlay muted playsInline className="checkin-camera" aria-label={en ? "Camera preview" : "Pratinjau kamera"} />}
       {message && <p role="status" className="demo-checkin-result">{message}</p>}
-    </div>
+    </form>
   );
 }

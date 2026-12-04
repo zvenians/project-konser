@@ -54,7 +54,7 @@ test("livestream access route validates confirmed livestream entitlement", async
   const source = await readFile(new URL("../app/api/livestream/access/route.ts", import.meta.url), "utf8");
   assert.match(source, /o\.status='CONFIRMED'/);
   assert.match(source, /c\.mode='LIVESTREAM'/);
-  assert.match(source, /s\.revoked_at IS NULL/);
+  assert.match(source, /e\.revoked_at IS NULL/);
   assert.match(source, /SESSION_LIMIT_REACHED/);
 });
 

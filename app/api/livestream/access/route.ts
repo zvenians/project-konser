@@ -1,68 +1,140 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { createStreamingProvider } from "@/lib/providers";
-import { normalizeStreamConfig, streamToken, streamTokenHash } from "@/lib/streaming";
+import {
+  normalizeStreamConfig,
+  playbackAllowed,
+  streamToken,
+  streamTokenHash,
+  viewerStreamConfig,
+} from "@/lib/streaming";
 import { settingValue } from "@/lib/settings";
 import { currentClaim } from "@/lib/guest";
 
 export const dynamic = "force-dynamic";
-const denied = (message: string, status = 403) => NextResponse.json({ error: message }, { status });
-
-export async function GET(request: NextRequest) {
-  const user = demoModeEnabled() ? await currentUser() : null;
-  const claim = await currentClaim("LIVESTREAM");
-  if (!user && !claim) return denied("AUTH_REQUIRED", 401);
-  const demo = demoModeEnabled();
-  const takeover = request.nextUrl.searchParams.get("takeover") === "1";
-  const supplied = request.nextUrl.searchParams.get("session") || "";
-  const [setting] = await db()`SELECT value FROM site_settings WHERE key='stream'`;
-  const config = normalizeStreamConfig(settingValue(setting?.value));
-  const [entitlement] = await db()`SELECT s.id,s.event_id FROM stream_entitlements s JOIN orders o ON o.id=s.order_id JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id WHERE s.active=true AND s.revoked_at IS NULL AND o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM' AND c.event_id=s.event_id AND ((${user?.id ?? null}::uuid IS NOT NULL AND s.user_id=${user?.id ?? null} AND o.user_id=${user?.id ?? null}) OR (${claim?.destination_hash ?? null}::text IS NOT NULL AND encode(sha256(convert_to(lower(o.buyer_email),'UTF8')),'hex')=${claim?.destination_hash ?? null})) LIMIT 1`;
-  if (!entitlement) return denied("LIVESTREAM_ENTITLEMENT_REQUIRED");
-
-  let token = supplied;
-  let sessionId: string | undefined;
-  await db().begin(async (tx) => {
-    await tx`UPDATE stream_viewer_sessions SET active=false,ended_at=now() WHERE active=true AND last_heartbeat<now()-interval '45 seconds'`;
-    if (token) {
-      const [existing] = await tx`SELECT id FROM stream_viewer_sessions WHERE token_hash=${streamTokenHash(token)} AND entitlement_id=${entitlement.id} AND event_id=${entitlement.event_id} AND active=true AND (${claim?.id ?? null}::uuid IS NULL OR claim_session_id=${claim?.id ?? null}) FOR UPDATE`;
-      if (existing) { sessionId = existing.id; await tx`UPDATE stream_viewer_sessions SET last_heartbeat=now() WHERE id=${existing.id}`; return; }
-      token = "";
-    }
-    const [count] = await tx`SELECT count(*)::integer AS total FROM stream_viewer_sessions WHERE entitlement_id=${entitlement.id} AND event_id=${entitlement.event_id} AND active=true AND last_heartbeat>now()-interval '45 seconds'`;
-    if (count.total >= config.sessionLimit && !takeover) return;
-    if (takeover) {
-      await tx`UPDATE stream_viewer_sessions SET active=false,ended_at=now() WHERE entitlement_id=${entitlement.id} AND event_id=${entitlement.event_id} AND active=true`;
-      if (user) await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${user.id},'STREAM_SESSION_TAKEOVER',${entitlement.event_id},'{}')`;
-    }
-    token = streamToken();
-    const [created] = await tx`INSERT INTO stream_viewer_sessions(entitlement_id,user_id,event_id,token_hash,claim_session_id) VALUES (${entitlement.id},${user?.id ?? null},${entitlement.event_id},${streamTokenHash(token)},${claim?.id ?? null}) RETURNING id`;
-    sessionId = created.id;
-  });
-  if (!sessionId) return denied("SESSION_LIMIT_REACHED", 409);
-  let playback = null;
-  if (config.viewerAccess && ["LIVE", "INTERRUPTED"].includes(config.state)) {
-    try { playback = await createStreamingProvider(config.provider).createViewerAccess({ videoId: config.videoId, expiresInSeconds: 300 }); }
-    catch (error) { return denied(error instanceof Error ? error.message : "PLAYBACK_UNAVAILABLE", 503); }
-  }
-  return NextResponse.json({ session: token, config, playback, youtubeNotice: config.provider === "youtube" ? "YouTube unlisted links remain shareable; access control is enforced by this application, not by YouTube." : undefined });
-}
+const headers = { "Cache-Control": "private, no-store" };
+const denied = (error: string, status = 403) =>
+  NextResponse.json({ error }, { status, headers });
+const bodySchema = z.object({
+  session: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .optional(),
+  takeover: z.boolean().optional(),
+  refreshPlayback: z.boolean().optional(),
+});
 
 export async function POST(request: NextRequest) {
-  const user = demoModeEnabled() ? await currentUser() : null; const claim = await currentClaim("LIVESTREAM"); if (!user && !claim) return denied("AUTH_REQUIRED", 401);
-  const body = await request.json().catch(() => ({})) as { session?: string };
-  if (!body.session) return denied("SESSION_REQUIRED", 400);
-  const [updated] = await db()`UPDATE stream_viewer_sessions s SET last_heartbeat=now()
-    FROM stream_entitlements e, orders o
-    WHERE s.token_hash=${streamTokenHash(body.session)} AND s.active=true
-      AND s.entitlement_id=e.id AND e.order_id=o.id AND e.active=true AND e.revoked_at IS NULL
-      AND o.status='CONFIRMED'
-      AND ((${user?.id ?? null}::uuid IS NOT NULL AND s.user_id=${user?.id ?? null} AND o.user_id=${user?.id ?? null})
-        OR (${claim?.id ?? null}::uuid IS NOT NULL AND s.claim_session_id=${claim?.id ?? null}
-          AND encode(sha256(convert_to(lower(o.buyer_email),'UTF8')),'hex')=${claim?.destination_hash ?? null}))
-    RETURNING s.id`;
-  if (!updated) return denied("SESSION_ENDED", 409);
-  return NextResponse.json({ ok: true });
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))
+    return denied("INVALID_SESSION_REQUEST", 415);
+  const parsed = bodySchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return denied("INVALID_SESSION_REQUEST", 400);
+  const { session, takeover, refreshPlayback } = parsed.data;
+  const demo = demoModeEnabled();
+  const claim = await currentClaim("LIVESTREAM");
+  const user = demo && !claim ? await currentUser() : null;
+  const demoUserId = user?.role === "CUSTOMER" ? String(user.id) : null;
+  if (!demoUserId && !claim) return denied("AUTH_REQUIRED", 401);
+  const claimId = claim?.id ?? null;
+  const claimDigest = claim?.destination_hash ?? null;
+
+  const result = await db().begin(async (tx) => {
+    // Serialize session changes for the same verified buyer, even across multiple orders.
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stream:${demo}:${claimDigest ?? demoUserId}`},0))`;
+    const [setting] =
+      await tx`SELECT value FROM site_settings WHERE key='stream'`;
+    const config = normalizeStreamConfig(settingValue(setting?.value));
+    const eligible = tx`SELECT e.id,e.event_id FROM stream_entitlements e JOIN orders o ON o.id=e.order_id
+      WHERE e.active=true AND e.revoked_at IS NULL AND o.is_demo=${demo} AND o.status='CONFIRMED'
+        AND ((${demoUserId}::uuid IS NOT NULL AND (o.user_id=${demoUserId} OR
+            (o.user_id IS NULL AND lower(o.buyer_email)=${user?.email ?? null})))
+          OR (${claimDigest}::text IS NOT NULL AND encode(sha256(convert_to(lower(o.buyer_email),'UTF8')),'hex')=${claimDigest}))
+        AND EXISTS (SELECT 1 FROM order_items i JOIN ticket_classes c ON c.id=i.class_id
+          WHERE i.order_id=o.id AND c.mode='LIVESTREAM' AND c.event_id=e.event_id)
+      ORDER BY o.created_at ASC,e.id ASC FOR UPDATE OF e`;
+
+    const entitlements = await eligible;
+    if (!entitlements.length)
+      return { error: "LIVESTREAM_ENTITLEMENT_REQUIRED", status: 403 } as const;
+    const current = entitlements[0];
+    const ids = entitlements
+      .filter((entry) => entry.event_id === current.event_id)
+      .map((entry) => entry.id);
+    if (session && !takeover) {
+      const [renewed] =
+        await tx`UPDATE stream_viewer_sessions s SET last_heartbeat=now()
+        WHERE s.entitlement_id=ANY(${ids}::uuid[]) AND s.event_id=${current.event_id}
+          AND s.token_hash=${streamTokenHash(session)} AND s.active=true
+          AND s.last_heartbeat>now()-interval '45 seconds'
+          AND ((${claimId}::uuid IS NOT NULL AND s.claim_session_id=${claimId})
+            OR (${demoUserId}::uuid IS NOT NULL AND s.user_id=${demoUserId}))
+        RETURNING s.id`;
+      return renewed
+        ? { session, config, isNew: false }
+        : ({ error: "SESSION_ENDED", status: 409 } as const);
+    }
+
+    await tx`UPDATE stream_viewer_sessions SET active=false,ended_at=now()
+      WHERE entitlement_id=ANY(${ids}::uuid[]) AND active=true AND last_heartbeat<=now()-interval '45 seconds'`;
+    const [count] =
+      await tx`SELECT count(*)::integer AS total FROM stream_viewer_sessions
+      WHERE entitlement_id=ANY(${ids}::uuid[]) AND event_id=${current.event_id} AND active=true`;
+    if (count.total >= config.sessionLimit && !takeover)
+      return { error: "SESSION_LIMIT_REACHED", status: 409 } as const;
+    if (takeover && count.total > 0) {
+      await tx`UPDATE stream_viewer_sessions SET active=false,ended_at=now()
+        WHERE entitlement_id=ANY(${ids}::uuid[]) AND event_id=${current.event_id} AND active=true`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
+        VALUES (${demoUserId},'STREAM_SESSION_TAKEOVER',${current.event_id},
+          ${JSON.stringify({ demo, guest: !!claim, entitlementId: current.id })}::jsonb)`;
+    }
+    const token = streamToken();
+    await tx`INSERT INTO stream_viewer_sessions(entitlement_id,user_id,event_id,token_hash,claim_session_id)
+      VALUES (${current.id},${demoUserId},${current.event_id},${streamTokenHash(token)},${claimId})`;
+    return { session: token, config, isNew: true };
+  });
+
+  if ("error" in result) return denied(result.error!, result.status);
+  const { config } = result;
+  const now = Date.now();
+  const canPlay =
+    playbackAllowed(config, now, demo) &&
+    (demo || config.provider !== "simulation");
+  const viewerConfig = viewerStreamConfig(config, now, demo);
+  let playback;
+  let playbackError = false;
+  const retainPlayback =
+    canPlay &&
+    config.provider === "cloudflare" &&
+    !result.isNew &&
+    refreshPlayback === false;
+  if (canPlay && !retainPlayback) {
+    try {
+      playback = await createStreamingProvider(
+        config.provider,
+        config.provider === "simulation"
+          ? {
+              ...process.env,
+              STREAM_SIMULATION_URL:
+                process.env.STREAM_SIMULATION_URL || config.sampleUrl,
+            }
+          : process.env,
+      ).createViewerAccess({ videoId: config.videoId, expiresInSeconds: 120 });
+    } catch {
+      playbackError = true;
+    }
+  }
+  return NextResponse.json(
+    {
+      session: result.session,
+      config: viewerConfig,
+      playback: playback ?? null,
+      retainPlayback,
+      playbackError,
+    },
+    { headers },
+  );
 }

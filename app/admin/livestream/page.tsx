@@ -1,49 +1,448 @@
-import { redirect } from "next/navigation";
-import { currentUser } from "@/lib/auth";
+import Link from "next/link";
+import { staffPage } from "@/lib/admin-access";
 import { db } from "@/lib/db";
-import { hasCapability } from "@/lib/permissions";
 import { settingValue } from "@/lib/settings";
 import { createStreamingProvider } from "@/lib/providers";
-import { normalizeStreamConfig, broadcastStates } from "@/lib/streaming";
-import { updateLivestreamOperations, revokeStreamEntitlement, endViewerSession } from "@/app/actions";
-import { demoModeEnabled } from "@/lib/demo-config";
+import {
+  normalizeStreamConfig,
+  broadcastStates,
+  parseStreamVideoSource,
+} from "@/lib/streaming";
 import { getLocale } from "@/lib/i18n";
+import {
+  updateLivestreamOperations,
+  revokeStreamEntitlement,
+  endViewerSession,
+} from "./actions";
 
-export const dynamic = "force-dynamic";
-export default async function LivestreamOperations({ searchParams }: { searchParams: Promise<{ saved?: string }> }) {
-  const user = await currentUser();
-  if (!user || !hasCapability(user.role, "stream")) redirect("/login");
-  const en = (await getLocale()) === "en", demo = demoModeEnabled(), params = await searchParams;
-  const [setting, sales, sessions, entitlements, logs] = await Promise.all([
-    db()`SELECT value FROM site_settings WHERE key='stream'`,
-    db()`SELECT count(DISTINCT o.id)::integer AS orders,coalesce(sum(i.quantity),0)::integer AS packages FROM orders o JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM'`,
-    db()`SELECT s.id,s.last_heartbeat,u.name,u.email FROM stream_viewer_sessions s JOIN users u ON u.id=s.user_id WHERE s.active=true AND s.last_heartbeat>now()-interval '45 seconds' ORDER BY s.last_heartbeat DESC`,
-    db()`SELECT s.id,u.name,u.email,s.active,s.revoked_at FROM stream_entitlements s JOIN users u ON u.id=s.user_id JOIN orders o ON o.id=s.order_id WHERE o.is_demo=${demo} AND o.status='CONFIRMED' ORDER BY s.id DESC LIMIT 50`,
-    db()`SELECT action,details,created_at FROM audit_logs WHERE action IN ('UPDATE_LIVESTREAM_OPERATIONS','REVOKE_STREAM_ENTITLEMENT','END_STREAM_VIEWER_SESSION','STREAM_SESSION_TAKEOVER') ORDER BY created_at DESC LIMIT 30`,
+const pageSize = 30;
+
+export default async function LivestreamOperations({
+  searchParams,
+}: {
+  searchParams: Promise<{
+    saved?: string;
+    error?: string;
+    query?: string;
+    page?: string;
+  }>;
+}) {
+  const [user, locale, params] = await Promise.all([
+    staffPage("stream"),
+    getLocale(),
+    searchParams,
   ]);
-  const config = normalizeStreamConfig(settingValue(setting[0]?.value));
-  const connection = await createStreamingProvider(config.provider).connectionStatus();
-  return <main className="dashboard wrap section admin-dashboard">
-    <div className="dashboard-head"><div><p className="eyebrow">STREAM OPERATOR / SYMPHONY OF FAITH</p><h1>{en ? "Livestream operations" : "Operasi livestream"}</h1><p>{en ? "Website playback control—not OBS or YouTube broadcast control." : "Kontrol akses tayangan situs—bukan kontrol siaran OBS atau YouTube."}</p></div><a href="/admin">← Admin</a></div>
-    {params.saved === "1" && <div className="demo-result">{en ? "Livestream configuration saved." : "Konfigurasi livestream tersimpan."}</div>}
-    <div className="metric-grid"><div><span>{en ? "Confirmed orders" : "Pesanan terkonfirmasi"}</span><strong>{sales[0]?.orders ?? 0}</strong></div><div><span>{en ? "Packages sold" : "Paket terjual"}</span><strong>{sales[0]?.packages ?? 0}</strong></div><div><span>{en ? "Active app sessions" : "Sesi aplikasi aktif"}</span><strong>{sessions.length}</strong></div><div><span>{en ? "Provider status" : "Status provider"}</span><strong>{connection}</strong></div></div>
-    <section className="dashboard-section"><p className="eyebrow">01 / CONTROL</p><h2>{en ? "Playback availability" : "Ketersediaan tayangan"}</h2>
-      <form className="panel admin-form" action={updateLivestreamOperations}>
-        <label>Provider<select name="provider" defaultValue={config.provider}><option value="simulation">Simulation</option><option value="youtube">YouTube Live</option><option value="cloudflare">Cloudflare Stream</option></select></label>
-        <label>{en ? "YouTube URL / video ID or Cloudflare video UID" : "URL / ID video YouTube atau UID video Cloudflare"}<input name="videoSource" defaultValue={config.videoId || ""} /></label>
-        <label>{en ? "Broadcast state" : "Status siaran"}<select name="state" defaultValue={config.state}>{broadcastStates.map(state => <option key={state}>{state}</option>)}</select></label>
-        <label>{en ? "Scheduled start (ISO, WIB)" : "Jadwal mulai (ISO, WIB)"}<input name="scheduledStart" defaultValue={config.scheduledStart} required /></label>
-        <label>{en ? "Scheduled end (ISO, WIB)" : "Jadwal selesai (ISO, WIB)"}<input name="scheduledEnd" defaultValue={config.scheduledEnd} required /></label>
-        <label>{en ? "Viewer sessions per customer" : "Sesi penonton per pelanggan"}<input type="number" name="sessionLimit" min="1" max="5" defaultValue={config.sessionLimit} required /></label>
-        <label>{en ? "Emergency maintenance message" : "Pesan pemeliharaan darurat"}<textarea name="maintenanceMessage" maxLength={300} defaultValue={config.maintenanceMessage} /></label>
-        <label><input type="checkbox" name="viewerAccess" defaultChecked={config.viewerAccess} /> {en ? "Allow website playback" : "Izinkan tayangan di situs"}</label>
-        <button type="submit">{en ? "Save operations state" : "Simpan status operasi"}</button>
-      </form>
-      <p className="hint">{en ? "OBS must be configured and started separately in YouTube Studio. This page never exposes or controls stream keys." : "OBS harus dikonfigurasi dan dijalankan terpisah melalui YouTube Studio. Halaman ini tidak menampilkan atau mengontrol stream key."}</p>
-    </section>
-    <section className="dashboard-section"><p className="eyebrow">02 / PREVIEW</p><h2>{en ? "Broadcast preview" : "Pratinjau siaran"}</h2>{config.provider === "youtube" && config.videoId ? <div className="stream-frame"><iframe title="Operator YouTube preview" src={`https://www.youtube-nocookie.com/embed/${config.videoId}?playsinline=1&rel=0`} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen /></div> : <p className="empty">{en ? "No provider preview available." : "Pratinjau provider belum tersedia."}</p>}</section>
-    <section className="dashboard-section"><p className="eyebrow">03 / SESSIONS</p><h2>{en ? "Active viewing sessions" : "Sesi penonton aktif"}</h2>{sessions.length ? <div className="record-list">{sessions.map(session => <article className="record" key={session.id}><div><strong>{session.name}</strong><p>{session.email} · {new Date(session.last_heartbeat).toLocaleTimeString(en ? "en-US" : "id-ID", { timeZone: "Asia/Jakarta" })} WIB</p></div><form action={endViewerSession}><input type="hidden" name="sessionId" value={session.id} /><button className="secondary-button">{en ? "End session" : "Akhiri sesi"}</button></form></article>)}</div> : <p className="empty">{en ? "No active application sessions." : "Tidak ada sesi aplikasi aktif."}</p>}</section>
-    <section className="dashboard-section"><p className="eyebrow">04 / ENTITLEMENTS</p><h2>{en ? "Customer access" : "Akses pelanggan"}</h2><div className="record-list">{entitlements.map(item => <article className="record" key={item.id}><div><strong>{item.name}</strong><p>{item.email} · {item.active && !item.revoked_at ? "ACTIVE" : "REVOKED"}</p></div>{item.active && !item.revoked_at && <form action={revokeStreamEntitlement}><input type="hidden" name="entitlementId" value={item.id} /><button className="secondary-button">{en ? "Revoke" : "Cabut akses"}</button></form>}</article>)}</div></section>
-    <section className="dashboard-section"><p className="eyebrow">05 / AUDIT</p><h2>{en ? "Broadcast activity" : "Aktivitas siaran"}</h2><div className="record-list">{logs.map((log, index) => <article className="record" key={index}><div><strong>{log.action}</strong><p>{new Date(log.created_at).toLocaleString(en ? "en-US" : "id-ID", { timeZone: "Asia/Jakarta" })} WIB</p></div></article>)}</div></section>
-  </main>;
+  const en = locale === "en";
+  const demo = Boolean(user.is_demo);
+  const query =
+    typeof params.query === "string"
+      ? params.query.trim().toLowerCase().slice(0, 100)
+      : "";
+  const requestedPage =
+    typeof params.page === "string" && /^\d{1,6}$/.test(params.page)
+      ? Number(params.page)
+      : 1;
+  const page = Math.max(1, requestedPage);
+  const sql = db();
+  const [settings, sales, buyers, sessions, logs] = await Promise.all([
+    sql`SELECT value FROM site_settings WHERE key='stream'`,
+    sql`SELECT count(DISTINCT o.id)::integer AS orders,coalesce(sum(i.quantity),0)::integer AS packages
+      FROM orders o JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id
+      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM'`,
+    sql`SELECT o.id,e.id AS entitlement_id,coalesce(o.buyer_name,u.name) AS name,
+        coalesce(o.buyer_email,u.email) AS email,e.active,e.revoked_at,
+        sum(i.quantity)::integer AS packages
+      FROM orders o JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id
+      LEFT JOIN stream_entitlements e ON e.order_id=o.id AND e.event_id=c.event_id
+      LEFT JOIN users u ON u.id=o.user_id
+      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM'
+        AND (${query}='' OR strpos(lower(coalesce(o.buyer_name,u.name,'')),${query})>0
+          OR strpos(lower(coalesce(o.buyer_email,u.email,'')),${query})>0 OR strpos(o.id::text,${query})>0)
+      GROUP BY o.id,e.id,u.id ORDER BY o.created_at DESC,o.id DESC,e.id DESC
+      LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`,
+    sql`SELECT s.id,s.last_heartbeat,coalesce(o.buyer_name,u.name) AS name,
+        coalesce(o.buyer_email,u.email) AS email
+      FROM stream_viewer_sessions s JOIN stream_entitlements e ON e.id=s.entitlement_id
+      JOIN orders o ON o.id=e.order_id LEFT JOIN users u ON u.id=o.user_id
+      LEFT JOIN claim_sessions claim ON claim.id=s.claim_session_id
+      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND e.active=true AND e.revoked_at IS NULL
+        AND s.active=true AND s.last_heartbeat>now()-interval '45 seconds'
+        AND ((claim.scope='LIVESTREAM' AND claim.expires_at>now() AND claim.revoked_at IS NULL)
+          OR (${demo}=true AND s.user_id IS NOT NULL AND s.claim_session_id IS NULL))
+      ORDER BY s.last_heartbeat DESC`,
+    sql`SELECT l.id,l.action,l.created_at FROM audit_logs l LEFT JOIN users u ON u.id=l.actor_id
+      WHERE l.action IN ('UPDATE_LIVESTREAM_OPERATIONS','REVOKE_STREAM_ENTITLEMENT',
+        'END_STREAM_VIEWER_SESSION','STREAM_SESSION_TAKEOVER')
+        AND coalesce(u.is_demo,(l.details->>'demo')::boolean,false)=${demo}
+      ORDER BY l.created_at DESC LIMIT 30`,
+  ]);
+  const config = normalizeStreamConfig(settingValue(settings[0]?.value));
+  const youtubeId =
+    config.provider === "youtube"
+      ? config.videoId ||
+        parseStreamVideoSource(
+          "youtube",
+          process.env.YOUTUBE_LIVE_VIDEO_ID ||
+            process.env.YOUTUBE_LIVE_URL ||
+            "",
+        )
+      : undefined;
+  const connection = youtubeId
+    ? "configured"
+    : await createStreamingProvider(config.provider).connectionStatus();
+  const enabledStates: Record<typeof config.state, [string, string]> = {
+    NOT_STARTED: ["Belum mulai", "Not started"],
+    WAITING: ["Ruang tunggu", "Waiting"],
+    LIVE: ["Sedang tayang", "Live"],
+    INTERRUPTED: ["Gangguan", "Interrupted"],
+    ENDED: ["Selesai", "Ended"],
+  };
+  const savedMessages: Record<string, string> = {
+    settings: en
+      ? "Livestream settings saved."
+      : "Pengaturan livestream disimpan.",
+    revoked: en ? "Buyer access revoked." : "Akses pembeli dicabut.",
+    session: en ? "Viewing session ended." : "Sesi penonton diakhiri.",
+  };
+  const errors: Record<string, string> = {
+    validation: en
+      ? "Check the dates, status, and session limit."
+      : "Periksa kembali tanggal, status, dan batas sesi.",
+    video: en
+      ? "Set a valid video ID before enabling playback."
+      : "Isi ID video yang valid sebelum membuka tayangan.",
+    schedule: en
+      ? "The end must be after the start."
+      : "Waktu selesai harus setelah waktu mulai.",
+    access: en
+      ? "The session or access has already changed."
+      : "Sesi atau hak akses sudah berubah.",
+  };
+  const label = (id: string, english: string) => (en ? english : id);
+  const formatDate = (value: string) =>
+    `${new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "id-ID", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "Asia/Jakarta",
+    }).format(new Date(value))} WIB`;
+  const pageHref = (next: number) =>
+    `/admin/livestream?${new URLSearchParams({ page: String(next), ...(query ? { query } : {}) })}#buyers`;
+
+  return (
+    <main className="ops-page">
+      <h1>{label("Operasi livestream", "Livestream operations")}</h1>
+      {params.saved && Object.hasOwn(savedMessages, params.saved) && (
+        <p role="status" className="demo-result">
+          {savedMessages[params.saved]}
+        </p>
+      )}
+      {params.error && Object.hasOwn(errors, params.error) && (
+        <p role="alert" className="checkout-warning">
+          {errors[params.error]}
+        </p>
+      )}
+      <div className="metric-grid">
+        <div>
+          <span>{label("Pesanan terkonfirmasi", "Confirmed orders")}</span>
+          <strong>{sales[0]?.orders ?? 0}</strong>
+        </div>
+        <div>
+          <span>{label("Paket terjual", "Packages sold")}</span>
+          <strong>{sales[0]?.packages ?? 0}</strong>
+        </div>
+        <div>
+          <span>{label("Sesi aktif", "Active sessions")}</span>
+          <strong>{sessions.length}</strong>
+        </div>
+        <div>
+          <span>{label("Penyedia tayangan", "Playback provider")}</span>
+          <strong>
+            {connection === "configured"
+              ? label("Dikonfigurasi", "Configured")
+              : connection === "simulation"
+                ? label("Simulasi", "Simulation")
+                : label("Belum diatur", "Not configured")}
+          </strong>
+        </div>
+      </div>
+
+      <section className="dashboard-section" aria-labelledby="playback-heading">
+        <h2 id="playback-heading">{label("Tayangan", "Playback")}</h2>
+        <form className="panel admin-form" action={updateLivestreamOperations}>
+          <label>
+            {label("Penyedia", "Provider")}
+            <select name="provider" defaultValue={config.provider}>
+              {(demo || config.provider === "simulation") && (
+                <option value="simulation" disabled={!demo}>
+                  {label("Simulasi", "Simulation")}
+                </option>
+              )}
+              <option value="youtube">YouTube Live</option>
+              <option value="cloudflare">Cloudflare Stream</option>
+            </select>
+          </label>
+          <label>
+            {label(
+              "URL atau ID video YouTube / UID Cloudflare",
+              "YouTube URL or video ID / Cloudflare UID",
+            )}
+            <input
+              name="videoSource"
+              maxLength={500}
+              defaultValue={config.videoId || ""}
+            />
+          </label>
+          <label>
+            {label("Status siaran", "Broadcast state")}
+            <select name="state" defaultValue={config.state}>
+              {broadcastStates.map((state) => (
+                <option key={state} value={state}>
+                  {enabledStates[state][en ? 1 : 0]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {label("Mulai (ISO, WIB)", "Start (ISO, WIB)")}
+            <input
+              name="scheduledStart"
+              defaultValue={config.scheduledStart}
+              required
+            />
+          </label>
+          <label>
+            {label("Selesai (ISO, WIB)", "End (ISO, WIB)")}
+            <input
+              name="scheduledEnd"
+              defaultValue={config.scheduledEnd}
+              required
+            />
+          </label>
+          <label>
+            {label("Batas sesi per pembeli", "Session limit per buyer")}
+            <input
+              type="number"
+              name="sessionLimit"
+              min="1"
+              max="5"
+              defaultValue={config.sessionLimit}
+              required
+            />
+          </label>
+          <label>
+            {label("Pesan gangguan", "Maintenance message")}
+            <textarea
+              name="maintenanceMessage"
+              maxLength={300}
+              defaultValue={config.maintenanceMessage}
+            />
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              name="viewerAccess"
+              defaultChecked={config.viewerAccess}
+            />{" "}
+            {label("Izinkan tayangan di situs", "Allow website playback")}
+          </label>
+          <button type="submit">
+            {label("Simpan pengaturan", "Save settings")}
+          </button>
+        </form>
+        <p className="hint">
+          {label(
+            "Mulai siaran di OBS atau YouTube Studio. Pengaturan ini hanya mengontrol tayangan di website.",
+            "Start the broadcast in OBS or YouTube Studio. These settings only control website playback.",
+          )}
+        </p>
+        {youtubeId && (
+          <details>
+            <summary>{label("Pratinjau YouTube", "YouTube preview")}</summary>
+            <div className="stream-frame">
+              <iframe
+                loading="lazy"
+                title="YouTube Live"
+                src={`https://www.youtube-nocookie.com/embed/${youtubeId}?playsinline=1&rel=0`}
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                referrerPolicy="strict-origin-when-cross-origin"
+                allowFullScreen
+              />
+            </div>
+          </details>
+        )}
+      </section>
+
+      <section
+        id="sessions"
+        className="dashboard-section"
+        aria-labelledby="sessions-heading"
+      >
+        <h2 id="sessions-heading">
+          {label("Sesi penonton", "Viewing sessions")}
+        </h2>
+        {sessions.length ? (
+          <div className="record-list">
+            {sessions.map((session) => (
+              <article className="record" key={session.id}>
+                <div>
+                  <strong>{session.name ?? label("Pembeli", "Buyer")}</strong>
+                  <p>
+                    {session.email} · {formatDate(session.last_heartbeat)}
+                  </p>
+                </div>
+                <form action={endViewerSession}>
+                  <input type="hidden" name="sessionId" value={session.id} />
+                  <button type="submit" className="secondary-button">
+                    {label("Akhiri sesi", "End session")}
+                  </button>
+                </form>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="empty">
+            {label("Belum ada sesi aktif.", "No active sessions.")}
+          </p>
+        )}
+      </section>
+
+      <section
+        id="buyers"
+        className="dashboard-section"
+        aria-labelledby="buyers-heading"
+      >
+        <h2 id="buyers-heading">
+          {label("Pembeli livestream", "Livestream buyers")}
+        </h2>
+        <form action="/admin/livestream#buyers" className="ops-links">
+          <label>
+            {label("Nama, email, atau pesanan", "Name, email, or order")}{" "}
+            <input
+              name="query"
+              type="search"
+              maxLength={100}
+              defaultValue={query}
+            />
+          </label>
+          <button className="secondary-button" type="submit">
+            {label("Cari", "Search")}
+          </button>
+        </form>
+        {buyers.length ? (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{label("Pembeli", "Buyer")}</th>
+                  <th scope="col">Email</th>
+                  <th scope="col">{label("Pesanan", "Order")}</th>
+                  <th scope="col">{label("Paket", "Packages")}</th>
+                  <th scope="col">{label("Akses", "Access")}</th>
+                  <th scope="col">{label("Tindakan", "Actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {buyers.slice(0, pageSize).map((buyer) => (
+                  <tr key={buyer.entitlement_id ?? buyer.id}>
+                    <th scope="row">{buyer.name ?? "—"}</th>
+                    <td>{buyer.email ?? "—"}</td>
+                    <td>{buyer.id.slice(0, 8)}</td>
+                    <td>{buyer.packages}</td>
+                    <td>
+                      {buyer.revoked_at
+                        ? label("Dicabut", "Revoked")
+                        : buyer.active
+                          ? label("Aktif", "Active")
+                          : label("Belum aktif", "Inactive")}
+                    </td>
+                    <td>
+                      {buyer.active && !buyer.revoked_at && (
+                        <form action={revokeStreamEntitlement}>
+                          <input
+                            type="hidden"
+                            name="entitlementId"
+                            value={buyer.entitlement_id}
+                          />
+                          <button type="submit" className="secondary-button">
+                            {label("Cabut akses", "Revoke access")}
+                          </button>
+                        </form>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="empty">
+            {label("Tidak ada pembeli yang cocok.", "No matching buyers.")}
+          </p>
+        )}
+        {(page > 1 || buyers.length > pageSize) && (
+          <nav
+            className="ops-links"
+            aria-label={label("Halaman pembeli", "Buyer pages")}
+          >
+            {page > 1 && (
+              <Link href={pageHref(page - 1)}>
+                {label("Sebelumnya", "Previous")}
+              </Link>
+            )}
+            <span>
+              {label("Halaman", "Page")} {page}
+            </span>
+            {buyers.length > pageSize && (
+              <Link href={pageHref(page + 1)}>
+                {label("Berikutnya", "Next")}
+              </Link>
+            )}
+          </nav>
+        )}
+      </section>
+
+      <section className="dashboard-section" aria-labelledby="activity-heading">
+        <h2 id="activity-heading">
+          {label("Aktivitas siaran", "Broadcast activity")}
+        </h2>
+        {logs.length ? (
+          <ul className="record-list">
+            {logs.map((log) => (
+              <li className="record" key={log.id}>
+                {
+                  (
+                    {
+                      UPDATE_LIVESTREAM_OPERATIONS: label(
+                        "Pengaturan diubah",
+                        "Settings changed",
+                      ),
+                      REVOKE_STREAM_ENTITLEMENT: label(
+                        "Akses dicabut",
+                        "Access revoked",
+                      ),
+                      END_STREAM_VIEWER_SESSION: label(
+                        "Sesi diakhiri",
+                        "Session ended",
+                      ),
+                      STREAM_SESSION_TAKEOVER: label(
+                        "Sesi berpindah perangkat",
+                        "Viewer switched device",
+                      ),
+                    } as Record<string, string>
+                  )[log.action]
+                }
+                <time dateTime={new Date(log.created_at).toISOString()}>
+                  {formatDate(log.created_at)}
+                </time>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="empty">
+            {label("Belum ada aktivitas.", "No activity yet.")}
+          </p>
+        )}
+      </section>
+    </main>
+  );
 }

@@ -1,0 +1,204 @@
+import "./transactions.css";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { currentUser } from "@/lib/auth";
+import { hasCapability } from "@/lib/permissions";
+import { demoModeEnabled } from "@/lib/demo-config";
+import { getLocale } from "@/lib/i18n";
+import {
+  listTransactions,
+  transactionKind,
+  transactionPageSize,
+} from "@/lib/admin-transactions";
+import {
+  parseTransactionFilters,
+  transactionFilterQuery,
+  transactionLabels,
+  type TransactionSearch,
+} from "@/lib/qris-review";
+import { releaseExpired } from "@/app/actions";
+
+const path = "/admin/transactions";
+
+export default async function TransactionsPage({
+  searchParams,
+}: {
+  searchParams: Promise<TransactionSearch>;
+}) {
+  const user = await currentUser();
+  if (!user) redirect("/admin/login");
+  if (!hasCapability(user.role, "finance")) redirect("/admin");
+
+  const locale = await getLocale();
+  const en = locale === "en";
+  const labels = transactionLabels[locale];
+  const filters = parseTransactionFilters(await searchParams);
+  const results = await listTransactions(demoModeEnabled(), filters);
+  const rows = results.slice(0, transactionPageSize);
+  const formatMoney = new Intl.NumberFormat(en ? "en-ID" : "id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  });
+  const formatDate = new Intl.DateTimeFormat(en ? "en-GB" : "id-ID", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "Asia/Jakarta",
+  });
+
+  return (
+    <div className="dashboard-section qris-admin-transactions">
+      <h1>{en ? "Transactions" : "Transaksi"}</h1>
+      <form method="get" action={path} className="order-filter">
+        <label>
+          {en ? "Find transaction" : "Cari transaksi"}
+          <input
+            name="q"
+            maxLength={100}
+            defaultValue={filters.q}
+            placeholder={en ? "Name, ID, reference" : "Nama, ID, referensi"}
+          />
+        </label>
+        <label>
+          {en ? "Type" : "Jenis"}
+          <select name="kind" defaultValue={filters.kind}>
+            {(["ALL", "VENUE", "LIVESTREAM", "DONATION"] as const).map(
+              (kind) => (
+                <option key={kind} value={kind}>
+                  {labels[kind]}
+                </option>
+              ),
+            )}
+          </select>
+        </label>
+        <label>
+          Status
+          <select name="status" defaultValue={filters.status}>
+            {(
+              [
+                "REVIEW",
+                "PENDING",
+                "CONFIRMED",
+                "REJECTED",
+                "CLOSED",
+                "ALL",
+              ] as const
+            ).map((status) => (
+              <option key={status} value={status}>
+                {labels[status]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {en ? "From (WIB)" : "Dari (WIB)"}
+          <input type="date" name="from" defaultValue={filters.from} />
+        </label>
+        <label>
+          {en ? "To (WIB)" : "Sampai (WIB)"}
+          <input type="date" name="to" defaultValue={filters.to} />
+        </label>
+        <label>
+          {en ? "Order" : "Urutkan"}
+          <select name="sort" defaultValue={filters.sort}>
+            <option value="newest">{en ? "Newest" : "Terbaru"}</option>
+            <option value="oldest">{en ? "Oldest" : "Terlama"}</option>
+          </select>
+        </label>
+        <button type="submit">
+          {en ? "Apply filters" : "Terapkan filter"}
+        </button>
+      </form>
+      {user.role === "ADMIN" && (
+        <form action={releaseExpired}>
+          <button type="submit" className="secondary-button">
+            {en
+              ? "Release expired reservations"
+              : "Lepas reservasi kedaluwarsa"}
+          </button>
+        </form>
+      )}
+      {results.length === 0 ? (
+        <p className="empty">
+          {en
+            ? "No transactions match these filters."
+            : "Tidak ada transaksi yang cocok dengan filter."}
+        </p>
+      ) : (
+        <div
+          className="table-scroll"
+          tabIndex={0}
+          role="region"
+          aria-label={en ? "Transaction results" : "Hasil transaksi"}
+        >
+          <table>
+            <thead>
+              <tr>
+                {[
+                  en ? "Transaction" : "Transaksi",
+                  en ? "Type" : "Jenis",
+                  en ? "Amount" : "Nominal",
+                  "Status",
+                  en ? "Time (WIB)" : "Waktu (WIB)",
+                ].map((label) => (
+                  <th key={label} scope="col">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={row.id} id={`transaction-${row.id}`}>
+                  <td>
+                    <Link
+                      href={`${path}/${row.id}?${transactionFilterQuery({ ...filters, cursor: rows[index + 1]?.id ?? rows[index - 1]?.id ?? row.id })}`}
+                    >
+                      <strong>
+                        {row.name ||
+                          (en ? "View transaction" : "Lihat transaksi")}
+                      </strong>
+                      <span className="transaction-ref">
+                        #{row.id.slice(0, 8).toUpperCase()}
+                      </span>
+                    </Link>
+                  </td>
+                  <td>{labels[transactionKind(row)]}</td>
+                  <td>{formatMoney.format(Number(row.total))}</td>
+                  <td>
+                    <span className="status">{labels[row.status]}</span>
+                  </td>
+                  <td>
+                    {formatDate.format(row.submitted_at ?? row.created_at)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <nav
+        className="pagination"
+        aria-label={en ? "Transaction pages" : "Halaman transaksi"}
+      >
+        {filters.page > 1 && (
+          <Link
+            href={`${path}?${transactionFilterQuery({ ...filters, page: filters.page - 1 })}`}
+          >
+            {en ? "Previous" : "Sebelumnya"}
+          </Link>
+        )}
+        <span>
+          {en ? "Page" : "Halaman"} {filters.page}
+        </span>
+        {results.length > transactionPageSize && (
+          <Link
+            href={`${path}?${transactionFilterQuery({ ...filters, page: filters.page + 1 })}`}
+          >
+            {en ? "Next" : "Berikutnya"}
+          </Link>
+        )}
+      </nav>
+    </div>
+  );
+}

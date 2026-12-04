@@ -21,11 +21,12 @@ export default async function AccountPage({
   const en = locale === "en";
   const t = secondaryMessages(locale).account;
   const user = await currentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/claim-ticket");
+  if (user.role !== "CUSTOMER") redirect("/admin");
   const [orders, tickets, stream, notifications] = await Promise.all([
     db()`SELECT o.id,o.status,o.total,o.expires_at,o.created_at,o.demo_historical,p.outcome,p.receipt_label FROM orders o LEFT JOIN demo_payments p ON p.order_id=o.id WHERE o.user_id=${user.id} AND o.is_demo=${demo} ORDER BY o.created_at DESC LIMIT 50`,
     db()`SELECT t.id,c.name,t.barcode FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id JOIN ticket_classes c ON c.id=i.class_id WHERE o.user_id=${user.id} AND o.status='CONFIRMED' AND t.status='SOLD' AND t.is_demo=${demo}`,
-    db()`SELECT count(*)::integer AS total FROM stream_entitlements s JOIN orders o ON o.id=s.order_id WHERE s.user_id=${user.id} AND s.active=true AND s.revoked_at IS NULL AND o.status='CONFIRMED' AND o.is_demo=${demo}`,
+    db()`SELECT count(*)::integer AS total FROM stream_entitlements s JOIN orders o ON o.id=s.order_id WHERE (lower(o.buyer_email)=lower(${user.email}) OR (${demo} AND o.user_id=${user.id})) AND s.active=true AND s.revoked_at IS NULL AND o.status='CONFIRMED' AND o.is_demo=${demo} AND EXISTS(SELECT 1 FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=o.id AND c.mode='LIVESTREAM' AND c.event_id=s.event_id)`,
     db()`SELECT n.id,n.status,n.demo_message FROM notification_outbox n JOIN orders o ON o.id=n.order_id WHERE n.user_id=${user.id} AND o.is_demo=${demo} ORDER BY n.created_at DESC LIMIT 20`,
   ]);
   return (
