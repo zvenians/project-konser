@@ -29,7 +29,7 @@ export async function POST(request: Request) {
         return { status: 403, code: "DENIED", message: "Tiket tidak memiliki pesanan aktif." };
       await tx`INSERT INTO ticket_checkins(ticket_id,checked_in_by) VALUES (${ticket.id},${staff.id})`;
       await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
-        VALUES (${staff.id},${demo ? "DEMO_CHECK_IN" : "CHECK_IN"},${ticket.id},${JSON.stringify({ simulated: demo })}::jsonb)`;
+        VALUES (${staff.id},${demo ? "DEMO_CHECK_IN" : "CHECK_IN"},${ticket.id},${tx.json({ simulated: demo })})`;
       return { status: 200, code: "SUCCESS", message: "Check-in berhasil. Tiket diterima." };
     });
     return NextResponse.json(result, { status: result.status });

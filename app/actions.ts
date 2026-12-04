@@ -205,7 +205,7 @@ export async function simulateDemoPayment(form: FormData) {
           url: `/api/tickets/${ticket.id}`,
         })),
       };
-      await tx`INSERT INTO notification_outbox(order_id,kind,status,user_id,recipient,demo_message) VALUES (${orderId},'PAYMENT_CONFIRMED','SIMULATED_DELIVERED',${user?.id ?? null},'DEMO ONLY',${JSON.stringify(message)}::jsonb) ON CONFLICT(order_id,kind) DO NOTHING`;
+      await tx`INSERT INTO notification_outbox(order_id,kind,status,user_id,recipient,demo_message) VALUES (${orderId},'PAYMENT_CONFIRMED','SIMULATED_DELIVERED',${user?.id ?? null},'DEMO ONLY',${tx.json(message)}) ON CONFLICT(order_id,kind) DO NOTHING`;
       if (order.buyer_phone) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${orderId},'WHATSAPP','ORDER_FULFILLMENT',${order.buyer_phone},'SIMULATED') ON CONFLICT DO NOTHING`;
       if (order.buyer_email) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${orderId},'EMAIL','ORDER_FULFILLMENT',${order.buyer_email},'SIMULATED') ON CONFLICT DO NOTHING`;
       await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${orderId},${user?.id ?? null},'PENDING','CONFIRMED')`;
@@ -217,7 +217,7 @@ export async function simulateDemoPayment(form: FormData) {
       await tx`UPDATE stream_entitlements SET active=false WHERE order_id=${orderId}`;
       await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${orderId},${user?.id ?? null},'PENDING',${status})`;
     }
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${user?.id ?? null},'DEMO_PAYMENT',${orderId},${JSON.stringify({ outcome, simulated: true })}::jsonb)`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${user?.id ?? null},'DEMO_PAYMENT',${orderId},${tx.json({ outcome, simulated: true })})`;
     return { expired: false };
   });
   if (result.expired) throw new Error("Reservasi demo sudah kedaluwarsa. Stok telah dipulihkan.");
@@ -341,7 +341,7 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
     if (!payment) {
       await tx`UPDATE orders SET status='PAYMENT_REJECTED',expires_at=greatest(expires_at,now()+interval '24 hours') WHERE id=${id}`;
       await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${admin.id},'PAYMENT_REVIEW','PAYMENT_REJECTED')`;
-      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'REJECT_ORDER_PAYMENT',${id},${JSON.stringify({ reason })}::jsonb)`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'REJECT_ORDER_PAYMENT',${id},${tx.json({ reason })})`;
       return;
     }
     if (Number(order.total) !== payment.receivedAmount) throw new QrisReviewError("AMOUNT_MISMATCH");
@@ -370,7 +370,7 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
     for (const [channel, recipient] of [["WHATSAPP", order.buyer_phone], ["EMAIL", order.buyer_email]]) {
       if (recipient) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},${channel},'ORDER_FULFILLMENT',${recipient}) ON CONFLICT(order_id,channel,kind,recipient) DO NOTHING`;
     }
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${JSON.stringify(payment)}::jsonb)`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json(payment)})`;
   });
   if (payment) after(async () => {
     await processDeliveryJobs(3, { orderId: id }).catch(() => console.error("Order delivery will retry from outbox"));
@@ -405,14 +405,14 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
 
     if (!payment) {
       await tx`UPDATE donations SET status='REJECTED',expires_at=greatest(expires_at,now()+interval '24 hours') WHERE id=${id}`;
-      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'REJECT_DONATION_PAYMENT',${id},${JSON.stringify({ reason })}::jsonb)`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'REJECT_DONATION_PAYMENT',${id},${tx.json({ reason })})`;
       return;
     }
     await tx`INSERT INTO bank_receipts(bank_reference,amount,source_type,source_id,recorded_by,merchant_paid_at)
       VALUES (${payment.bankReference},${payment.receivedAmount},'DONATION',${id},${admin.id},${payment.paidAt})`;
     await tx`UPDATE donations SET status='VERIFIED',bank_reference=${payment.bankReference},verified_by=${admin.id},verified_at=now() WHERE id=${id}`;
     await enqueueDonationDelivery(tx, id);
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${JSON.stringify(payment)}::jsonb)`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${tx.json(payment)})`;
   });
   if (payment) after(async () => {
     await processDeliveryJobs(3, { donationId: id }).catch(() => console.error("Donation delivery will retry from outbox"));
