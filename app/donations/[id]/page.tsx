@@ -8,8 +8,10 @@ import { db } from "@/lib/db";
 import { guestDonationTokenHash, tokenDigest } from "@/lib/guest";
 import { getLocale } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
+import { deliveryStatus } from "@/lib/delivery-labels";
 
 export const dynamic = "force-dynamic";
+export const metadata = { robots: { index: false, follow: false }, referrer: "no-referrer" as const };
 
 export default async function DonationStatus({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ access?: string }> }) {
   const parsed = z.uuid().safeParse((await params).id);
@@ -26,6 +28,9 @@ export default async function DonationStatus({ params, searchParams }: { params:
   const en = locale === "en";
   const awaiting = submission?.status === "SUBMITTED";
   const rejected = donation.status === "REJECTED" || submission?.status === "REJECTED";
+  const deliveries = !demo && donation.status === "VERIFIED"
+    ? await db()`SELECT channel,status FROM delivery_jobs WHERE donation_id=${donation.id} ORDER BY channel`
+    : [];
 
   if (!awaiting && donation.status !== "VERIFIED" && donation.expired) return <main className="wrap section"><h1>{en ? "Donation expired" : "Donasi kedaluwarsa"}</h1><Link href="/donate">Donasi</Link></main>;
   return <main className="wrap section donation-payment-page">
@@ -34,7 +39,7 @@ export default async function DonationStatus({ params, searchParams }: { params:
     <p className="eyebrow">SYMPHONY OF FAITH / DONATION</p>
     <h1>{donation.status === "VERIFIED" ? (en ? "Donation verified" : "Donasi terverifikasi") : awaiting ? (en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia") : (en ? "Complete your donation" : "Selesaikan donasi Anda")}</h1>
     <section className="order-sheet"><div><span>{en ? "Donation number" : "Nomor donasi"}</span><strong>{String(donation.id).slice(0, 8).toUpperCase()}</strong></div><div className="order-total"><span>Total</span><strong>Rp{Number(donation.amount).toLocaleString("id-ID")}</strong></div></section>
-    {donation.is_demo ? <div className="payment-status waiting"><strong>SIMULATED DEMONSTRATION DATA</strong></div> : donation.status === "VERIFIED" ? <div className="payment-status success"><strong>{en ? "Thank you. The committee has verified this donation." : "Terima kasih. Panitia telah memverifikasi donasi ini."}</strong></div> : awaiting ? <div className="payment-status waiting" role="status"><strong>{en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia"}</strong><p>{en ? "The proof is being matched against the merchant transaction history." : "Bukti sedang dicocokkan dengan riwayat transaksi merchant."}</p></div> : <>
+    {donation.is_demo ? <div className="payment-status waiting"><strong>SIMULATED DEMONSTRATION DATA</strong></div> : donation.status === "VERIFIED" ? <div className="payment-status success"><a href={`/api/donations/${donation.id}/receipt${accessToken ? `?access=${encodeURIComponent(accessToken)}` : ""}`}>{en ? "Download donation receipt (PDF)" : "Unduh bukti donasi (PDF)"}</a><strong>{en ? "Thank you. The committee has verified this donation." : "Terima kasih. Panitia telah memverifikasi donasi ini."}</strong></div> : awaiting ? <div className="payment-status waiting" role="status"><strong>{en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia"}</strong><p>{en ? "The proof is being matched against the merchant transaction history." : "Bukti sedang dicocokkan dengan riwayat transaksi merchant."}</p></div> : <>
       <QrisPayment amount={Number(donation.amount)} locale={locale}/>
       <section className="proof-upload-panel">
         {rejected && <div className="payment-status rejected" role="alert"><strong>{en ? "Proof rejected" : "Bukti ditolak"}</strong><p>{submission?.rejection_reason}</p></div>}
@@ -43,6 +48,12 @@ export default async function DonationStatus({ params, searchParams }: { params:
         <form action={submitDonationProof}><input type="hidden" name="donationId" value={donation.id}/>{accessToken && <input type="hidden" name="accessToken" value={accessToken}/>}<label>{en ? "Payment proof" : "Bukti pembayaran"}<input type="file" name="proof" accept="image/jpeg,image/png,image/webp" required/></label><button type="submit">{en ? "Submit for verification" : "Ajukan verifikasi"}</button></form>
       </section>
     </>}
+    {deliveries.length > 0 && <dl className="delivery-state">
+      {deliveries.map(({ channel, status }) => <div key={channel}>
+        <dt>{channel === "EMAIL" ? "Email" : "WhatsApp"}</dt>
+        <dd>{deliveryStatus(String(status), locale)}</dd>
+      </div>)}
+    </dl>}
     <p className="hint">{en ? "Save this page address to check the status again." : "Simpan alamat halaman ini untuk memeriksa status kembali."}</p>
   </main>;
 }

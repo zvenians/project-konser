@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { createRequire, registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
+import { randomUUID } from "node:crypto";
+import postgres from "postgres";
+
+const url = new URL(process.env.DATABASE_URL);
+assert.equal(url.hostname, "127.0.0.1");
+assert.equal(url.pathname, "/sof_delivery_test");
+// Next replaces this marker in its compiler; use an empty marker for the
+// standalone test process, which only imports server modules.
+const require = createRequire(import.meta.url);
+const nextModules = Object.fromEntries(["next/headers","next/server"].map(name => [name,pathToFileURL(require.resolve(name)).href]));
+registerHooks({ resolve(specifier, context, nextResolve) {
+  if (specifier === "server-only") return { url: "data:text/javascript,export {}", shortCircuit: true };
+  if (specifier.startsWith("@/")) return nextResolve(new URL(`../${specifier.slice(2)}.ts`, import.meta.url).href, context);
+  if (nextModules[specifier]) return nextResolve(nextModules[specifier], context);
+  return nextResolve(specifier, context);
+}});
+
+Object.assign(process.env, {
+  REAL_TRANSACTIONS_ENABLED: "true", VERCEL_ENV: "production", DEMO_MODE: "false",
+  NEXT_PUBLIC_APP_URL: "https://test.example.test", NOTIFICATION_PROVIDER: "dikontak", EMAIL_PROVIDER: "brevo",
+  DIKONTAK_API_BASE_URL: "https://dikontak.com/api/v3", DIKONTAK_API_TOKEN: "dummy",
+  DIKONTAK_TEMPLATE_DONATION: "approved-donation", DIKONTAK_TEMPLATE_ORDER: "approved-order",
+  DIKONTAK_TEMPLATE_LIVESTREAM: "approved-stream", DIKONTAK_TEMPLATE_OTP: "approved-otp",
+  DIKONTAK_DEVICE_ID: "mock-device", DIKONTAK_WEBHOOK_SECRET: randomUUID(),
+  BREVO_API_KEY: "dummy", BREVO_SENDER_EMAIL: "staff@example.test", BREVO_WEBHOOK_SECRET: randomUUID(),
+});
+const { db } = await import("../lib/db.ts");
+const { enqueueDonationDelivery, processDeliveryJobs, retryDeliveryJob } = await import("../lib/delivery-worker.ts");
+const { POST: dikontak } = await import("../app/api/webhooks/dikontak/[secret]/route.ts");
+const { POST: brevo } = await import("../app/api/webhooks/brevo/route.ts");
+const { GET: receipt } = await import("../app/api/donations/[id]/receipt/route.ts");
+const { createProviderRegistry } = await import("../lib/providers.ts");
+const requests = [];
+let fail = false;
+let unknown = false;
+const providers = createProviderRegistry(process.env, async (input, init) => {
+  const request = { url: String(input), body: JSON.parse(init.body), headers: init.headers };
+  requests.push(request);
+  if (unknown) throw new Error("simulated network timeout");
+  if (fail) return Response.json({}, { status: 429 });
+  if (request.url === "https://dikontak.com/api/v3/waba/template")
+    return Response.json({ status: true, data: { message_id: "wa-" + request.body.reference_id } });
+  assert.equal(request.url, "https://api.brevo.com/v3/smtp/email");
+  return Response.json({ messageId: "email-" + request.body.headers.IdempotencyKey });
+});
+const sql = postgres(url.href);
+const post = (path, payload, headers = {}) => new Request("https://test.example.test" + path, { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json", ...headers } });
+const requestReceipt = (id, token) => receipt(new Request("https://test.example.test/api/donations/" + id + "/receipt?token=" + token), { params: Promise.resolve({ id }) });
+const work = id => processDeliveryJobs(3, { donationId: id }, providers);
+let donationId;
+let staffId;
+let orderId;
+try {
+  const [campaign] = await sql`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
+  const [donation] = await sql`INSERT INTO donations(campaign_id,donor_name,donor_phone,donor_email,amount,status,verified_at)
+    VALUES (${campaign.id},'Delivery Test','+6281200000000','donor@example.test',100000,'VERIFIED',now()) RETURNING id`;
+  donationId = donation.id;
+  const [staff] = await sql`INSERT INTO users(name,email,password_hash,role)
+    VALUES ('Delivery Finance',${randomUUID() + "@example.test"},'dummy','FINANCE') RETURNING id`;
+  staffId = staff.id;
+  await db().begin(async tx => {
+    await enqueueDonationDelivery(tx, donationId);
+    await enqueueDonationDelivery(tx, donationId);
+  });
+  await Promise.all([work(donationId),work(donationId)]);
+  assert.equal(requests.length, 2);
+  const whatsapp = requests.find(item => item.url.includes("dikontak"));
+  const email = requests.find(item => item.url.includes("brevo"));
+  assert.equal(whatsapp.body.to, "6281200000000");
+  assert.equal(whatsapp.body.template.id, "approved-donation");
+  assert.match(email.body.attachment[0].content, /^JVBER/);
+  assert.equal(email.body.to[0].email, "donor@example.test");
+  const [waJob, emailJob] = await sql`SELECT * FROM delivery_jobs WHERE donation_id=${donationId} ORDER BY channel DESC`;
+  assert.equal(waJob.status, "SENT");
+  assert.equal(emailJob.status, "SENT");
+
+  const params = secret => ({ params: Promise.resolve({ secret }) });
+  const payload = { id: waJob.provider_reference, deviceId: process.env.DIKONTAK_DEVICE_ID, status: "delivered", reference_id: waJob.dispatch_key };
+  assert.equal((await dikontak(post("/api/webhooks/dikontak",payload),params("wrong"))).status,401);
+  assert.equal((await dikontak(post("/api/webhooks/dikontak",{...payload,deviceId:"other"}),params(process.env.DIKONTAK_WEBHOOK_SECRET))).status,403);
+  for (const status of ["delivered","failed","read","sent"])
+    assert.equal((await dikontak(post("/api/webhooks/dikontak",{...payload,status}),params(process.env.DIKONTAK_WEBHOOK_SECRET))).status,200);
+  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${waJob.id}`)[0].status,"DELIVERED");
+  const emailEvent = {event:"delivered","message-id":emailJob.provider_reference,tags:email.body.tags};
+  assert.equal((await brevo(post("/api/webhooks/brevo",emailEvent))).status,401);
+  assert.equal((await brevo(post("/api/webhooks/brevo",emailEvent,{"x-sof-webhook-token":process.env.BREVO_WEBHOOK_SECRET}))).status,200);
+  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${emailJob.id}`)[0].status,"DELIVERED");
+
+  const token = new URL(whatsapp.body.body.variables[1]).searchParams.get("token");
+  const pdf = await requestReceipt(donationId,token);
+  assert.equal(pdf.status,200);
+  assert.equal(pdf.headers.get("Content-Type"),"application/pdf");
+  assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0,4).toString(),"%PDF");
+  assert.equal((await requestReceipt(randomUUID(),token)).status,404);
+  assert.equal((await requestReceipt(donationId,"invalid")).status,404);
+
+  assert.equal(await retryDeliveryJob(emailJob.id,staffId),true);
+  assert.equal(await retryDeliveryJob(emailJob.id,staffId),false);
+  fail = true;
+  await work(donationId);
+  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${emailJob.id}`)[0].status,"FAILED");
+  fail = false;
+  await sql`UPDATE delivery_jobs SET next_attempt_at=now()-interval '1 minute' WHERE id=${emailJob.id}`;
+  await work(donationId);
+  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${emailJob.id}`)[0].status,"SENT");
+
+  await sql`UPDATE delivery_jobs SET status='PROCESSING',submission_started_at=NULL,updated_at=now()-interval '6 minutes' WHERE id=${waJob.id}`;
+  unknown = true;
+  await work(donationId);
+  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${waJob.id}`)[0].status,"UNKNOWN");
+  const before = requests.length;
+  await work(donationId);
+  assert.equal(requests.length,before);
+  assert.equal(await retryDeliveryJob(waJob.id,staffId),false);
+  await sql`UPDATE delivery_jobs SET status='PROCESSING',submission_started_at=now()-interval '6 minutes',updated_at=now()-interval '6 minutes' WHERE id=${waJob.id}`;
+  await work(donationId);
+  assert.equal(requests.length,before);
+  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${waJob.id}`)[0].status,"UNKNOWN");
+  assert.equal((await sql`SELECT status FROM donations WHERE id=${donationId}`)[0].status,"VERIFIED");
+
+  const [event] = await sql`SELECT id FROM events ORDER BY starts_at LIMIT 1`;
+  const [order] = await sql`INSERT INTO orders(idempotency_key,status,total,expires_at,buyer_name,buyer_email,buyer_phone)
+    VALUES (${randomUUID()},'CONFIRMED',50000,now(),'Stream Buyer','viewer@example.test','+6281000000000') RETURNING id`;
+  orderId = order.id;
+  await sql`INSERT INTO stream_entitlements(event_id,order_id,active) VALUES (${event.id},${orderId},true)`;
+  const [expired] = await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,payload)
+    VALUES (${orderId},'EMAIL','LIVESTREAM_OTP','viewer@example.test',
+      jsonb_build_object('code','123456','expiresAt',(now()-interval '1 minute')::text)) RETURNING id`;
+  await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient)
+    VALUES (${orderId},'WHATSAPP','ORDER_FULFILLMENT','+6281000000000')`;
+  unknown = false;
+  const streamBefore = requests.length;
+  await processDeliveryJobs(3, { orderId }, providers);
+  assert.equal(requests.length,streamBefore+1);
+  assert.equal(requests.at(-1).body.template.id,"approved-stream");
+  assert.deepEqual(requests.at(-1).body.body.variables,[orderId.slice(0,8).toUpperCase(),"https://test.example.test/livestream"]);
+  const [otp] = await sql`SELECT status,payload FROM delivery_jobs WHERE id=${expired.id}`;
+  assert.equal(otp.status,"FAILED");
+  assert.deepEqual(otp.payload,{});
+  console.log("Donation receipts, callbacks, scoped sends, retries, stale leases, livestream templates and expired OTPs passed with mocked transports.");
+} finally {
+  if (orderId) {
+    await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
+    await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;
+    await sql`DELETE FROM orders WHERE id=${orderId}`;
+  }
+  if (donationId) {
+    await sql`DELETE FROM delivery_jobs WHERE donation_id=${donationId}`;
+    await sql`DELETE FROM donations WHERE id=${donationId}`;
+  }
+  if (staffId) {
+    await sql`DELETE FROM audit_logs WHERE actor_id=${staffId}`;
+    await sql`DELETE FROM users WHERE id=${staffId}`;
+  }
+  await Promise.all([sql.end(),db().end()]);
+}

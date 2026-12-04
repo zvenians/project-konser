@@ -1,0 +1,36 @@
+# WhatsApp and email delivery
+
+Payment verification writes the order or donation and its outbox rows in one database transaction. After commit, the server action schedules dispatch for that transaction; the cron is a recovery path. A delivery failure never invalidates an approved payment, ticket, livestream entitlement, or donation receipt.
+
+- **Accepted by provider (SENT):** the provider returned a message ID. It does not prove delivery.
+- **Delivered (DELIVERED):** confirmed by a matched provider event.
+- **Failed:** a provider rejection or a local preparation error. Non-OTP messages can be requeued independently by Finance or Admin.
+- **Reconcile (UNKNOWN):** the worker may have contacted the provider, but did not obtain a reliable answer. Do not resend automatically. Look up the dispatch ID and message in the provider dashboard. An authenticated matching event can still resolve the status.
+
+## Production configuration
+
+Apply `020-delivery-operations.sql` before enabling the new worker. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
+
+### Dikontak WABA Shared
+
+See the authenticated [WABA Shared guide](https://dikontak.com/documentations#waba-shared), [template endpoint](https://dikontak.com/documentations#waba-template) and [status callback](https://dikontak.com/documentations#tracking-status). Set the separately approved template IDs and match their body variables in this order:
+
+| Variable | Body parameters |
+| --- | --- |
+| `DIKONTAK_TEMPLATE_ORDER` | Order reference, private ticket page, livestream URL or `-` |
+| `DIKONTAK_TEMPLATE_RESEND` | Order reference, private ticket page |
+| `DIKONTAK_TEMPLATE_LIVESTREAM` | Order reference, viewing room URL |
+| `DIKONTAK_TEMPLATE_DONATION` | Verified amount, private receipt URL |
+| `DIKONTAK_TEMPLATE_OTP` | One-time code, validity in minutes |
+
+The adapter uses the sanctioned template send endpoint, not an unsolicited plain document message. Use the signed/private download links until a document-header template contract is verified for this Shared device. In the provider's tracking settings, set the **Tracking URL** to `https://<app>/api/webhooks/dikontak/<random-secret>`. Set `DIKONTAK_WEBHOOK_SECRET` to the same high-entropy, URL-safe secret (32 or more characters) and set `DIKONTAK_DEVICE_ID` to the exact provider ID. Restrict access to request logs that might include this path. Do not configure this handler as the inbound chat webhook.
+
+### Email
+
+Brevo: set the authorized sender and API key, then configure an HTTPS [transactional webhook](https://developers.brevo.com/docs/transactional-webhooks) at `/api/webhooks/brevo` with a unique high-entropy `x-sof-webhook-token` header using [Brevo's custom authentication](https://developers.brevo.com/docs/secured-webhooks). It must match `BREVO_WEBHOOK_SECRET`. Subscribe to delivered, hard bounce, blocked, and invalid events.
+
+Resend remains supported for sending. Until its receipt callback is configured in this app, the status stays at provider acceptance. If the PDF attachments exceed the bounded email attachment budget or private storage cannot be read, the message still contains a token-scoped download link. Donation PDFs are generated in-app and do not consume ticket inventory.
+
+### Test without contacting recipients
+
+Migrate an isolated loopback PostgreSQL database named `sof_delivery_test`. Run `node scripts/delivery-integration.mjs` with Node 24 or later; the integration uses injected transport fixtures and dummy addresses.

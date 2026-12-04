@@ -9,7 +9,7 @@ export type PlaybackAccess =
   | { provider: "cloudflare"; iframeUrl: string; expiresAt: string };
 export interface PaymentProvider { mode: ProviderMode; createPayment(input: { orderId: string; amount: number; customer: { name: string; email: string; phone?: string } }): Promise<{ reference: string; redirectUrl?: string }> }
 export interface NotificationProvider { mode: ProviderMode; sendTemplate(input: { recipient: string; template: string; variables: string[]; reference?: string }): Promise<{ reference: string }>; sendDocument(input: { recipient: string; url: string; filename: string; caption?: string }): Promise<{ reference: string }> }
-export interface EmailProvider { mode: ProviderMode; send(input: { recipient: string; subject: string; html: string; attachments?: Array<{ name: string; content: string }> }): Promise<{ reference: string }> }
+export interface EmailProvider { mode: ProviderMode; send(input: { recipient: string; subject: string; html: string; attachments?: Array<{ name: string; content: string }>; reference?: string }): Promise<{ reference: string }> }
 export interface StorageProvider { mode: ProviderMode; createPrivateDownload(input: { key: string; expiresInSeconds: number }): Promise<{ url: string }> }
 export interface StreamingProvider { name: StreamingProviderName; connectionStatus(): Promise<"configured" | "not_configured" | "simulation">; createViewerAccess(input: { videoId?: string; expiresInSeconds?: number }): Promise<PlaybackAccess> }
 
@@ -19,6 +19,26 @@ export function realTransactionsEnabled(env: ProviderEnvironment = process.env) 
 }
 const disabled = (name: string): never => { throw new Error(`${name} belum diaktifkan oleh penyelenggara.`); };
 function required(env: ProviderEnvironment, key: string) { const value = env[key]?.trim(); if (!value) throw new Error(`${key} belum dikonfigurasi.`); return value; }
+
+const dikontakTemplates: Readonly<Record<string, string>> = {
+  symphony_otp: "DIKONTAK_TEMPLATE_OTP",
+  symphony_order_delivery: "DIKONTAK_TEMPLATE_ORDER",
+  symphony_ticket_resend: "DIKONTAK_TEMPLATE_RESEND",
+  symphony_livestream: "DIKONTAK_TEMPLATE_LIVESTREAM",
+  symphony_donation: "DIKONTAK_TEMPLATE_DONATION",
+};
+
+export class ProviderSendError extends Error {
+  constructor(provider: string, status?: number) {
+    super(status ? `${provider} tidak mengonfirmasi pengiriman (HTTP ${status}).` : `${provider} tidak memberi konfirmasi pengiriman.`);
+    this.uncertain = !status || status === 408 || status === 409 || status >= 500 || status < 400;
+  }
+  readonly uncertain: boolean;
+}
+
+async function sendRequest(transport: typeof fetch, url: string, init: RequestInit, provider: string) {
+  return transport(url, { ...init, redirect: "error" }).catch(() => { throw new ProviderSendError(provider); });
+}
 
 export function createStreamingProvider(name: StreamingProviderName, env: ProviderEnvironment = process.env): StreamingProvider {
   if (name === "simulation") return {
@@ -57,7 +77,7 @@ export function createStreamingProvider(name: StreamingProviderName, env: Provid
   };
 }
 
-export function createProviderRegistry(env: ProviderEnvironment = process.env) {
+export function createProviderRegistry(env: ProviderEnvironment = process.env, transport: typeof fetch = fetch) {
   const enabled = realTransactionsEnabled(env);
   const notificationProvider = env.NOTIFICATION_PROVIDER?.trim().toLowerCase() || "disabled";
   const emailProvider = env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo";
@@ -77,23 +97,29 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env) {
       if (notificationProvider === "dikontak") {
         const base = required(env, "DIKONTAK_API_BASE_URL");
         const token = required(env, "DIKONTAK_API_TOKEN");
-        const template = required(env, input.template.includes("otp") ? "DIKONTAK_TEMPLATE_OTP" : "DIKONTAK_TEMPLATE_ORDER");
+        const templateKey = dikontakTemplates[input.template];
+        if (!templateKey) throw new Error("Template Dikontak tidak dikenal.");
+        const template = required(env, templateKey);
         if (base !== "https://dikontak.com/api/v3") throw new Error("Base URL Dikontak harus endpoint resmi.");
-        const response = await fetch(base + "/waba/template", {
+        const response = await sendRequest(transport, base + "/waba/template", {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
           body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: { id: template }, body: { variables: input.variables } }),
           signal: AbortSignal.timeout(15000),
-        });
-        const payload = await response.json() as { status?: boolean; data?: { message_id?: string } };
-        if (!response.ok || !payload.status || !payload.data?.message_id) throw new Error(`Dikontak menolak template (${response.status}).`);
-        return { reference: payload.data.message_id };
+        }, "Dikontak");
+        const payload = await response.json().catch(() => null) as { status?: boolean; data?: { message_id?: unknown } } | null;
+        const reference = payload?.data?.message_id;
+        if (!response.ok || payload?.status !== true || typeof reference !== "string" || !reference.trim() || reference.length > 250)
+          throw new ProviderSendError("Dikontak", response.status);
+        return { reference };
       }
       if (notificationProvider !== "meta") return disabled("Provider WhatsApp");
       const token = required(env, "WHATSAPP_ACCESS_TOKEN"), phone = required(env, "WHATSAPP_PHONE_NUMBER_ID"), version = env.WHATSAPP_GRAPH_VERSION ?? "v21.0";
-      const response = await fetch(`https://graph.facebook.com/${version}/${phone}/messages`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ messaging_product: "whatsapp", to: input.recipient, type: "template", template: { name: input.template, language: { code: "id" }, components: input.variables.length ? [{ type: "body", parameters: input.variables.map((text) => ({ type: "text", text })) }] : [] } }), signal: AbortSignal.timeout(10_000) });
-      const payload = await response.json() as { messages?: Array<{ id?: string }> }; const reference = payload.messages?.[0]?.id;
-      if (!response.ok || !reference) throw new Error(`WhatsApp menolak pesan (${response.status}).`); return { reference };
+      const response = await sendRequest(transport, `https://graph.facebook.com/${version}/${phone}/messages`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ messaging_product: "whatsapp", to: input.recipient, type: "template", template: { name: input.template, language: { code: "id" }, components: input.variables.length ? [{ type: "body", parameters: input.variables.map((text) => ({ type: "text", text })) }] : [] } }), signal: AbortSignal.timeout(10_000) }, "WhatsApp");
+      const payload = await response.json().catch(() => null) as { messages?: Array<{ id?: string }> } | null;
+      const reference = payload?.messages?.[0]?.id;
+      if (!response.ok || !reference) throw new ProviderSendError("WhatsApp", response.status);
+      return { reference };
     }, async sendDocument(input) {
       if (!enabled) return disabled("WhatsApp Business API");
       if (notificationProvider === "dikontak") {
@@ -112,18 +138,18 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env) {
       if (emailProvider === "resend") {
         const apiKey = required(env, "RESEND_API_KEY");
         const from = required(env, "RESEND_FROM");
-        const response = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body: JSON.stringify({ from, to: [input.recipient], subject: input.subject, html: input.html, attachments: input.attachments?.map(item => ({ filename: item.name, content: item.content })) }), signal: AbortSignal.timeout(15_000) });
+        const response = await sendRequest(transport, "https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", ...(input.reference ? { "Idempotency-Key": input.reference } : {}) }, body: JSON.stringify({ from, to: [input.recipient], subject: input.subject, html: input.html, attachments: input.attachments?.map(item => ({ filename: item.name, content: item.content })) }), signal: AbortSignal.timeout(15_000) }, "Resend");
         const payload = await response.json().catch(() => ({})) as { id?: string };
-        if (!response.ok || !payload.id) throw new Error(`Resend menolak email (${response.status}).`);
+        if (!response.ok || !payload.id) throw new ProviderSendError("Resend", response.status);
         return { reference: payload.id };
       }
       if (emailProvider !== "brevo") return disabled("Provider email");
       const apiKey = required(env, "BREVO_API_KEY");
       const senderEmail = required(env, "BREVO_SENDER_EMAIL");
       const senderName = env.BREVO_SENDER_NAME || "Symphony of Faith";
-      const response = await fetch("https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": apiKey, "Content-Type": "application/json", accept: "application/json" }, body: JSON.stringify({ sender: { email: senderEmail, name: senderName }, to: [{ email: input.recipient }], subject: input.subject, htmlContent: input.html, attachment: input.attachments?.map(item => ({ name: item.name, content: item.content })) }), signal: AbortSignal.timeout(15_000) });
+      const response = await sendRequest(transport, "https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": apiKey, "Content-Type": "application/json", accept: "application/json" }, body: JSON.stringify({ sender: { email: senderEmail, name: senderName }, to: [{ email: input.recipient }], subject: input.subject, htmlContent: input.html, headers: input.reference ? { IdempotencyKey: input.reference } : undefined, tags: input.reference ? [`sof-${input.reference}`] : undefined, attachment: input.attachments?.map(item => ({ name: item.name, content: item.content })) }), signal: AbortSignal.timeout(15_000) }, "Brevo");
       const payload = await response.json().catch(() => ({})) as { messageId?: string };
-      if (!response.ok || !payload.messageId) throw new Error(`Brevo menolak email (${response.status}).`);
+      if (!response.ok || !payload.messageId) throw new ProviderSendError("Brevo", response.status);
       return { reference: payload.messageId };
     }} satisfies EmailProvider,
     storage: { mode: enabled ? "production" : "disabled", async createPrivateDownload(input) { if (!enabled) return disabled("Penyimpanan privat"); if (input.expiresInSeconds < 60 || input.expiresInSeconds > 86_400) throw new Error("Masa berlaku tautan unduhan tidak valid."); return { url: await getDownloadUrl(input.key) }; }} satisfies StorageProvider,

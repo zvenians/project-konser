@@ -1,28 +1,29 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { db } from "@/lib/db";
+import { applyDeliveryEvent, matchesWebhookSecret } from "@/lib/delivery-events";
+import { realTransactionsEnabled } from "@/lib/providers";
 
 const payloadSchema = z.object({
-  id: z.string().min(1).max(250),
-  deviceId: z.string().min(1).max(250),
-  status: z.enum(["sent", "delivered", "read", "failed"]),
-  note: z.string().max(1000).optional(),
+  id: z.union([z.string().min(1).max(250),z.number().int().positive()]).transform(String),
+  deviceId: z.union([z.string().min(1).max(250),z.number().int().positive()]).transform(String),
+  status: z.string().toLowerCase().pipe(z.enum(["sent", "delivered", "read", "failed"])),
+  reference_id: z.string().max(250).optional(),
 });
 
 export async function POST(request: Request, { params }: { params: Promise<{ secret: string }> }) {
   const configured = process.env.DIKONTAK_WEBHOOK_SECRET;
   const secret = (await params).secret;
-  if (!configured || configured.length < 32 || !timingSafeEqual(createHash("sha256").update(secret).digest(), createHash("sha256").update(configured).digest()))
+  if (!realTransactionsEnabled() || !matchesWebhookSecret(configured, secret))
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const parsed = payloadSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid payload" }, { status: 400 });
   const payload = parsed.data;
   if (!process.env.DIKONTAK_DEVICE_ID || payload.deviceId !== process.env.DIKONTAK_DEVICE_ID)
     return NextResponse.json({ error: "invalid device" }, { status: 403 });
-  const status = ["delivered", "read"].includes(payload.status) ? "DELIVERED" : payload.status.toUpperCase();
-  await db()`UPDATE delivery_jobs j SET status=${status},last_error=${payload.status === "failed" ? payload.note || "Provider delivery failed" : null},updated_at=now()
-    FROM orders o WHERE j.order_id=o.id AND o.is_demo=false AND j.channel='WHATSAPP' AND j.provider_reference=${payload.id}
-    AND (j.status='SENT' OR (j.status='FAILED' AND ${status}='DELIVERED'))`;
+  const status = payload.status === "failed" ? "FAILED" : payload.status === "sent" ? "SENT" : "DELIVERED";
+  await applyDeliveryEvent({
+    provider: "dikontak", channel: "WHATSAPP", status, reference: payload.id,
+    dispatchKey: z.uuid().safeParse(payload.reference_id).data,
+  });
   return NextResponse.json({ ok: true });
 }
