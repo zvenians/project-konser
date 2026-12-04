@@ -118,7 +118,7 @@ export async function requestClaim(form: FormData) {
     if (!order) return [];
     const kind = `${values.scope}_OTP`;
     const existing =
-      await tx`SELECT status FROM delivery_jobs d JOIN orders o ON o.id=d.order_id
+      await tx`SELECT d.status FROM delivery_jobs d JOIN orders o ON o.id=d.order_id
       WHERE d.kind=${kind} AND d.recipient=${destination} AND d.channel=${values.channel}
         AND o.is_demo=${demo} AND d.status IN ('PENDING','PROCESSING')
       FOR UPDATE OF d`;
