@@ -107,7 +107,9 @@ try {
   });
   await page.locator('input[name="destination"]').fill(mainEmail);
   await page.locator("form button").click();
-  await page.waitForURL("**/livestream?otp=1**");
+  await page.waitForURL("**/livestream?otp=1**", {
+    waitUntil: "domcontentloaded",
+  });
   const jobs =
     await sql`SELECT payload,status FROM delivery_jobs WHERE recipient=${mainEmail} AND kind='LIVESTREAM_OTP'`;
   assert.equal(
@@ -120,17 +122,20 @@ try {
     "No real email should be sent",
   );
   const otp = jobs[0].payload.code;
+  assert.match(otp, /^\d{6}$/);
   console.log("Livestream OTP queued once for the eligible guest.");
   await page.locator('input[name="destination"]').fill(mainEmail);
   await page
     .locator('input[name="code"]')
     .fill(otp === "000000" ? "111111" : "000000");
   await page.locator("form button").click();
-  await page.waitForURL("**invalid=1");
+  await page.waitForURL("**invalid=1", { waitUntil: "domcontentloaded" });
   await page.locator('input[name="destination"]').fill(mainEmail);
   await page.locator('input[name="code"]').fill(otp);
   await page.locator("form button").click();
-  await page.waitForURL(base.origin + "/livestream");
+  await page.waitForURL(base.origin + "/livestream", {
+    waitUntil: "domcontentloaded",
+  });
   await page.getByText(/Akses terverifikasi|Access verified/).waitFor();
   const cookies = await anonymous.cookies();
   assert.ok(
@@ -194,7 +199,9 @@ try {
   assert.match(sessions, new RegExp(otherEmail));
   const row = operator.locator("#buyers tbody tr", { hasText: "Guest " + tag });
   await row.locator("button").click();
-  await operator.waitForURL("**saved=revoked#buyers");
+  await operator.waitForURL("**saved=revoked#buyers", {
+    waitUntil: "domcontentloaded",
+  });
   const [revoked] =
     await sql`SELECT active,revoked_at FROM stream_entitlements WHERE id=${main.entitlementId}`;
   assert.equal(revoked.active, false);
