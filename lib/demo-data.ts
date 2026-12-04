@@ -110,7 +110,7 @@ export async function ensureDemoData() {
     await tx`SELECT pg_advisory_xact_lock(762027)`;
     await tx`UPDATE ticket_classes SET sale_enabled=true`;
     await tx`UPDATE events SET streaming_ready=true`;
-    await tx`INSERT INTO site_settings(key,value) VALUES ('stream',${JSON.stringify({ state: "LIVE", demo: true, sampleUrl: "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4" })}::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value`;
+    await tx`INSERT INTO site_settings(key,value) VALUES ('stream',${JSON.stringify({ provider: "simulation", state: "LIVE", viewerAccess: true, demo: true, sampleUrl: "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4" })}::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value`;
 
     const classes =
       await tx`SELECT id,name FROM ticket_classes WHERE mode='VENUE'`;
