@@ -92,8 +92,9 @@ export async function ensureDemoData() {
   await ensureAccounts();
   const [ready] = await sql`SELECT
     NOT EXISTS (
-      SELECT 1 FROM (VALUES
-        ('VVIP',77),('VIP',77),('GOLD',177),('SILVER',577),('REGULER',777)
+      SELECT 1 FROM unnest(
+        ${venueClasses.map(({ name }) => name)}::text[],
+        ${venueClasses.map(({ capacity }) => capacity)}::integer[]
       ) AS expected(name,capacity)
       LEFT JOIN ticket_classes c ON c.name=expected.name AND c.mode='VENUE'
       LEFT JOIN LATERAL (

@@ -15,8 +15,8 @@ export const venueClasses = [
   { name: "VVIP", capacity: 77, price: 2000000 },
   { name: "VIP", capacity: 77, price: 1000000 },
   { name: "GOLD", capacity: 177, price: 500000 },
-  { name: "SILVER", capacity: 577, price: 250000 },
-  { name: "REGULER", capacity: 777, price: 100000 },
+  { name: "SILVER", capacity: 277, price: 250000 },
+  { name: "REGULER", capacity: 377, price: 100000 },
 ] as const;
 
 export const livestreamPackages = [

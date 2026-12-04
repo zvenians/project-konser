@@ -10,11 +10,15 @@ import {
 test("official venue categories, capacity, and prices", () => {
   assert.equal(
     venueClasses.reduce((sum, item) => sum + item.capacity, 0),
-    1685,
+    985,
   );
   assert.deepEqual(
     venueClasses.map((item) => item.name),
     ["VVIP", "VIP", "GOLD", "SILVER", "REGULER"],
+  );
+  assert.deepEqual(
+    venueClasses.map((item) => item.capacity),
+    [77, 77, 177, 277, 377],
   );
   assert.deepEqual(
     venueClasses.map((item) => item.price),

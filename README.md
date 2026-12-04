@@ -12,7 +12,7 @@ Platform tiket dan donasi Symphony of Faith. Branch `codex/full-stack-platform` 
 
 Variabel rahasia disimpan di `.env*.local` atau pengaturan environment Vercel. File tersebut diabaikan Git. Produksi dan demo tidak boleh berbagi URL database. Inisialisasi tidak pernah dijalankan saat halaman publik dirender: jalankan migrasi dan `npm run demo:seed` hanya sebagai langkah deployment/admin terkontrol.
 
-Sebelum migrasi produksi, buat backup PostgreSQL yang dapat dipulihkan, verifikasi target, lalu jalankan `DB_TARGET=production CONFIRM_PRODUCTION_MIGRATION=APPLY npm run db:migrate`. Jalankan `npm run db:verify` setelahnya untuk memeriksa migrasi 012–014 dan katalog resmi. Untuk demo gunakan `DB_TARGET=demo DEMO_MODE=true npm run db:migrate`, kemudian `DEMO_MODE=true npm run demo:seed`.
+Sebelum migrasi produksi, buat backup PostgreSQL yang dapat dipulihkan, verifikasi target, lalu jalankan `DB_TARGET=production CONFIRM_PRODUCTION_MIGRATION=APPLY npm run db:migrate`. Jalankan `npm run db:verify` setelahnya untuk memeriksa migrasi katalog dan kapasitas venue resmi. Migrasi 018 menyamakan kuota dengan 985 tiket pada PDF penerbit tanpa mengimpor PDF. Jika inventaris tiket asli sudah melebihi kuota baru, migrasi berhenti tanpa mengubah data. Untuk demo gunakan `DB_TARGET=demo DEMO_MODE=true npm run db:migrate`, kemudian `DEMO_MODE=true npm run demo:seed`.
 
 ## Operasi tiket
 
