@@ -1,0 +1,38 @@
+.payment-complete-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(calc(100% - 2rem), 560px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+.payment-complete-dialog::backdrop {
+  background: color-mix(in srgb, var(--brand-charcoal) 78%, transparent);
+}
+.payment-complete-dialog .success-modal {
+  width: 100%;
+  max-height: calc(100dvh - 2rem);
+}
+.order-delivery-list {
+  display: grid;
+  gap: 0.35rem;
+  list-style: none;
+  padding: 0;
+}
+.order-status-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  align-items: center;
+}
+@media (max-width: 560px) {
+  .payment-complete-dialog {
+    margin: auto auto 0;
+    width: 100%;
+  }
+  .payment-complete-dialog .success-modal {
+    max-height: 92dvh;
+  }
+}

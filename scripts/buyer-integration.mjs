@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { put, del } from "@vercel/blob";
+import { PDFDocument } from "pdf-lib";
+import { chromium } from "playwright";
+import postgres from "postgres";
+import { browserLaunchOptions } from "./browser-launch.mjs";
+
+const app = new URL(process.env.APP_URL);
+const db = new URL(process.env.DATABASE_URL);
+const blobApi = new URL(process.env.VERCEL_BLOB_API_URL);
+for (const url of [app, db, blobApi]) assert.equal(url.hostname, "127.0.0.1");
+assert.equal(db.pathname, "/sof_operations_test");
+assert.equal(
+  process.env.BLOB_READ_WRITE_TOKEN,
+  "vercel_blob_rw_sofmock_test_only",
+);
+
+const token = () => randomBytes(32).toString("base64url");
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+const track = token();
+const signedOrder = token();
+const signedSingle = token();
+const signedExpired = token();
+const orderId = randomUUID();
+const objectUrls = [];
+const original = [];
+const ticketIds = [];
+const sql = postgres(db.href);
+const browser = await chromium.launch(browserLaunchOptions());
+const qr = "081200012345";
+
+try {
+  const [category] =
+    await sql`SELECT id,name,price FROM ticket_classes WHERE mode='VENUE' ORDER BY price DESC LIMIT 1`;
+  await sql`INSERT INTO orders(id,idempotency_key,total,expires_at,buyer_name,buyer_phone,buyer_email,guest_token_hash,status)
+    VALUES (${orderId},${randomUUID()},${Number(category.price) * 2},now()+interval '1 day','Buyer Fixture',${"+62" + qr.slice(1)},'buyer-fixture@example.test',${hash(track)},'CONFIRMED')`;
+  const [item] =
+    await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price) VALUES (${orderId},${category.id},2,${category.price}) RETURNING id`;
+  for (let i = 0; i < 2; i++) {
+    const bytes = await PDFDocument.create();
+    bytes.addPage().drawText("PDF FIXTURE " + i);
+    original.push(Buffer.from(await bytes.save()));
+    const blob = await put(`buyer-test/${orderId}/${i}.pdf`, original[i], {
+      access: "private",
+      contentType: "application/pdf",
+    });
+    assert.equal(new URL(blob.url).origin, blobApi.origin);
+    objectUrls.push(blob.url);
+    const [ticket] =
+      await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status,original_name)
+      VALUES (${category.id},${blob.url},${hash(orderId + i)},${orderId + i},'SOLD','official-ticket.pdf') RETURNING id`;
+    ticketIds.push(ticket.id);
+    await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
+  }
+  await sql`INSERT INTO ticket_download_tokens(token_hash,order_id,ticket_id,expires_at) VALUES
+    (${hash(signedOrder)},${orderId},NULL,now()+interval '1 hour'),
+    (${hash(signedSingle)},${orderId},${ticketIds[0]},now()+interval '1 hour'),
+    (${hash(signedExpired)},${orderId},NULL,now()-interval '1 hour')`;
+  await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES
+    (${orderId},'EMAIL','ORDER_FULFILLMENT','buyer-fixture@example.test','SENT')`;
+
+  const browserContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+  });
+  const guest = await browserContext.newPage();
+  const stranger = await browser.newPage();
+  const trackingUrl = app.origin + "/orders/" + orderId + "?access=" + track;
+  await guest.goto(trackingUrl);
+  const dialog = guest.getByRole("dialog");
+  await dialog.getByRole("heading", { name: "Pembayaran berhasil" }).waitFor();
+  await dialog.getByText("Diterima penyedia", { exact: true }).waitFor();
+  assert.equal(
+    await guest.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+    true,
+  );
+
+  const bulk = app.origin + "/api/tickets/order/" + orderId;
+  const [download] = await Promise.all([
+    guest.waitForEvent("download"),
+    dialog.getByRole("link", { name: "Unduh semua (ZIP)" }).click(),
+  ]);
+  assert.match(
+    download.suggestedFilename(),
+    /^Symphony-of-Faith-[a-f0-9]{8}\.zip$/,
+  );
+  const zip = await readFile(await download.path());
+  assert.equal(zip.readUInt32LE(zip.length - 22), 0x06054b50);
+  assert.equal(zip.readUInt16LE(zip.length - 12), 2);
+  let cursor = zip.readUInt32LE(zip.length - 6);
+  const decoded = [];
+  for (let i = 0; i < 2; i++) {
+    assert.equal(zip.readUInt32LE(cursor), 0x02014b50);
+    const length = zip.readUInt16LE(cursor + 28);
+    const start = zip.readUInt32LE(cursor + 42) + 30 + length;
+    const size = zip.readUInt32LE(cursor + 24);
+    assert.equal(
+      zip.toString("utf8", cursor + 46, cursor + 46 + length),
+      `0${i + 1}-official-ticket.pdf`,
+    );
+    decoded.push(zip.subarray(start, start + size));
+    cursor += 46 + length;
+  }
+  assert.deepEqual(
+    decoded.map((pdf) => hash(pdf)).sort(),
+    original.map((pdf) => hash(pdf)).sort(),
+  );
+
+  await guest.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await guest.getByRole("link", { name: "Unduh semua (ZIP)" }).waitFor();
+  await guest.reload();
+  assert.equal(await dialog.isVisible(), false);
+  await stranger.goto(app.origin + "/orders/" + orderId);
+  assert.equal(await stranger.getByText("Buyer Fixture").count(), 0);
+  assert.equal((await stranger.request.get(bulk)).status(), 404);
+  assert.equal(
+    (await stranger.request.get(bulk + "?token=" + signedSingle)).status(),
+    404,
+    "A scoped PDF token may not bulk download",
+  );
+  assert.equal(
+    (await stranger.request.get(bulk + "?token=" + signedExpired)).status(),
+    404,
+  );
+  assert.equal(
+    (await stranger.request.get(bulk + "?token=" + signedOrder)).status(),
+    200,
+  );
+  assert.equal(
+    (await stranger.request.get(bulk + "?access=" + token())).status(),
+    404,
+  );
+  const individual = app.origin + "/api/tickets/" + ticketIds[0];
+  assert.equal((await stranger.request.get(individual)).status(), 404);
+  assert.equal(
+    (
+      await stranger.request.get(individual + "?token=" + signedSingle)
+    ).status(),
+    200,
+  );
+  assert.deepEqual(
+    await (await guest.request.get(individual + "?access=" + track)).body(),
+    original[0],
+  );
+
+  const english = await browser.newContext();
+  await english.addCookies([
+    { name: "sof_locale", value: "en", url: app.origin },
+    { name: "sof_guest_order", value: track, url: app.origin },
+  ]);
+  const en = await english.newPage();
+  await en.goto(app.origin + "/orders/" + orderId + "?access=" + token());
+  await en
+    .getByRole("dialog")
+    .getByRole("heading", { name: "Payment verified" })
+    .waitFor();
+  await en
+    .getByRole("dialog")
+    .getByText("Accepted by provider", { exact: true })
+    .waitFor();
+  assert.equal((await en.request.get(bulk)).status(), 200);
+  console.log(
+    "Buyer browser test passed: responsive modal, Escape, bilingual delivery status, byte-identical PDFs in ZIP, and private access boundaries.",
+  );
+} finally {
+  await browser.close();
+  await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
+  await sql`DELETE FROM ticket_download_tokens WHERE order_id=${orderId}`;
+  await sql`DELETE FROM ticket_allocations WHERE ticket_id=ANY(${ticketIds}::uuid[])`;
+  await sql`DELETE FROM ticket_inventory WHERE id=ANY(${ticketIds}::uuid[])`;
+  await sql`DELETE FROM order_items WHERE order_id=${orderId}`;
+  await sql`DELETE FROM orders WHERE id=${orderId}`;
+  await sql.end();
+  if (objectUrls.length) await del(objectUrls);
+}
