@@ -9,7 +9,7 @@ import { mkdir } from "node:fs/promises";
 
 const base = new URL(process.env.APP_URL);
 const database = new URL(process.env.DATABASE_URL);
-assert.equal(base.hostname, "127.0.0.1");
+assert.ok(["127.0.0.1", "localhost"].includes(base.hostname));
 assert.equal(database.hostname, "127.0.0.1");
 assert.match(database.pathname, /^\/sof_(qris|operations)_test$/);
 assert.equal(new URL(process.env.VERCEL_BLOB_API_URL).hostname, "127.0.0.1");

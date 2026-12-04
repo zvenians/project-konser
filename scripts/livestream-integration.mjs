@@ -6,7 +6,7 @@ import { browserLaunchOptions } from "./browser-launch.mjs";
 
 const base = new URL(process.env.APP_URL || "http://127.0.0.1:3190");
 const database = new URL(process.env.DATABASE_URL || "");
-assert.equal(base.hostname, "127.0.0.1");
+assert.ok(["127.0.0.1", "localhost"].includes(base.hostname));
 assert.equal(database.hostname, "127.0.0.1");
 assert.ok(
   ["/sof_operations_test", "/sof_livestream_test"].includes(database.pathname),
@@ -143,14 +143,17 @@ try {
       (cookie) => cookie.name === "sof_stream_claim" && cookie.httpOnly,
     ),
   );
+  const claimHash = hash(cookies.find((cookie) => cookie.name === "sof_stream_claim").value);
   const [session] =
-    await sql`SELECT expires_at FROM claim_sessions WHERE token_hash=${hash(cookies.find((cookie) => cookie.name === "sof_stream_claim").value)}`;
+    await sql`SELECT expires_at FROM claim_sessions WHERE token_hash=${claimHash}`;
   assert.ok(
     new Date(session.expires_at).getTime() - Date.now() > 5 * 60 * 60 * 1000,
   );
   const mainToken = await page.evaluate(() =>
     sessionStorage.getItem("sof_stream_session"),
   );
+  await sql`UPDATE claim_sessions SET created_at=created_at-interval '3 hours',
+    expires_at=expires_at-interval '3 hours' WHERE token_hash=${claimHash}`;
   const renewal = await access(anonymous, { session: mainToken });
   assert.equal(renewal.status, 200);
   assert.equal(renewal.cache, "private, no-store");

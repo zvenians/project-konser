@@ -19,4 +19,4 @@ Open `/admin/login` for staff access. Buyer checkout and ticket claims remain se
 
 ## Venue capacity reconciliation (PR #7)
 
-The capacity proposal is staged as `db/pending/022-venue-capacity-from-ticket-pdf.sql`, outside the migration runner. Version 018 remains the already-applied QRIS migration. The proposal lists 985 seats while the existing catalogue lists 1,685. Confirm counts for VVIP, VIP, Gold, Silver and Reguler from the organizer's official PDF manifest before promoting 022. At promotion, update the catalogue, demo seed and capacity verifier together. The migration rejects excess real inventory and only retires unused synthetic demo stock. It preserves original PDFs, identifiers and barcodes.
+Migration 022 aligns the catalogue with the organizer-confirmed 985 printed tickets: VVIP 77, VIP 77, Gold 177, Silver 277 and Reguler 377. Version 018 remains the QRIS migration. The migration rejects excess real inventory and only retires unused synthetic demo stock. Original PDFs, identifiers and barcodes stay intact. Keep official ticket files and manifests outside Git and import the category batches through the private inventory workflow.

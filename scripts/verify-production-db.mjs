@@ -9,8 +9,8 @@ const sql = postgres(url, { max: 1, prepare: false });
 
 const expectedVenue = new Map([
   ["VVIP", [77, 2000000]], ["VIP", [77, 1000000]],
-  ["GOLD", [177, 500000]], ["SILVER", [577, 250000]],
-  ["REGULER", [777, 100000]],
+  ["GOLD", [177, 500000]], ["SILVER", [277, 250000]],
+  ["REGULER", [377, 100000]],
 ]);
 const expectedStreams = new Map([
   ["Simfoni Iman", 2000000], ["Simfoni Agung", 1000000],
@@ -20,8 +20,9 @@ const expectedStreams = new Map([
 ]);
 
 try {
-  const migrations = await sql`SELECT name FROM schema_migrations WHERE name IN ('012-official-catalog.sql','013-contribution-tiers.sql','014-production-readiness.sql','015-livestream-operations.sql') ORDER BY name`;
-  if (migrations.length !== 4) throw new Error("Migrasi 012–015 belum lengkap");
+  const migrations = await sql`SELECT name FROM schema_migrations WHERE name ~ '^0(1[2-9]|2[0-2])-' ORDER BY name`;
+  if (migrations.length !== 11 || new Set(migrations.map(({ name }) => name.slice(0,3))).size !== 11)
+    throw new Error("Migrasi 012–022 belum lengkap atau versinya duplikat");
   const classes = await sql`SELECT name,mode,price,capacity,purchase_limit,sales_target FROM ticket_classes ORDER BY mode,name`;
   for (const [name, [capacity, price]] of expectedVenue) {
     const row = classes.find((item) => item.mode === "VENUE" && item.name === name);
@@ -34,7 +35,7 @@ try {
     if (!row || Number(row.price) !== price || Number(row.sales_target) !== targets.get(name) || row.purchase_limit !== null)
       throw new Error(`Katalog livestream ${name} tidak sesuai`);
   }
-  console.log(JSON.stringify({ status: "ok", target, migrations: migrations.map((row) => row.name), venueCapacity: 1685, livestreamPackages: 7 }));
+  console.log(JSON.stringify({ status: "ok", target, migrations: migrations.map((row) => row.name), venueCapacity: 985, livestreamPackages: 7 }));
 } finally {
   await sql.end();
 }

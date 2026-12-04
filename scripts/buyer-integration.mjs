@@ -10,7 +10,8 @@ import { browserLaunchOptions } from "./browser-launch.mjs";
 const app = new URL(process.env.APP_URL);
 const db = new URL(process.env.DATABASE_URL);
 const blobApi = new URL(process.env.VERCEL_BLOB_API_URL);
-for (const url of [app, db, blobApi]) assert.equal(url.hostname, "127.0.0.1");
+assert.ok(["127.0.0.1", "localhost"].includes(app.hostname));
+for (const url of [db, blobApi]) assert.equal(url.hostname, "127.0.0.1");
 assert.equal(db.pathname, "/sof_operations_test");
 assert.equal(
   process.env.BLOB_READ_WRITE_TOKEN,

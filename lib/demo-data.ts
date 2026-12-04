@@ -93,7 +93,7 @@ export async function ensureDemoData() {
   const [ready] = await sql`SELECT
     NOT EXISTS (
       SELECT 1 FROM (VALUES
-        ('VVIP',77),('VIP',77),('GOLD',177),('SILVER',577),('REGULER',777)
+        ('VVIP',77),('VIP',77),('GOLD',177),('SILVER',277),('REGULER',377)
       ) AS expected(name,capacity)
       LEFT JOIN ticket_classes c ON c.name=expected.name AND c.mode='VENUE'
       LEFT JOIN LATERAL (

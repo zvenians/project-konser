@@ -1,6 +1,6 @@
--- Candidate from PR #7. Move into db/migrations only after the official
--- manifest is verified and the site catalog, tests and demo seed are updated.
 BEGIN;
+
+-- Organizer-confirmed capacity for the 985 printed tickets.
 
 DO $$
 DECLARE

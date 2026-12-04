@@ -6,7 +6,7 @@ import { browserLaunchOptions } from "./browser-launch.mjs";
 
 const app = new URL(process.env.APP_URL);
 const database = new URL(process.env.DATABASE_URL);
-assert.equal(app.hostname, "127.0.0.1");
+assert.ok(["127.0.0.1", "localhost"].includes(app.hostname));
 assert.equal(database.hostname, "127.0.0.1");
 assert.match(database.pathname, /^\/sof_(qris|operations)_test$/);
 assert.notEqual(process.env.REAL_TRANSACTIONS_ENABLED, "true");

@@ -8,6 +8,7 @@ export default async function Reports() {
   const reports = [
     ["orders", en ? "Ticket orders" : "Pesanan tiket"],
     ["venue", en ? "Venue tickets" : "Tiket venue"],
+    ["venue-capacity", en ? "Venue capacity and inventory" : "Kapasitas dan stok venue"],
     ["livestream", "Livestream"],
     ["donations", en ? "Donations" : "Donasi"],
   ];
