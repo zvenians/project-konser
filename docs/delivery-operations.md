@@ -2,6 +2,8 @@
 
 Payment verification writes the order or donation and its outbox rows in one database transaction. After commit, the server action schedules dispatch for that transaction; the cron is a recovery path. A delivery failure never invalidates an approved payment, ticket, livestream entitlement, or donation receipt.
 
+The GitHub Actions delivery recovery workflow can call the protected production endpoint every ten minutes. Set repository variable `DELIVERY_RECOVERY_ENABLED=true` after configuring repository secret `DELIVERY_RECOVERY_CRON_SECRET` with the same value as Vercel's `CRON_SECRET`. Run the workflow manually once to verify access. Scheduled runs can be delayed by GitHub; the daily Vercel cron remains a fallback. The endpoint claims jobs atomically, so overlapping callers do not send the same leased job.
+
 - **Accepted by provider (SENT):** the provider returned a message ID. It does not prove delivery.
 - **Delivered (DELIVERED):** confirmed by a matched provider event.
 - **Failed:** a provider rejection or a local preparation error. Non-OTP messages can be requeued independently by Finance or Admin.

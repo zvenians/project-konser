@@ -11,11 +11,23 @@ const sql=postgres(url,{max:1});
 try {
   await sql`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
   const directory=path.join(process.cwd(),"db","migrations");
-  for(const name of (await fs.readdir(directory)).filter(name=>name.endsWith(".sql")).sort()) {
-    const [done]=await sql`SELECT 1 FROM schema_migrations WHERE name=${name}`;
-    if(done) continue;
-    await sql.unsafe(await fs.readFile(path.join(directory,name),"utf8"));
-    await sql`INSERT INTO schema_migrations(name) VALUES (${name})`;
-    console.log(`Applied ${name}`);
+  const files = (await fs.readdir(directory)).filter(name => name.endsWith(".sql")).sort();
+  const versions = files.map(name => /^\d+(?=-)/.exec(name)?.[0]);
+  if (versions.includes(undefined) || new Set(versions).size !== files.length)
+    throw new Error("Nomor file migrasi harus unik.");
+  for (const name of files) {
+    const applied = await sql.begin(async tx => {
+      await tx`SELECT pg_advisory_xact_lock(hashtext('sof-schema-migrations'))`;
+      const [done] = await tx`SELECT 1 FROM schema_migrations WHERE name=${name}`;
+      if (done) return false;
+      // Historical files wrap their SQL in BEGIN/COMMIT. Use the runner's
+      // transaction so schema changes and the ledger always commit together.
+      const body = (await fs.readFile(path.join(directory, name), "utf8")).trim()
+        .replace(/^BEGIN;\s*/i, "").replace(/\s*COMMIT;$/i, "");
+      await tx.unsafe(body);
+      await tx`INSERT INTO schema_migrations(name) VALUES (${name})`;
+      return true;
+    });
+    if (applied) console.log(`Applied ${name}`);
   }
 } finally { await sql.end(); }

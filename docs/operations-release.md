@@ -12,7 +12,11 @@ Open `/admin/login` for staff access. Buyer checkout and ticket claims remain se
 
 ## Production
 
-- Back up the production database and confirm new `019`–`020` migrations against a sanitized snapshot before release. Migration 019 records canonical QRIS references without rewriting historical receipts. Migration 020 adds donation outbox support and dispatch state without changing verified payments. Migration 021 restores the legacy refund status so refunded livestream orders can revoke access.
+- Back up the production database with a PostgreSQL client matching the server major version, restore it to a private isolated database, and verify migrations 019–021 on the restored copy. Migration 019 records canonical QRIS references without rewriting historical receipts. Migration 020 adds donation outbox support and dispatch state without changing verified payments. Migration 021 restores the legacy refund status so refunded livestream orders can revoke access.
 - Confirm that preview and production databases, Blob stores, and provider settings are separate. Set all signing/authentication secrets only in the deployment environment.
-- Confirm the job recovery cadence separately from immediate dispatch. Approval schedules a scoped job after commit. The current daily Vercel cron is an emergency recovery sweep, not a guarantee of minute-level retries. If minute-level recovery is required, call the same protected cron endpoint from an approved scheduler with that cadence. See [Vercel cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing).
-- Obtain explicit release approval before pushing to `main`, running production migrations, or deploying. Check the deployed staff sign-in and guest checkout routes afterward without making a payment.
+- Approval schedules a scoped job after commit. Enable and verify the 10-minute recovery workflow using the [delivery configuration](delivery-operations.md) before relying on automatic retries. The daily Vercel cron remains available as a fallback.
+- Verify the backup by restoring it to an isolated database. Apply migrations before deploying the reviewed commit to production. Check staff sign-in and guest checkout on the live site after deployment.
+
+## Venue capacity reconciliation (PR #7)
+
+The capacity proposal is staged as `db/pending/022-venue-capacity-from-ticket-pdf.sql`, outside the migration runner. Version 018 remains the already-applied QRIS migration. The proposal lists 985 seats while the existing catalogue lists 1,685. Confirm counts for VVIP, VIP, Gold, Silver and Reguler from the organizer's official PDF manifest before promoting 022. At promotion, update the catalogue, demo seed and capacity verifier together. The migration rejects excess real inventory and only retires unused synthetic demo stock. It preserves original PDFs, identifiers and barcodes.
