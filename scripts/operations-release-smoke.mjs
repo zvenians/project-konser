@@ -24,7 +24,9 @@ try {
       for (const section of visibleAdminSections(account.role)) {
         const result = await page.goto(origin+section.path);
         assert.equal(result.status(),200);
-        await page.locator("main h1").first().waitFor();
+        await page.locator("#operations-content h1").first().waitFor({ timeout: 12000 }).catch(() => {
+          throw new Error(`${account.role} ${section.path}: missing page heading at ${new URL(page.url()).pathname}`);
+        });
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),section.path);
       }
       if (["ADMIN","FINANCE"].includes(account.role)) {
