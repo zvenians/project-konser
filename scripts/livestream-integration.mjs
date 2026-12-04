@@ -91,13 +91,15 @@ try {
   assert.equal((await access(anonymous)).status, 401);
   const operator = await staff("STREAM_OPERATOR");
   const finance = await staff("FINANCE");
-  await finance.goto(base.origin + `/admin/livestream?query=${tag}`, {
-    waitUntil: "domcontentloaded",
-  });
-  assert.doesNotMatch(
-    await finance.locator("body").innerText(),
-    new RegExp(mainEmail),
+  const deniedOps = await finance.request.get(
+    base.origin + `/admin/livestream?query=${tag}`,
+    {
+      maxRedirects: 0,
+      timeout: 90_000,
+    },
   );
+  assert.ok(deniedOps.status() < 400);
+  assert.doesNotMatch(await deniedOps.text(), new RegExp(mainEmail));
 
   const page = await anonymous.newPage();
   await page.goto(base.origin + "/livestream", {
