@@ -53,24 +53,32 @@ try {
   const admin = await seed("admin", "ADMIN");
   const finance = await seed("finance", "FINANCE");
   const stranger = await openStaffPage();
-  await stranger.goto(base + "/admin/users");
-  assert.equal(new URL(stranger.url()).pathname, "/admin/login");
+  await stranger.goto(base + "/admin/users", { waitUntil: "domcontentloaded" });
+  await stranger.waitForURL("**/admin/login", {
+    waitUntil: "domcontentloaded",
+  });
   await stranger.close();
+  console.log("Unauthenticated access redirects to the staff login.");
 
   const financePage = await openStaffPage();
   await applySession(financePage, finance.token);
-  await financePage.goto(base + "/admin/users");
-  assert.notEqual(new URL(financePage.url()).pathname, "/admin/users");
+  await financePage.goto(base + "/admin/users", {
+    waitUntil: "domcontentloaded",
+  });
+  await financePage.waitForURL("**/admin/transactions", {
+    waitUntil: "domcontentloaded",
+  });
   assert.equal(
     await financePage.getByText(email("admin"), { exact: true }).count(),
     0,
   );
   await financePage.close();
+  console.log("Finance cannot see the staff directory.");
 
   const page = await openStaffPage();
   page.on("pageerror", (error) => console.error(error.message));
   await applySession(page, admin.token);
-  await page.goto(base + "/admin/users");
+  await page.goto(base + "/admin/users", { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Akun panitia" }).waitFor();
   await page.getByText("Tambah akun panitia", { exact: true }).click();
   const creation = page
@@ -84,6 +92,7 @@ try {
   await creation.locator('[name="confirmation"]').fill(initialSecret);
   await creation.getByRole("button", { name: "Buat akun" }).click();
   await expectText(creation.getByRole("status"), "Akun panitia dibuat");
+  console.log("Admin created the synthetic staff member.");
 
   const [created] =
     await sql`SELECT id,role,password_hash FROM users WHERE email=${email("created")}`;
@@ -92,7 +101,9 @@ try {
   assert.notEqual(created.password_hash, initialSecret);
 
   const memberPage = await openStaffPage();
-  await memberPage.goto(base + "/admin/login");
+  await memberPage.goto(base + "/admin/login", {
+    waitUntil: "domcontentloaded",
+  });
   await memberPage.locator('[name="email"]').fill(email("created"));
   await memberPage.locator('[name="password"]').fill(initialSecret);
   await memberPage.getByRole("button", { name: "Masuk", exact: true }).click();
@@ -114,7 +125,9 @@ try {
     (await sql`SELECT 1 FROM sessions WHERE user_id=${created.id}`).length,
     0,
   );
-  await memberPage.goto(base + "/admin/check-in");
+  await memberPage.goto(base + "/admin/check-in", {
+    waitUntil: "domcontentloaded",
+  });
   await memberPage.waitForURL("**/admin/login");
 
   const active = randomUUID();
