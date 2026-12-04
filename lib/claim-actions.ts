@@ -143,7 +143,7 @@ export async function requestClaim(form: FormData) {
     const [job] =
       await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status,payload)
       VALUES (${order.id},${values.channel},${kind},${destination},${demo ? "SIMULATED" : "PENDING"},
-        ${JSON.stringify({ code, expiresInMinutes: 5, expiresAt: new Date(otp.expires_at).toISOString() })}::jsonb)
+        ${tx.json({ code, expiresInMinutes: 5, expiresAt: new Date(otp.expires_at).toISOString() })})
       ON CONFLICT(order_id,channel,kind,recipient) DO UPDATE SET
         status=excluded.status,payload=excluded.payload,attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now(),
         dispatch_key=gen_random_uuid(),attempt_lease=NULL,submission_started_at=NULL,provider_name=NULL,provider_reference=NULL

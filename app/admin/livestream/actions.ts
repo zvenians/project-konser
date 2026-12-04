@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireStreamOperator } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { settingValue } from "@/lib/settings";
 import { broadcastStates, parseStreamVideoSource } from "@/lib/streaming";
 
 const settingsSchema = z.object({
@@ -50,8 +51,10 @@ export async function updateLivestreamOperations(form: FormData) {
   if (viewerAccess && !streamingReady)
     redirect("/admin/livestream?error=video");
   await db().begin(async (tx) => {
-    await tx`INSERT INTO site_settings(key,value) VALUES ('stream',${JSON.stringify(value)}::jsonb)
-      ON CONFLICT(key) DO UPDATE SET value=site_settings.value || excluded.value`;
+    const [stored] = await tx`SELECT value FROM site_settings WHERE key='stream' FOR UPDATE`;
+    const next = { ...settingValue(stored?.value), ...value };
+    await tx`INSERT INTO site_settings(key,value) VALUES ('stream',${tx.json(next)})
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`;
     await tx`UPDATE events SET streaming_ready=${streamingReady}`;
     if (!viewerAccess || ["ENDED", "NOT_STARTED"].includes(fields.state)) {
       await tx`UPDATE stream_viewer_sessions s SET active=false,ended_at=now()
@@ -60,7 +63,7 @@ export async function updateLivestreamOperations(form: FormData) {
     }
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
       VALUES (${operator.id},'UPDATE_LIVESTREAM_OPERATIONS','stream',
-        ${JSON.stringify({ provider: fields.provider, state: fields.state, viewerAccess, sessionLimit: fields.sessionLimit })}::jsonb)`;
+        ${tx.json({ provider: fields.provider, state: fields.state, viewerAccess, sessionLimit: fields.sessionLimit })})`;
   });
   redirect("/admin/livestream?saved=settings");
 }

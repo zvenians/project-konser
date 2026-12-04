@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
         WHERE entitlement_id=ANY(${ids}::uuid[]) AND event_id=${current.event_id} AND active=true`;
       await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
         VALUES (${demoUserId},'STREAM_SESSION_TAKEOVER',${current.event_id},
-          ${JSON.stringify({ demo, guest: !!claim, entitlementId: current.id })}::jsonb)`;
+          ${tx.json({ demo, guest: !!claim, entitlementId: current.id })})`;
     }
     const token = streamToken();
     await tx`INSERT INTO stream_viewer_sessions(entitlement_id,user_id,event_id,token_hash,claim_session_id)
