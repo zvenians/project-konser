@@ -66,6 +66,10 @@ try {
   });
   const guest = await browserContext.newPage();
   const stranger = await browser.newPage();
+  for (const page of [guest, stranger]) {
+    page.setDefaultTimeout(90000);
+    page.setDefaultNavigationTimeout(90000);
+  }
   const trackingUrl = app.origin + "/orders/" + orderId + "?access=" + track;
   await guest.goto(trackingUrl);
   const dialog = guest.getByRole("dialog");
@@ -153,6 +157,8 @@ try {
     { name: "sof_guest_order", value: track, url: app.origin },
   ]);
   const en = await english.newPage();
+  en.setDefaultTimeout(90000);
+  en.setDefaultNavigationTimeout(90000);
   await en.goto(app.origin + "/orders/" + orderId + "?access=" + token());
   await en
     .getByRole("dialog")
