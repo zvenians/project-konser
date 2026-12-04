@@ -137,7 +137,7 @@ export async function requestClaim(form: FormData) {
       await tx`INSERT INTO claim_otps(destination_hash,channel,scope,code_hash,expires_at)
       VALUES (${destinationHash},${values.channel},${values.scope},${codeHash},now()+interval '5 minutes')
       RETURNING expires_at`;
-    await tx`UPDATE delivery_jobs d SET status='FAILED',last_error='OTP superseded',updated_at=now()
+    await tx`UPDATE delivery_jobs d SET status='FAILED',attempts=5,payload='{}'::jsonb,last_error='OTP superseded',updated_at=now()
       FROM orders o WHERE o.id=d.order_id AND o.is_demo=${demo} AND d.order_id<>${order.id}
         AND d.kind=${kind} AND d.recipient=${destination} AND d.channel=${values.channel} AND d.status='PENDING'`;
     const [job] =
