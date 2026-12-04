@@ -1,7 +1,8 @@
 "use server";
 
 import { compare, hash } from "bcryptjs";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { del, put } from "@vercel/blob";
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { z } from "zod";
@@ -24,10 +25,11 @@ import { contributionTiers, livestreamPackages, venueClasses } from "@/lib/event
 import { cartTotal, reservationIsActive } from "@/lib/transactions";
 import { demoCustomerEmail } from "@/lib/demo-identity";
 import { broadcastStates, normalizeStreamConfig } from "@/lib/streaming";
-import { guestOrderTokenHash, newGuestToken, normalizePhone, setGuestOrderToken, tokenDigest } from "@/lib/guest";
-import { productionProviders, realTransactionsEnabled } from "@/lib/providers";
+import { guestDonationTokenHash, guestOrderTokenHash, newGuestToken, normalizePhone, setGuestDonationToken, setGuestOrderToken, tokenDigest } from "@/lib/guest";
+import { realTransactionsEnabled } from "@/lib/providers";
 import { headers } from "next/headers";
 import { processDeliveryJobs } from "@/lib/delivery-worker";
+import { validatePaymentProof } from "@/lib/payment-proof";
 
 const credentials = z.object({
   email: z.email().max(254),
@@ -116,6 +118,7 @@ const claimRequest = z.object({
 
 export async function requestClaim(form: FormData) {
   const values = claimRequest.parse(Object.fromEntries(form));
+  if (values.scope === "LIVESTREAM" && values.channel !== "EMAIL") throw new Error("Akses livestream memerlukan OTP email.");
   const destination = values.channel === "WHATSAPP"
     ? normalizePhone(values.destination)
     : z.email().parse(values.destination).toLowerCase();
@@ -133,11 +136,11 @@ export async function requestClaim(form: FormData) {
   if (values.channel === "EMAIL" && values.scope === "TICKET") {
     const orders = await db()`SELECT id FROM orders WHERE lower(buyer_email)=${destination} AND status='CONFIRMED' AND is_demo=${demoModeEnabled()} AND EXISTS (SELECT 1 FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=orders.id AND c.mode='VENUE')`;
     for (const order of orders)
-      await db()`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${order.id},'EMAIL','TICKET_RESEND',${destination},${demoModeEnabled() ? "SIMULATED" : "PENDING"}) ON CONFLICT DO UPDATE SET status=excluded.status,attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now()`;
+      await db()`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${order.id},'EMAIL','TICKET_RESEND',${destination},${demoModeEnabled() ? "SIMULATED" : "PENDING"}) ON CONFLICT(order_id,channel,kind,recipient) DO UPDATE SET status=excluded.status,attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now()`;
     if (!demoModeEnabled() && realTransactionsEnabled()) await processDeliveryJobs(10);
     redirect("/claim-ticket?sent=1");
   }
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const code = String(randomInt(100000, 1000000));
   const queued = await db().begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${destinationHash}))`;
     const [recent] = await tx`SELECT created_at FROM claim_otps WHERE destination_hash=${destinationHash} AND channel=${values.channel} AND scope=${values.scope} ORDER BY created_at DESC LIMIT 1`;
@@ -146,7 +149,7 @@ export async function requestClaim(form: FormData) {
     await tx`INSERT INTO claim_otps(destination_hash,channel,scope,code_hash,expires_at) VALUES (${destinationHash},${values.channel},${values.scope},${await hash(code, 12)},now()+interval '5 minutes')`;
     const orders = await tx`SELECT id FROM orders WHERE status='CONFIRMED' AND is_demo=${demoModeEnabled()} AND (${values.channel}='WHATSAPP' AND buyer_phone=${destination} OR ${values.channel}='EMAIL' AND lower(buyer_email)=${destination})`;
     for (const order of orders)
-      await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status,payload) VALUES (${order.id},${values.channel},${`${values.scope}_OTP`},${destination},${demoModeEnabled() ? "SIMULATED" : "PENDING"},${JSON.stringify({ code, expiresInMinutes: 5 })}::jsonb) ON CONFLICT DO UPDATE SET status=excluded.status,payload=excluded.payload,attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now()`;
+      await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status,payload) VALUES (${order.id},${values.channel},${`${values.scope}_OTP`},${destination},${demoModeEnabled() ? "SIMULATED" : "PENDING"},${JSON.stringify({ code, expiresInMinutes: 5 })}::jsonb) ON CONFLICT(order_id,channel,kind,recipient) DO UPDATE SET status=excluded.status,payload=excluded.payload,attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now()`;
     return true;
   });
   if (!queued) redirect(`${values.scope === "LIVESTREAM" ? "/livestream" : "/claim-ticket"}?cooldown=1`);
@@ -156,6 +159,7 @@ export async function requestClaim(form: FormData) {
 
 export async function verifyClaim(form: FormData) {
   const values = claimRequest.extend({ code: z.string().regex(/^\d{6}$/) }).parse(Object.fromEntries(form));
+  if (values.scope === "LIVESTREAM" && values.channel !== "EMAIL") throw new Error("Akses livestream memerlukan OTP email.");
   const destination = values.channel === "WHATSAPP" ? normalizePhone(values.destination) : z.email().parse(values.destination).toLowerCase();
   const destinationHash = tokenDigest(destination);
   const token = newGuestToken();
@@ -185,15 +189,6 @@ export async function reserve(form: FormData) {
   const email = buyer.email?.toLowerCase() ?? null;
   const guestToken = newGuestToken();
   await expireReservations();
-  const [instructions] =
-    await db()`SELECT value FROM site_settings WHERE key='payment_instructions'`;
-  const payment = settingValue<{
-    bank: string;
-    account: string;
-    holder: string;
-  }>(instructions?.value);
-  if (!demo && (!payment?.bank || !payment.account || !payment.holder))
-    throw new Error("Pembayaran belum dibuka oleh penyelenggara.");
   const items = z
     .array(
       z.object({
@@ -246,7 +241,7 @@ export async function reserve(form: FormData) {
         throw new Error("Akses livestream belum tersedia.");
       if (ticketClass.mode === "LIVESTREAM") {
         if (ticketClass.purchase_limit !== null) {
-          const [usage] = await tx`SELECT coalesce(sum(i.quantity),0)::integer AS total FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=${item.classId} AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','CONFIRMED')`;
+          const [usage] = await tx`SELECT coalesce(sum(i.quantity),0)::integer AS total FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=${item.classId} AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')`;
           if (item.quantity + Number(usage.total) > Number(ticketClass.purchase_limit))
             throw new Error("Batas paket livestream sudah tercapai.");
         }
@@ -287,13 +282,8 @@ export async function reserve(form: FormData) {
       await tx`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${allocation.ticketId},${allocation.itemId})`;
     }
   });
-  if (!demo && realTransactionsEnabled()) {
-    const [created] = await db()`SELECT total,buyer_name,buyer_email,buyer_phone FROM orders WHERE id=${createdOrderId} AND guest_token_hash=${tokenDigest(guestToken)}`;
-    const payment = await productionProviders.payment.createPayment({ orderId: createdOrderId, amount: Number(created.total), customer: { name: created.buyer_name, email: created.buyer_email || "", phone: created.buyer_phone } });
-    await db()`UPDATE orders SET payment_reference=${payment.reference},payment_url=${payment.redirectUrl ?? null},status='PAYMENT_REVIEW' WHERE id=${createdOrderId} AND status='PENDING'`;
-  }
   await setGuestOrderToken(guestToken);
-  redirect(`/orders/${createdOrderId}`);
+  redirect(`/orders/${createdOrderId}?access=${encodeURIComponent(guestToken)}`);
 }
 
 export async function simulateDemoPayment(form: FormData) {
@@ -354,6 +344,61 @@ export async function simulateDemoPayment(form: FormData) {
   redirect(`/orders/${orderId}?payment=${outcome.toLowerCase()}`);
 }
 
+async function storePaymentProof(file: File, source: "orders" | "donations", id: string) {
+  const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+  return put(`payment-proofs/${source}/${id}/${Date.now()}.${extension}`, file, { access: "private", addRandomSuffix: true });
+}
+
+export async function submitPaymentProof(form: FormData) {
+  if (demoModeEnabled()) throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
+  const orderId = z.uuid().parse(form.get("orderId"));
+  const user = await currentUser();
+  const accessToken = z.string().min(32).max(200).optional().parse(form.get("accessToken") || undefined);
+  const tokenHash = accessToken ? tokenDigest(accessToken) : await guestOrderTokenHash();
+  if (!tokenHash && !user) throw new Error("Akses pesanan tidak valid.");
+  const proof = await validatePaymentProof(form.get("proof"));
+  const [owned] = await db()`SELECT id,status,expires_at FROM orders WHERE id=${orderId} AND (guest_token_hash=${tokenHash} OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}))`;
+  if (!owned || !["PENDING", "PAYMENT_REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("Pesanan tidak dapat diajukan untuk verifikasi.");
+  const blob = await storePaymentProof(proof, "orders", orderId);
+  try {
+    await db().begin(async (tx) => {
+      const [order] = await tx`SELECT id,status FROM orders WHERE id=${orderId} AND (guest_token_hash=${tokenHash} OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
+      if (!order || !["PENDING", "PAYMENT_REJECTED"].includes(order.status)) throw new Error("Status pesanan sudah berubah.");
+      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('ORDER',${orderId},${blob.url},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
+      await tx`UPDATE orders SET status='PAYMENT_REVIEW',payment_url=NULL,payment_reference=NULL WHERE id=${orderId}`;
+      await tx`INSERT INTO order_status_history(order_id,from_status,to_status) VALUES (${orderId},${order.status},'PAYMENT_REVIEW')`;
+    });
+  } catch (error) {
+    await del(blob.url).catch(() => undefined);
+    throw error;
+  }
+  redirect(`/orders/${orderId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);
+}
+
+export async function submitDonationProof(form: FormData) {
+  if (demoModeEnabled()) throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
+  const donationId = z.uuid().parse(form.get("donationId"));
+  const accessToken = z.string().min(32).max(200).optional().parse(form.get("accessToken") || undefined);
+  const tokenHash = accessToken ? tokenDigest(accessToken) : await guestDonationTokenHash();
+  if (!tokenHash) throw new Error("Akses donasi tidak valid.");
+  const proof = await validatePaymentProof(form.get("proof"));
+  const [owned] = await db()`SELECT id,status,expires_at FROM donations WHERE id=${donationId} AND guest_token_hash=${tokenHash}`;
+  if (!owned || !["PENDING", "REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("Donasi tidak dapat diajukan untuk verifikasi.");
+  const blob = await storePaymentProof(proof, "donations", donationId);
+  try {
+    await db().begin(async (tx) => {
+      const [donation] = await tx`SELECT id,status FROM donations WHERE id=${donationId} AND guest_token_hash=${tokenHash} AND expires_at>now() FOR UPDATE`;
+      if (!donation || !["PENDING", "REJECTED"].includes(donation.status)) throw new Error("Status donasi sudah berubah.");
+      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('DONATION',${donationId},${blob.url},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
+      await tx`UPDATE donations SET status='PENDING' WHERE id=${donationId}`;
+    });
+  } catch (error) {
+    await del(blob.url).catch(() => undefined);
+    throw error;
+  }
+  redirect(`/donations/${donationId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);
+}
+
 export async function submitDemoDonation(form: FormData) {
   requireDemoMode();
   const user = await currentUser();
@@ -379,30 +424,6 @@ export async function releaseExpired() {
   await expireReservations();
 }
 
-export async function submitPayment(form: FormData) {
-  const user = await requireUser();
-  const id = z.uuid().parse(form.get("orderId"));
-  const reference = z
-    .string()
-    .trim()
-    .min(4)
-    .max(100)
-    .parse(form.get("reference"));
-  await db().begin(async (tx) => {
-    const [order] =
-      await tx`SELECT id,status,expires_at FROM orders WHERE id=${id} AND user_id=${user.id} FOR UPDATE`;
-    if (
-      !order ||
-      order.status !== "PENDING" ||
-      new Date(order.expires_at).getTime() <= Date.now()
-    )
-      throw new Error("Reservasi sudah tidak berlaku.");
-    await tx`INSERT INTO payment_claims(order_id,submitted_by,transfer_reference) VALUES (${id},${user.id},${reference})`;
-    await tx`UPDATE orders SET status='PAYMENT_REVIEW' WHERE id=${id}`;
-    await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${user.id},'PENDING','PAYMENT_REVIEW')`;
-  });
-  redirect("/account");
-}
 
 export async function cancelOrder(form: FormData) {
   const user = await requireUser();
@@ -427,44 +448,56 @@ export async function confirmOrder(form: FormData) {
     .trim()
     .min(4)
     .max(100)
-    .parse(form.get("bankReference"));
+    .parse(form.get("qrisReference"));
   const receivedAmount = z.coerce
     .number()
     .int()
     .positive()
     .parse(form.get("receivedAmount"));
-  if (form.get("bankConfirmed") !== "on")
-    throw new Error("Periksa mutasi rekening sebelum verifikasi.");
+  if (form.get("merchantConfirmed") !== "on")
+    throw new Error("Cocokkan transaksi dengan riwayat merchant sebelum verifikasi.");
   await db().begin(async (tx) => {
     const [order] =
       await tx`SELECT id,user_id,status,expires_at,total FROM orders WHERE id=${id} AND is_demo=${demo} FOR UPDATE`;
-    if (
-      !order ||
-      order.status !== "PAYMENT_REVIEW" ||
-      new Date(order.expires_at).getTime() <= Date.now()
-    )
+    if (!order || order.status !== "PAYMENT_REVIEW")
       throw new Error("Pesanan tidak dapat dikonfirmasi.");
     if (Number(order.total) !== receivedAmount)
       throw new Error("Jumlah transfer tidak cocok dengan pesanan.");
     await tx`INSERT INTO bank_receipts(bank_reference,amount,source_type,source_id,recorded_by) VALUES (${bankReference},${receivedAmount},'ORDER',${id},${admin.id})`;
-    const [claim] =
-      await tx`UPDATE payment_claims SET status='VERIFIED',bank_reference=${bankReference},reviewed_by=${admin.id},reviewed_at=now() WHERE order_id=${id} AND status='SUBMITTED' RETURNING id`;
-    if (!claim) throw new Error("Bukti pembayaran belum diajukan.");
-    await tx`UPDATE orders SET status='CONFIRMED' WHERE id=${id}`;
+    const [claim] = await tx`UPDATE payment_submissions SET status='VERIFIED',qris_reference=${bankReference},reviewed_by=${admin.id},reviewed_at=now() WHERE source_type='ORDER' AND source_id=${id} AND status='SUBMITTED' RETURNING id`;
+    if (!claim) throw new Error("Bukti pembayaran belum diajukan atau sudah diproses.");
+    const [expected] = await tx`SELECT coalesce(sum(i.quantity) FILTER (WHERE c.mode='VENUE'),0)::integer AS total FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id}`;
+    const [allocated] = await tx`SELECT count(*)::integer AS total FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id JOIN ticket_inventory t ON t.id=a.ticket_id WHERE i.order_id=${id} AND t.status='RESERVED'`;
+    if (Number(expected.total) !== Number(allocated.total)) throw new Error("Konflik stok: alokasi tiket reservasi tidak lengkap.");
+    await tx`UPDATE orders SET status='CONFIRMED',paid_at=now(),payment_reference=${bankReference} WHERE id=${id}`;
     await tx`UPDATE ticket_inventory SET status='SOLD' WHERE id IN (SELECT a.ticket_id FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id WHERE i.order_id=${id})`;
     await tx`UPDATE stream_entitlements SET active=true WHERE order_id=${id}`;
     await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${admin.id},'PAYMENT_REVIEW','CONFIRMED')`;
-    await tx`INSERT INTO notification_outbox(order_id,kind,user_id) VALUES (${id},'PAYMENT_CONFIRMED',${order.user_id}) ON CONFLICT DO NOTHING`;
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id) VALUES (${admin.id},'CONFIRM_ORDER',${id})`;
+    const [recipient] = await tx`SELECT buyer_phone,buyer_email FROM orders WHERE id=${id}`;
+    if (recipient.buyer_phone) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},'WHATSAPP','ORDER_FULFILLMENT',${recipient.buyer_phone}) ON CONFLICT(order_id,channel,kind,recipient) DO UPDATE SET status='PENDING',attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now()`;
+    if (recipient.buyer_email) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},'EMAIL','ORDER_FULFILLMENT',${recipient.buyer_email}) ON CONFLICT(order_id,channel,kind,recipient) DO UPDATE SET status='PENDING',attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now()`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${JSON.stringify({ qrisReference: bankReference, amount: receivedAmount })}::jsonb)`;
   });
   redirect("/admin");
 }
 
+export async function rejectPayment(form: FormData) {
+  const admin = await requireFinance();
+  const id = z.uuid().parse(form.get("orderId"));
+  const reason = z.string().trim().min(8).max(500).parse(form.get("rejectionReason"));
+  await db().begin(async (tx) => {
+    const [order] = await tx`SELECT status FROM orders WHERE id=${id} AND is_demo=${demoModeEnabled()} FOR UPDATE`;
+    if (!order || order.status !== "PAYMENT_REVIEW") throw new Error("Pesanan tidak sedang menunggu verifikasi.");
+    const [submission] = await tx`UPDATE payment_submissions SET status='REJECTED',rejection_reason=${reason},reviewed_by=${admin.id},reviewed_at=now() WHERE source_type='ORDER' AND source_id=${id} AND status='SUBMITTED' RETURNING id`;
+    if (!submission) throw new Error("Bukti pembayaran aktif tidak ditemukan.");
+    await tx`UPDATE orders SET status='PAYMENT_REJECTED',expires_at=greatest(expires_at,now()+interval '24 hours') WHERE id=${id}`;
+    await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${admin.id},'PAYMENT_REVIEW','PAYMENT_REJECTED')`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'REJECT_ORDER_PAYMENT',${id},${JSON.stringify({ reason })}::jsonb)`;
+  });
+  redirect("/admin#payments");
+}
+
 export async function submitDonation(form: FormData) {
-  const [instructions] =
-    await db()`SELECT value FROM site_settings WHERE key='payment_instructions'`;
-  if (!settingValue<{ bank: string }>(instructions?.value)?.bank)
-    throw new Error("Pembayaran donasi belum dibuka.");
   const amount = z.coerce
     .number()
     .int()
@@ -472,23 +505,21 @@ export async function submitDonation(form: FormData) {
     .max(100000000)
     .parse(form.get("amount"));
   const name = z.string().trim().min(2).max(100).parse(form.get("name"));
+  const phone = normalizePhone(z.string().trim().min(8).max(30).parse(form.get("phone")));
+  const email = z.preprocess((value) => value === "" ? undefined : value, z.email().max(254).optional()).parse(form.get("email"));
   const tier = z.string().trim().min(2).max(100).optional().parse(form.get("tier") || undefined);
   const officialTier = tier
     ? contributionTiers.find((item) => item.name === tier && item.price === amount)
     : undefined;
   if (tier && !officialTier) throw new Error("Paket kontribusi tidak valid.");
-  const reference = z
-    .string()
-    .trim()
-    .min(4)
-    .max(100)
-    .parse(form.get("reference"));
+  const guestToken = newGuestToken();
   const [campaign] =
     await db()`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
   if (!campaign) throw new Error("Program donasi belum dibuka.");
   const [donation] =
-    await db()`INSERT INTO donations(campaign_id,donor_name,amount,contribution_tier,payment_reference,anonymous) VALUES (${campaign.id},${name},${amount},${tier ?? null},${reference},${form.get("anonymous") === "on"}) RETURNING id`;
-  redirect(`/donations/${donation.id}`);
+    await db()`INSERT INTO donations(campaign_id,donor_name,donor_phone,donor_email,guest_token_hash,amount,contribution_tier,anonymous) VALUES (${campaign.id},${name},${phone},${email?.toLowerCase() ?? null},${tokenDigest(guestToken)},${amount},${tier ?? null},${form.get("anonymous") === "on"}) RETURNING id`;
+  await setGuestDonationToken(guestToken);
+  redirect(`/donations/${donation.id}?access=${encodeURIComponent(guestToken)}`);
 }
 
 export async function verifyTicket(form: FormData) {
@@ -519,26 +550,51 @@ export async function verifyDonation(form: FormData) {
     .trim()
     .min(4)
     .max(100)
-    .parse(form.get("bankReference"));
+    .parse(form.get("qrisReference"));
   const receivedAmount = z.coerce
     .number()
     .int()
     .positive()
     .parse(form.get("receivedAmount"));
-  if (form.get("bankConfirmed") !== "on")
-    throw new Error("Periksa mutasi rekening sebelum verifikasi.");
+  if (form.get("merchantConfirmed") !== "on")
+    throw new Error("Cocokkan transaksi dengan riwayat merchant sebelum verifikasi.");
   await db().begin(async (tx) => {
     const [pending] =
-      await tx`SELECT amount FROM donations WHERE id=${id} AND status='PENDING' AND expires_at>now() AND payment_reference IS NOT NULL AND is_demo=${demo} FOR UPDATE`;
+      await tx`SELECT amount FROM donations WHERE id=${id} AND status='PENDING' AND is_demo=${demo} FOR UPDATE`;
     if (!pending || Number(pending.amount) !== receivedAmount)
       throw new Error("Jumlah transfer tidak cocok dengan donasi.");
     await tx`INSERT INTO bank_receipts(bank_reference,amount,source_type,source_id,recorded_by) VALUES (${bankReference},${receivedAmount},'DONATION',${id},${admin.id})`;
+    const [submission] = await tx`UPDATE payment_submissions SET status='VERIFIED',qris_reference=${bankReference},reviewed_by=${admin.id},reviewed_at=now() WHERE source_type='DONATION' AND source_id=${id} AND status='SUBMITTED' RETURNING id`;
+    if (!submission) throw new Error("Bukti pembayaran donasi belum diajukan atau sudah diproses.");
     const [donation] =
       await tx`UPDATE donations SET status='VERIFIED',bank_reference=${bankReference},verified_by=${admin.id},verified_at=now() WHERE id=${id} AND status='PENDING' RETURNING id`;
     if (!donation) throw new Error("Donasi sudah diproses.");
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id) VALUES (${admin.id},'VERIFY_DONATION',${id})`;
   });
   redirect("/admin");
+}
+
+export async function rejectDonationPayment(form: FormData) {
+  const admin = await requireFinance();
+  const id = z.uuid().parse(form.get("donationId"));
+  const reason = z.string().trim().min(8).max(500).parse(form.get("rejectionReason"));
+  await db().begin(async (tx) => {
+    const [submission] = await tx`UPDATE payment_submissions SET status='REJECTED',rejection_reason=${reason},reviewed_by=${admin.id},reviewed_at=now() WHERE source_type='DONATION' AND source_id=${id} AND status='SUBMITTED' RETURNING id`;
+    if (!submission) throw new Error("Bukti pembayaran donasi aktif tidak ditemukan.");
+    await tx`UPDATE donations SET status='REJECTED',expires_at=greatest(expires_at,now()+interval '24 hours') WHERE id=${id} AND status='PENDING'`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'REJECT_DONATION_PAYMENT',${id},${JSON.stringify({ reason })}::jsonb)`;
+  });
+  redirect("/admin#donations");
+}
+
+export async function retryDelivery(form: FormData) {
+  const admin = await requireFinance();
+  const id = z.uuid().parse(form.get("deliveryId"));
+  const [job] = await db()`UPDATE delivery_jobs j SET status='PENDING',attempts=0,last_error=NULL,next_attempt_at=now(),updated_at=now()
+    FROM orders o WHERE j.id=${id} AND j.order_id=o.id AND j.channel='WHATSAPP' AND o.status='CONFIRMED' AND o.is_demo=${demoModeEnabled()} RETURNING j.id`;
+  if (!job) throw new Error("Pengiriman WhatsApp tidak dapat diantrikan ulang.");
+  await db()`INSERT INTO audit_logs(actor_id,action,resource_id) VALUES (${admin.id},'RETRY_WHATSAPP_DELIVERY',${id})`;
+  redirect("/admin#notifications");
 }
 
 export async function configurePayment(form: FormData) {

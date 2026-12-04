@@ -55,17 +55,19 @@ export async function GET(
     const demo = demoModeEnabled();
     const id = z.uuid().parse((await params).id);
     const [ticket] =
-      await db()`SELECT t.id,t.file_key,t.original_name,t.barcode,t.is_demo,c.name,o.id AS order_id,o.user_id,o.buyer_phone FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id JOIN ticket_classes c ON c.id=i.class_id WHERE t.id=${id} AND o.status='CONFIRMED' AND t.status='SOLD' AND t.is_demo=${demo} AND o.is_demo=${demo}`;
+      await db()`SELECT t.id,t.file_key,t.original_name,t.barcode,t.is_demo,c.name,o.id AS order_id,o.user_id,o.buyer_phone,o.guest_token_hash FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id JOIN ticket_classes c ON c.id=i.class_id WHERE t.id=${id} AND o.status='CONFIRMED' AND t.status='SOLD' AND t.is_demo=${demo} AND o.is_demo=${demo}`;
     if (!ticket)
       return NextResponse.json(
         { error: "Tiket tidak ditemukan." },
         { status: 404 },
       );
     const signed = await verifyTicketDownloadToken(new URL(request.url).searchParams.get("token") || "", ticket.order_id, id);
+    const access = new URL(request.url).searchParams.get("access");
+    const tracked = Boolean(access && access.length >= 32 && tokenDigest(access) === ticket.guest_token_hash);
     const guest = await guestOwnsTicket(ticket.order_id, id);
     const claimed = claim && tokenDigest(String(ticket.buyer_phone)) === claim.destination_hash;
     const owned = user && ticket.user_id === user.id;
-    if (!signed && !guest && !claimed && !owned) throw new Error("Akses ditolak.");
+    if (!signed && !tracked && !guest && !claimed && !owned) throw new Error("Akses ditolak.");
     if (ticket.is_demo) {
       if (!demo) return NextResponse.json({ error: "Demo tidak aktif." }, { status: 404 });
       const bytes = await createDemoTicket({

@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS claim_sessions (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='payment_events' AND column_name='event_id')
+     AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='payment_events' AND column_name='provider_event_id') THEN
+    ALTER TABLE payment_events RENAME TO legacy_payment_events;
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS payment_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   provider text NOT NULL,

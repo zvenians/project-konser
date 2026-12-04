@@ -3310,3 +3310,68 @@ form[data-submitting="true"] button[type="submit"]::before {
     border-color: var(--brand-gold);
   }
 }
+
+/* Static QRIS payment flow */
+.qris-payment-card,
+.proof-upload-panel {
+  width: min(100%, 760px);
+  margin: 28px 0;
+  padding: clamp(20px, 4vw, 36px);
+  color: var(--brand-charcoal);
+  background: var(--brand-cream);
+  border: 1px solid color-mix(in srgb, var(--brand-charcoal) 16%, transparent);
+  border-radius: 20px 6px 20px 20px;
+}
+.qris-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 24px;
+}
+.qris-heading h2 { margin: 3px 0 4px; font-size: clamp(1.15rem, 2.4vw, 1.65rem); }
+.qris-heading p { margin: 0; }
+.qris-heading > strong { font-size: clamp(1.25rem, 3vw, 2rem); white-space: nowrap; }
+.qris-image-shell {
+  width: min(100%, 520px);
+  margin-inline: auto;
+  padding: 8px;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #dedede;
+  border-radius: 10px;
+}
+.qris-image-shell img { display: block; width: 100%; height: auto; object-fit: contain; background: #fff; }
+.qris-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 18px auto 0; width: min(100%, 520px); }
+.qris-actions a,
+.qris-actions button { display: inline-flex; min-height: 48px; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border-radius: 999px; font-weight: 750; }
+.qris-actions a { color: var(--brand-cream); background: var(--brand-red); }
+.qris-actions button { color: var(--brand-charcoal); background: transparent; border: 1px solid currentColor; }
+.qris-steps { display: grid; gap: 10px; margin: 24px 0 0; padding-left: 24px; line-height: 1.55; }
+.proof-upload-panel form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.proof-upload-panel input { min-width: 0; max-width: 100%; width: 100%; }
+.proof-upload-panel label { display: grid; gap: 8px; font-weight: 700; }
+.proof-upload-panel input[type="file"] { padding: 14px; background: #fff; border: 1px dashed color-mix(in srgb, var(--brand-charcoal) 40%, transparent); border-radius: 10px; }
+.payment-status { width: min(100%, 760px); margin: 24px 0; padding: 18px 20px; border-left: 4px solid var(--brand-gold); background: color-mix(in srgb, var(--brand-gold) 12%, var(--brand-cream)); }
+.payment-status.rejected { border-color: var(--brand-red); background: color-mix(in srgb, var(--brand-red) 8%, var(--brand-cream)); }
+.payment-status.success { border-color: var(--brand-sage); }
+.payment-review-actions { display: grid; grid-template-columns: repeat(2, max-content); align-items: end; gap: 10px; }
+.payment-review-actions .reject-payment-form { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(220px, 1fr) auto; align-items: end; gap: 10px; }
+.payment-review-actions label { display: grid; gap: 6px; }
+.danger-button { background: var(--brand-red); color: #fff; }
+.proof-preview,
+.payment-confirm-dialog { width: min(92vw, 760px); max-height: 90vh; padding: 20px; border: 0; border-radius: 16px; background: var(--brand-cream); box-shadow: 0 28px 90px rgb(18 18 18 / 35%); }
+.proof-preview::backdrop,
+.payment-confirm-dialog::backdrop { background: rgb(18 18 18 / 72%); }
+.proof-preview img { display: block; width: 100%; max-height: 76vh; object-fit: contain; background: #fff; cursor: zoom-in; }
+.dialog-close { margin: 0 0 12px auto; display: block; }
+.payment-confirm-dialog form { display: grid; gap: 16px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+@media (max-width: 600px) {
+  .qris-heading { display: grid; gap: 10px; }
+  .qris-actions { grid-template-columns: 1fr; }
+  .payment-review-actions,
+  .payment-review-actions .reject-payment-form { grid-template-columns: 1fr; }
+  .payment-review-actions button { width: 100%; }
+}

@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 const denied = (message: string, status = 403) => NextResponse.json({ error: message }, { status });
 
 export async function GET(request: NextRequest) {
-  const user = await currentUser();
+  const user = demoModeEnabled() ? await currentUser() : null;
   const claim = await currentClaim("LIVESTREAM");
   if (!user && !claim) return denied("AUTH_REQUIRED", 401);
   const demo = demoModeEnabled();
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
   const supplied = request.nextUrl.searchParams.get("session") || "";
   const [setting] = await db()`SELECT value FROM site_settings WHERE key='stream'`;
   const config = normalizeStreamConfig(settingValue(setting?.value));
-  const [entitlement] = await db()`SELECT s.id,s.event_id FROM stream_entitlements s JOIN orders o ON o.id=s.order_id JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id WHERE s.active=true AND s.revoked_at IS NULL AND o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM' AND c.event_id=s.event_id AND ((${user?.id ?? null}::uuid IS NOT NULL AND s.user_id=${user?.id ?? null} AND o.user_id=${user?.id ?? null}) OR (${claim?.destination_hash ?? null}::text IS NOT NULL AND encode(digest(lower(o.buyer_email),'sha256'),'hex')=${claim?.destination_hash ?? null})) LIMIT 1`;
+  const [entitlement] = await db()`SELECT s.id,s.event_id FROM stream_entitlements s JOIN orders o ON o.id=s.order_id JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id WHERE s.active=true AND s.revoked_at IS NULL AND o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM' AND c.event_id=s.event_id AND ((${user?.id ?? null}::uuid IS NOT NULL AND s.user_id=${user?.id ?? null} AND o.user_id=${user?.id ?? null}) OR (${claim?.destination_hash ?? null}::text IS NOT NULL AND encode(sha256(convert_to(lower(o.buyer_email),'UTF8')),'hex')=${claim?.destination_hash ?? null})) LIMIT 1`;
   if (!entitlement) return denied("LIVESTREAM_ENTITLEMENT_REQUIRED");
 
   let token = supplied;
@@ -51,7 +51,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const user = await currentUser(); const claim = await currentClaim("LIVESTREAM"); if (!user && !claim) return denied("AUTH_REQUIRED", 401);
+  const user = demoModeEnabled() ? await currentUser() : null; const claim = await currentClaim("LIVESTREAM"); if (!user && !claim) return denied("AUTH_REQUIRED", 401);
   const body = await request.json().catch(() => ({})) as { session?: string };
   if (!body.session) return denied("SESSION_REQUIRED", 400);
   const [updated] = await db()`UPDATE stream_viewer_sessions s SET last_heartbeat=now()
@@ -61,7 +61,7 @@ export async function POST(request: NextRequest) {
       AND o.status='CONFIRMED'
       AND ((${user?.id ?? null}::uuid IS NOT NULL AND s.user_id=${user?.id ?? null} AND o.user_id=${user?.id ?? null})
         OR (${claim?.id ?? null}::uuid IS NOT NULL AND s.claim_session_id=${claim?.id ?? null}
-          AND encode(digest(lower(o.buyer_email),'sha256'),'hex')=${claim?.destination_hash ?? null}))
+          AND encode(sha256(convert_to(lower(o.buyer_email),'UTF8')),'hex')=${claim?.destination_hash ?? null}))
     RETURNING s.id`;
   if (!updated) return denied("SESSION_ENDED", 409);
   return NextResponse.json({ ok: true });

@@ -12,7 +12,7 @@ const payloadSchema = z.object({
 const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 export async function POST(request: Request) {
-  if (!realTransactionsEnabled()) return NextResponse.json({ error: "disabled" }, { status: 503 });
+  if (process.env.PAYMENT_PROVIDER !== "midtrans" || !realTransactionsEnabled()) return NextResponse.json({ error: "disabled" }, { status: 503 });
   try {
     const body = payloadSchema.parse(await request.json());
     const serverKey = process.env.MIDTRANS_SERVER_KEY!;

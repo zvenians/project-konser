@@ -1,48 +1,48 @@
 import { notFound } from "next/navigation";
+import { ReviewRefresh } from "@/components/review-refresh";
 import Link from "next/link";
 import { z } from "zod";
+import { submitDonationProof } from "@/app/actions";
+import { QrisPayment } from "@/components/qris-payment";
 import { db } from "@/lib/db";
+import { guestDonationTokenHash, tokenDigest } from "@/lib/guest";
 import { getLocale } from "@/lib/i18n";
-import { secondaryMessages, secondaryStatus } from "@/lib/secondary-messages";
 import { demoModeEnabled } from "@/lib/demo-config";
 
 export const dynamic = "force-dynamic";
-export default async function DonationStatus({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const id = z.uuid().safeParse((await params).id);
-  if (!id.success) notFound();
-  const [donation] =
-    await db()`SELECT id,amount,status,created_at,is_demo,anonymous FROM donations WHERE id=${id.data} AND is_demo=${demoModeEnabled()}`;
+
+export default async function DonationStatus({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ access?: string }> }) {
+  const parsed = z.uuid().safeParse((await params).id);
+  if (!parsed.success) notFound();
+  const demo = demoModeEnabled();
+  const accessToken = (await searchParams).access;
+  const tokenHash = demo ? null : accessToken && accessToken.length >= 32 ? tokenDigest(accessToken) : await guestDonationTokenHash();
+  const [donation] = demo
+    ? await db()`SELECT id,amount,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous FROM donations WHERE id=${parsed.data} AND is_demo=true`
+    : await db()`SELECT id,amount,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous FROM donations WHERE id=${parsed.data} AND is_demo=false AND guest_token_hash=${tokenHash}`;
   if (!donation) notFound();
+  const [submission] = demo ? [] : await db()`SELECT status,rejection_reason,submitted_at FROM payment_submissions WHERE source_type='DONATION' AND source_id=${parsed.data} ORDER BY submitted_at DESC LIMIT 1`;
   const locale = await getLocale();
-  const t = secondaryMessages(locale).donationStatus;
-  return (
-    <main className="wrap section">
-      <p className="eyebrow">SYMPHONY OF FAITH / {t.donationsLabel}</p>
-      <h1>{t.yourDonationStatus}</h1>
-      <div className="panel" style={{ maxWidth: 640 }}>
-        {donation.is_demo && <p className="demo-receipt">SIMULATED DEMONSTRATION DATA</p>}
-        <p>
-          {t.reference}: {donation.id}
-        </p>
-        <h2>Rp{Number(donation.amount).toLocaleString("id-ID")}</h2>
-        <p>
-          Status:{" "}
-          <strong>{secondaryStatus(locale, String(donation.status))}</strong>
-        </p>
-        <p>
-          {donation.status === "VERIFIED"
-            ? t.verifiedDescription
-            : donation.status === "PENDING"
-              ? t.pendingDescription
-              : t.unverifiedDescription}
-        </p>
-      </div>
-      <p>{t.saveThisPageAddressToCheck}</p>
-      <Link href="/">{t.backToHome} ↗</Link>
-    </main>
-  );
+  const en = locale === "en";
+  const awaiting = submission?.status === "SUBMITTED";
+  const rejected = donation.status === "REJECTED" || submission?.status === "REJECTED";
+
+  if (!awaiting && donation.status !== "VERIFIED" && donation.expired) return <main className="wrap section"><h1>{en ? "Donation expired" : "Donasi kedaluwarsa"}</h1><Link href="/donate">Donasi</Link></main>;
+  return <main className="wrap section donation-payment-page">
+    {awaiting && <ReviewRefresh/>}
+    <Link className="back-link" href="/">← {en ? "Home" : "Beranda"}</Link>
+    <p className="eyebrow">SYMPHONY OF FAITH / DONATION</p>
+    <h1>{donation.status === "VERIFIED" ? (en ? "Donation verified" : "Donasi terverifikasi") : awaiting ? (en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia") : (en ? "Complete your donation" : "Selesaikan donasi Anda")}</h1>
+    <section className="order-sheet"><div><span>{en ? "Donation number" : "Nomor donasi"}</span><strong>{String(donation.id).slice(0, 8).toUpperCase()}</strong></div><div className="order-total"><span>Total</span><strong>Rp{Number(donation.amount).toLocaleString("id-ID")}</strong></div></section>
+    {donation.is_demo ? <div className="payment-status waiting"><strong>SIMULATED DEMONSTRATION DATA</strong></div> : donation.status === "VERIFIED" ? <div className="payment-status success"><strong>{en ? "Thank you. The committee has verified this donation." : "Terima kasih. Panitia telah memverifikasi donasi ini."}</strong></div> : awaiting ? <div className="payment-status waiting" role="status"><strong>{en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia"}</strong><p>{en ? "The proof is being matched against the merchant transaction history." : "Bukti sedang dicocokkan dengan riwayat transaksi merchant."}</p></div> : <>
+      <QrisPayment amount={Number(donation.amount)} locale={locale}/>
+      <section className="proof-upload-panel">
+        {rejected && <div className="payment-status rejected" role="alert"><strong>{en ? "Proof rejected" : "Bukti ditolak"}</strong><p>{submission?.rejection_reason}</p></div>}
+        <h2>{rejected ? (en ? "Upload a new proof" : "Unggah ulang bukti") : (en ? "Submit payment proof" : "Ajukan bukti pembayaran")}</h2>
+        <p>{en ? "JPG, PNG, or WebP, maximum 4 MB. The committee also checks the merchant transaction history." : "JPG, PNG, atau WebP, maksimal 4 MB. Panitia juga memeriksa riwayat transaksi merchant."}</p>
+        <form action={submitDonationProof}><input type="hidden" name="donationId" value={donation.id}/>{accessToken && <input type="hidden" name="accessToken" value={accessToken}/>}<label>{en ? "Payment proof" : "Bukti pembayaran"}<input type="file" name="proof" accept="image/jpeg,image/png,image/webp" required/></label><button type="submit">{en ? "Submit for verification" : "Ajukan verifikasi"}</button></form>
+      </section>
+    </>}
+    <p className="hint">{en ? "Save this page address to check the status again." : "Simpan alamat halaman ini untuk memeriksa status kembali."}</p>
+  </main>;
 }

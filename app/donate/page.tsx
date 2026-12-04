@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { submitDemoDonation, submitDonation } from "@/app/actions";
 import Link from "next/link";
-import { db } from "@/lib/db";
-import { settingValue } from "@/lib/settings";
 import { getLocale } from "@/lib/i18n";
 import { secondaryMessages } from "@/lib/secondary-messages";
 import { demoModeEnabled } from "@/lib/demo-config";
@@ -15,13 +13,6 @@ export default async function DonatePage({ searchParams }: { searchParams: Promi
   const t = secondaryMessages(locale).donate;
   const params = await searchParams;
   const selectedTier = contributionTiers.find((tier) => tier.name === params.tier);
-  const [setting] =
-    await db()`SELECT value FROM site_settings WHERE key='payment_instructions'`;
-  const payment = settingValue<{
-    bank: string;
-    account: string;
-    holder: string;
-  }>(setting?.value);
   return (
     <main className="wrap section">
       <p className="eyebrow">SYMPHONY OF FAITH / {t.donationsLabel}</p>
@@ -43,18 +34,11 @@ export default async function DonatePage({ searchParams }: { searchParams: Promi
             <button type="submit">{locale === "id" ? "Simulasikan donasi" : "Simulate donation"}</button>
           </form>
         </div>
-      ) : payment?.bank ? (
+      ) : (
         <div className="split">
           <div className="payment-box">
-            <h2>{t.transferInstructions}</h2>
-            <p>
-              Bank {payment.bank}
-              <br />
-              {t.account} {payment.account}
-              <br />
-              {t.accountHolder} {payment.holder}
-            </p>
-            <p>{t.enterYourTransferReferenceAfterPayment}</p>
+            <h2>{locale === "id" ? "Donasi melalui QRIS" : "Donate with QRIS"}</h2>
+            <p>{locale === "id" ? "Isi data donatur terlebih dahulu. QRIS resmi dan formulir bukti pembayaran akan tampil di halaman berikutnya." : "Enter your donor details first. The official QRIS and payment-proof form appear on the next page."}</p>
           </div>
           <form className="panel" action={submitDonation}>
             {selectedTier && <input type="hidden" name="tier" value={selectedTier.name} />}
@@ -76,8 +60,12 @@ export default async function DonatePage({ searchParams }: { searchParams: Promi
               />
             </label>
             <label>
-              {t.transferReference}
-              <input name="reference" minLength={4} maxLength={100} required />
+              WhatsApp
+              <input name="phone" type="tel" inputMode="tel" autoComplete="tel" required />
+            </label>
+            <label>
+              Email ({locale === "id" ? "opsional" : "optional"})
+              <input name="email" type="email" autoComplete="email" />
             </label>
             <label className="check">
               <input type="checkbox" name="anonymous" />{" "}
@@ -86,8 +74,6 @@ export default async function DonatePage({ searchParams }: { searchParams: Promi
             <button type="submit">{t.submitDonationForVerification}</button>
           </form>
         </div>
-      ) : (
-        <p className="empty">{t.donationsAreNotOpenYetOfficial}</p>
       )}
       <Link href="/">← {t.backToHome}</Link>
     </main>

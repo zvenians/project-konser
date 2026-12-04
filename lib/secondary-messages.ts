@@ -4,10 +4,13 @@ const id = {
   status: {
     PENDING: "Menunggu",
     PAYMENT_REVIEW: "Pemeriksaan pembayaran",
+    PAYMENT_REJECTED: "Bukti pembayaran ditolak",
     CONFIRMED: "Dikonfirmasi",
     CANCELLED: "Dibatalkan",
     EXPIRED: "Kedaluwarsa",
     VERIFIED: "Terverifikasi",
+    REJECTED: "Ditolak",
+    FAILED: "Gagal",
   },
   account: {
     accessActive: "Aktif",
@@ -213,10 +216,13 @@ const en = {
   status: {
     PENDING: "Pending",
     PAYMENT_REVIEW: "Payment review",
+    PAYMENT_REJECTED: "Payment proof rejected",
     CONFIRMED: "Confirmed",
     CANCELLED: "Cancelled",
     EXPIRED: "Expired",
     VERIFIED: "Verified",
+    REJECTED: "Rejected",
+    FAILED: "Failed",
   },
   account: {
     accessActive: "Active",

@@ -35,6 +35,21 @@ export async function guestOrderTokenHash() {
   return token ? tokenDigest(token) : null;
 }
 
+export async function setGuestDonationToken(token: string) {
+  (await cookies()).set("sof_guest_donation", token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7,
+  });
+}
+
+export async function guestDonationTokenHash() {
+  const token = (await cookies()).get("sof_guest_donation")?.value;
+  return token ? tokenDigest(token) : null;
+}
+
 export const newGuestToken = () => randomBytes(32).toString("base64url");
 
 export async function currentClaim(scope: "TICKET" | "LIVESTREAM") {

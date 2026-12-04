@@ -21,19 +21,21 @@ export async function GET(request: Request) {
         "created_at",
         "buyer",
         "email",
+        "whatsapp",
         "status",
         "total",
         "payment_reference",
         "bank_reference",
       ];
       rows =
-        await db()`SELECT o.id,o.created_at,u.name AS buyer,u.email,o.status,o.total,p.transfer_reference AS payment_reference,p.bank_reference FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN payment_claims p ON p.order_id=o.id WHERE o.is_demo=${demo} ORDER BY o.created_at DESC`;
+        await db()`SELECT o.id,o.created_at,coalesce(u.name,o.buyer_name) AS buyer,coalesce(u.email,o.buyer_email) AS email,o.buyer_phone AS whatsapp,o.status,o.total,o.payment_reference,br.bank_reference FROM orders o LEFT JOIN users u ON u.id=o.user_id LEFT JOIN bank_receipts br ON br.source_type='ORDER' AND br.source_id=o.id WHERE o.is_demo=${demo} ORDER BY o.created_at DESC`;
     } else if (kind === "venue" || kind === "livestream") {
       headers = [
         "order_id",
         "created_at",
         "buyer",
         "email",
+        "whatsapp",
         "category",
         "quantity",
         "unit_price",
@@ -41,14 +43,16 @@ export async function GET(request: Request) {
         "status",
       ];
       const mode = kind === "venue" ? "VENUE" : "LIVESTREAM";
-      rows = await db()`SELECT o.id AS order_id,o.created_at,u.name AS buyer,u.email,c.name AS category,i.quantity,i.unit_price,(i.quantity*i.unit_price) AS line_total,o.status
-        FROM order_items i JOIN orders o ON o.id=i.order_id JOIN users u ON u.id=o.user_id JOIN ticket_classes c ON c.id=i.class_id
+      rows = await db()`SELECT o.id AS order_id,o.created_at,coalesce(u.name,o.buyer_name) AS buyer,coalesce(u.email,o.buyer_email) AS email,o.buyer_phone AS whatsapp,c.name AS category,i.quantity,i.unit_price,(i.quantity*i.unit_price) AS line_total,o.status
+        FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN users u ON u.id=o.user_id JOIN ticket_classes c ON c.id=i.class_id
         WHERE o.is_demo=${demo} AND c.mode=${mode} ORDER BY o.created_at DESC`;
     } else if (kind === "donations" || kind === "contributions") {
       headers = [
         "id",
         "created_at",
         "donor_name",
+        "donor_phone",
+        "donor_email",
         "anonymous",
         "status",
         "amount",
@@ -57,7 +61,7 @@ export async function GET(request: Request) {
         "bank_reference",
       ];
       rows =
-        await db()`SELECT id,created_at,donor_name,anonymous,status,amount,contribution_tier,payment_reference,bank_reference FROM donations WHERE is_demo=${demo} ORDER BY created_at DESC`;
+        await db()`SELECT id,created_at,donor_name,donor_phone,donor_email,anonymous,status,amount,contribution_tier,payment_reference,bank_reference FROM donations WHERE is_demo=${demo} ORDER BY created_at DESC`;
     } else
       return NextResponse.json(
         { error: "Jenis laporan tidak dikenal." },

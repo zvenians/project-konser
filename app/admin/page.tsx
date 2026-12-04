@@ -1,12 +1,10 @@
 import { redirect } from "next/navigation";
 import {
-  configurePayment,
   configureStream,
-  confirmOrder,
   releaseExpired,
+  retryDelivery,
   setTicketSale,
   setUserRole,
-  verifyDonation,
   verifyTicket,
   setDemoStreamState,
 } from "@/app/actions";
@@ -20,6 +18,7 @@ import { demoModeEnabled } from "@/lib/demo-config";
 import { DemoCheckIn } from "@/components/demo-check-in";
 import { DemoReset } from "@/components/demo-reset";
 import { hasCapability } from "@/lib/permissions";
+import { PaymentReviewActions } from "@/components/payment-review-actions";
 
 const money = (value: number | string) =>
   `Rp${Number(value).toLocaleString("id-ID")}`;
@@ -30,7 +29,7 @@ const messagePreview = (value: unknown) => {
 export default async function AdminPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; status?: string; page?: string; from?: string; to?: string; demoReset?: string }>;
+  searchParams: Promise<{ q?: string; status?: string; sort?: string; page?: string; from?: string; to?: string; demoReset?: string }>;
 }) {
   const locale = await getLocale();
   const demo = demoModeEnabled();
@@ -48,9 +47,11 @@ export default async function AdminPage({
   const to = /^\d{4}-\d{2}-\d{2}$/.test(params.to ?? "") ? params.to! : "";
   const page = Math.max(1, Number.parseInt(params.page ?? "1", 10) || 1);
   const offset = (page - 1) * 25;
+  const sort = params.sort === "oldest" ? "oldest" : "newest";
   const status = [
     "PENDING",
     "PAYMENT_REVIEW",
+    "PAYMENT_REJECTED",
     "CONFIRMED",
     "CANCELLED",
     "EXPIRED",
@@ -64,7 +65,6 @@ export default async function AdminPage({
     donations,
     review,
     donationQueue,
-    settings,
     notifications,
     streamSettings,
     summary,
@@ -81,12 +81,16 @@ export default async function AdminPage({
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW')),0) AS stream_reserved,
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status='CONFIRMED'),0) AS stream_sold
       FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id ORDER BY c.mode,c.price DESC` : Promise.resolve([]),
-    canViewFinance ? db()`SELECT o.id,o.status,o.total,o.expires_at,coalesce(u.name,o.buyer_name) AS name,coalesce(u.email,o.buyer_email) AS email,p.transfer_reference FROM orders o LEFT JOIN users u ON u.id=o.user_id LEFT JOIN payment_claims p ON p.order_id=o.id WHERE o.is_demo=${demo} AND (${q}='' OR coalesce(u.name,o.buyer_name,'') ILIKE ${`%${q}%`} OR coalesce(u.email,o.buyer_email,'') ILIKE ${`%${q}%`} OR o.id::text ILIKE ${`%${q}%`}) AND (${status}='ALL' OR o.status=${status}) AND (NULLIF(${from},'')::date IS NULL OR o.created_at>=NULLIF(${from},'')::date) AND (NULLIF(${to},'')::date IS NULL OR o.created_at<(NULLIF(${to},'')::date+1)) ORDER BY o.created_at DESC LIMIT 25 OFFSET ${offset}` : Promise.resolve([]),
+    canViewFinance ? db()`SELECT o.id,o.status,o.total,o.expires_at,o.created_at,o.buyer_phone,coalesce(u.name,o.buyer_name) AS name,coalesce(u.email,o.buyer_email) AS email,ps.id AS proof_id,ps.receipt_name,ps.submitted_at,
+      coalesce((SELECT sum(i.quantity)::integer FROM order_items i WHERE i.order_id=o.id),0) AS quantity,
+      coalesce((SELECT string_agg(c.mode || ' ' || c.name || ' ×' || i.quantity, ', ' ORDER BY c.mode,c.price DESC) FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=o.id),'') AS categories
+      FROM orders o LEFT JOIN users u ON u.id=o.user_id
+      LEFT JOIN LATERAL (SELECT id,receipt_name,submitted_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=o.id ORDER BY submitted_at DESC LIMIT 1) ps ON true
+      WHERE o.is_demo=${demo} AND (${q}='' OR coalesce(u.name,o.buyer_name,'') ILIKE ${`%${q}%`} OR coalesce(u.email,o.buyer_email,'') ILIKE ${`%${q}%`} OR coalesce(o.buyer_phone,'') ILIKE ${`%${q}%`} OR o.id::text ILIKE ${`%${q}%`}) AND (${status}='ALL' OR o.status=${status}) AND (NULLIF(${from},'')::date IS NULL OR o.created_at>=NULLIF(${from},'')::date) AND (NULLIF(${to},'')::date IS NULL OR o.created_at<(NULLIF(${to},'')::date+1)) ORDER BY CASE WHEN ${sort}='oldest' THEN o.created_at END ASC, CASE WHEN ${sort}='newest' THEN o.created_at END DESC LIMIT 25 OFFSET ${offset}` : Promise.resolve([]),
     canViewFinance ? db()`SELECT status,count(*) AS count,coalesce(sum(amount),0) AS total FROM donations WHERE is_demo=${demo} GROUP BY status` : Promise.resolve([]),
     canOperateInventory ? db()`SELECT t.id,c.name,t.barcode,t.original_name FROM ticket_inventory t JOIN ticket_classes c ON c.id=t.class_id WHERE t.status='NEEDS_REVIEW' AND t.is_demo=${demo} ORDER BY t.id LIMIT 50` : Promise.resolve([]),
-    canViewFinance ? db()`SELECT id,donor_name,amount,payment_reference FROM donations WHERE status='PENDING' AND expires_at>now() AND is_demo=${demo} ORDER BY created_at LIMIT 50` : Promise.resolve([]),
-    user.role === "ADMIN" ? db()`SELECT value FROM site_settings WHERE key='payment_instructions'` : Promise.resolve([]),
-    canViewFinance ? db()`SELECT n.id,n.kind,n.status,n.demo_message,n.created_at,u.name FROM notification_outbox n JOIN orders o ON o.id=n.order_id JOIN users u ON u.id=n.user_id WHERE o.is_demo=${demo} ORDER BY n.created_at DESC LIMIT 50` : Promise.resolve([]),
+    canViewFinance ? db()`SELECT d.id,d.donor_name,d.donor_phone,d.donor_email,d.amount,d.created_at,ps.id AS proof_id,ps.submitted_at FROM donations d JOIN LATERAL (SELECT id,submitted_at FROM payment_submissions WHERE source_type='DONATION' AND source_id=d.id AND status='SUBMITTED' ORDER BY submitted_at DESC LIMIT 1) ps ON true WHERE d.status='PENDING' AND d.is_demo=${demo} ORDER BY ps.submitted_at LIMIT 50` : Promise.resolve([]),
+    canViewFinance ? db()`SELECT j.id,j.kind,j.channel,j.status,j.last_error,j.created_at,coalesce(u.name,o.buyer_name) AS name,NULL::jsonb AS demo_message FROM delivery_jobs j JOIN orders o ON o.id=j.order_id LEFT JOIN users u ON u.id=o.user_id WHERE o.is_demo=${demo} ORDER BY j.created_at DESC LIMIT 50` : Promise.resolve([]),
     canOperateStream ? db()`SELECT value FROM site_settings WHERE key='stream'` : Promise.resolve([]),
     canViewFinance ? db()`SELECT count(*) FILTER (WHERE status='CONFIRMED')::integer AS confirmed,count(*) FILTER(WHERE status='PAYMENT_REVIEW')::integer AS reviewing FROM orders WHERE is_demo=${demo}` : Promise.resolve([]),
     canViewFinance ? db()`SELECT c.mode,count(DISTINCT o.id)::integer AS orders,coalesce(sum(i.quantity),0)::integer AS quantity,coalesce(sum(i.quantity*i.unit_price),0) AS revenue FROM order_items i JOIN orders o ON o.id=i.order_id JOIN ticket_classes c ON c.id=i.class_id WHERE o.is_demo=${demo} AND o.status='CONFIRMED' GROUP BY c.mode` : Promise.resolve([]),
@@ -95,11 +99,6 @@ export default async function AdminPage({
     user.role === "ADMIN" ? db()`SELECT id,name,email,role,created_at FROM users WHERE is_demo=${demo} ORDER BY created_at DESC LIMIT 50` : Promise.resolve([]),
     canViewFinance ? db()`SELECT id,donor_name,anonymous,amount,contribution_tier,status,created_at FROM donations WHERE is_demo=${demo} ORDER BY created_at DESC LIMIT 50` : Promise.resolve([]),
   ]);
-  const payment = settingValue<{
-    bank: string;
-    account: string;
-    holder: string;
-  }>(settings[0]?.value);
   const stream = settingValue<{ videoId: string; state: string }>(
     streamSettings[0]?.value,
   );
@@ -348,6 +347,7 @@ export default async function AdminPage({
               {[
                 "PENDING",
                 "PAYMENT_REVIEW",
+                "PAYMENT_REJECTED",
                 "CONFIRMED",
                 "CANCELLED",
                 "EXPIRED",
@@ -367,6 +367,10 @@ export default async function AdminPage({
             {en ? "To" : "Sampai tanggal"}
             <input type="date" name="to" defaultValue={to} />
           </label>
+          <label>
+            {en ? "Sort" : "Urutkan"}
+            <select name="sort" defaultValue={sort}><option value="newest">{en ? "Newest" : "Terbaru"}</option><option value="oldest">{en ? "Oldest" : "Terlama"}</option></select>
+          </label>
           <button type="submit">{t.applyFilters}</button>
         </form>
         <form action={releaseExpired}>
@@ -382,61 +386,34 @@ export default async function AdminPage({
               <div className="record" key={order.id}>
                 <div>
                   <strong>
-                    {order.name} · {money(order.total)}
+                    #{String(order.id).slice(0, 8).toUpperCase()} · {order.name} · {money(order.total)}
                   </strong>
                   <p>
-                    {order.email} ·{" "}
+                    {order.buyer_phone} · {order.email || (en ? "No email" : "Tanpa email")} ·{" "}
                     <span className="status">
                       {secondaryStatus(locale, String(order.status))}
                     </span>
                   </p>
+                  <p>{order.categories} · {order.quantity} {en ? "ticket(s)" : "tiket"}</p>
                   <small>
-                    {order.id} · {t.expires}{" "}
-                    {new Date(order.expires_at).toLocaleString(
+                    {en ? "Submitted" : "Transaksi"}: {new Date(order.created_at).toLocaleString(
                       en ? "en-US" : "id-ID",
                       {
                         timeZone: "Asia/Jakarta",
                       },
                     )}{" "}
-                    WIB
+                    WIB · {t.expires} {new Date(order.expires_at).toLocaleString(en ? "en-US" : "id-ID", { timeZone: "Asia/Jakarta" })} WIB
                   </small>
-                  {order.transfer_reference && (
-                    <p>
-                      {t.customerReference}: {order.transfer_reference}
-                    </p>
-                  )}
                 </div>
-                {order.status === "PAYMENT_REVIEW" && (
-                  <form className="verify-form" action={confirmOrder}>
-                    <input type="hidden" name="orderId" value={order.id} />
-                    <label>
-                      {t.bankStatementReference}
-                      <input name="bankReference" required minLength={4} />
-                    </label>
-                    <label>
-                      {t.statementAmountRp}
-                      <input
-                        type="number"
-                        name="receivedAmount"
-                        required
-                        min={1}
-                      />
-                    </label>
-                    <label className="check">
-                      <input type="checkbox" name="bankConfirmed" required />{" "}
-                      {t.matchesTheBankStatement}
-                    </label>
-                    <button type="submit">{t.verifyTransfer}</button>
-                  </form>
-                )}
+                {order.status === "PAYMENT_REVIEW" && order.proof_id && <PaymentReviewActions sourceId={String(order.id)} total={Number(order.total)} proofUrl={`/api/admin/payment-proofs/${order.proof_id}`} locale={locale}/>}
               </div>
             ))}
           </div>
         )}
         <div className="pagination" aria-label={en ? "Order pages" : "Halaman pesanan"}>
-          {page > 1 && <a href={`/admin?q=${encodeURIComponent(q)}&status=${status}&from=${from}&to=${to}&page=${page - 1}#payments`}>{en ? "Previous" : "Sebelumnya"}</a>}
+          {page > 1 && <a href={`/admin?q=${encodeURIComponent(q)}&status=${status}&sort=${sort}&from=${from}&to=${to}&page=${page - 1}#payments`}>{en ? "Previous" : "Sebelumnya"}</a>}
           <span>{en ? "Page" : "Halaman"} {page}</span>
-          {orders.length === 25 && <a href={`/admin?q=${encodeURIComponent(q)}&status=${status}&from=${from}&to=${to}&page=${page + 1}#payments`}>{en ? "Next" : "Berikutnya"}</a>}
+          {orders.length === 25 && <a href={`/admin?q=${encodeURIComponent(q)}&status=${status}&sort=${sort}&from=${from}&to=${to}&page=${page + 1}#payments`}>{en ? "Next" : "Berikutnya"}</a>}
         </div>
       </section>}
       {canViewFinance && <section id="donations" className="dashboard-section">
@@ -465,30 +442,10 @@ export default async function AdminPage({
                     {row.donor_name} · {money(row.amount)}
                   </strong>
                   <p>
-                    {t.donorReference}: {row.payment_reference}
+                    {row.donor_phone} · {row.donor_email || (en ? "No email" : "Tanpa email")} · {new Date(row.created_at).toLocaleString(en ? "en-US" : "id-ID", { timeZone: "Asia/Jakarta" })} WIB
                   </p>
                 </div>
-                <form className="verify-form" action={verifyDonation}>
-                  <input type="hidden" name="donationId" value={row.id} />
-                  <label>
-                    {t.bankStatementReference}
-                    <input name="bankReference" required minLength={4} />
-                  </label>
-                  <label>
-                    {t.statementAmountRp}
-                    <input
-                      type="number"
-                      name="receivedAmount"
-                      required
-                      min={1}
-                    />
-                  </label>
-                  <label className="check">
-                    <input type="checkbox" name="bankConfirmed" required />{" "}
-                    {t.matchesTheBankStatement}
-                  </label>
-                  <button type="submit">{t.verifyDonation}</button>
-                </form>
+                <PaymentReviewActions sourceId={String(row.id)} sourceType="DONATION" total={Number(row.amount)} proofUrl={`/api/admin/payment-proofs/${row.proof_id}`} locale={locale}/>
               </div>
             ))}
           </div>
@@ -513,9 +470,11 @@ export default async function AdminPage({
               <article className="record whatsapp-preview" key={row.id}>
                 <div>
                   <strong>{row.name} · {row.kind}</strong>
-                  <p className="status">{row.status}</p>
+                  <p className="status">{row.channel} · {row.status}</p>
+                  {row.last_error && <p>{row.last_error}</p>}
                   {messagePreview(row.demo_message) && <><p>{messagePreview(row.demo_message)?.title}</p><p>{messagePreview(row.demo_message)?.body}</p>{messagePreview(row.demo_message)?.tickets?.map((ticket) => <a key={ticket.url} href={ticket.url}>{ticket.name} · PDF</a>)}</>}
                 </div>
+                {!demo && row.channel === "WHATSAPP" && <form action={retryDelivery}><input type="hidden" name="deliveryId" value={row.id}/><button type="submit" className="secondary-button">{en ? "Resend WhatsApp" : "Kirim ulang WhatsApp"}</button></form>}
                 {demo && <span className="demo-receipt">WHATSAPP PREVIEW · SIMULATED</span>}
               </article>
             ))}
@@ -559,30 +518,8 @@ export default async function AdminPage({
       {user.role === "ADMIN" && (
         <section id="settings" className="dashboard-section">
           <p className="eyebrow">06 / SETTINGS</p>
-          <h2>{t.paymentAccount}</h2>
-          {!demo && <form className="panel admin-form" action={configurePayment}>
-            <label>
-              Bank
-              <input name="bank" defaultValue={payment?.bank ?? ""} required />
-            </label>
-            <label>
-              {t.accountNumber}
-              <input
-                name="account"
-                defaultValue={payment?.account ?? ""}
-                required
-              />
-            </label>
-            <label>
-              {t.accountHolder}
-              <input
-                name="holder"
-                defaultValue={payment?.holder ?? ""}
-                required
-              />
-            </label>
-            <button type="submit">{t.saveTransferInstructions}</button>
-          </form>}
+          <h2>{en ? "Payment method" : "Metode pembayaran"}</h2>
+          {!demo && <div className="panel"><strong>QRIS STATIS</strong><p>PANITIA PEMB GMAHK SUMBUL · NMID ID1026651208708</p><p>{en ? "Public Midtrans checkout is disabled. Every payment requires proof upload and merchant-history verification." : "Checkout Midtrans publik dinonaktifkan. Setiap pembayaran memerlukan unggah bukti dan pencocokan riwayat merchant."}</p></div>}
           {demo && (
             <div className="demo-reset-panel">
               <h3>{en ? "Client demo data" : "Data demo klien"}</h3>

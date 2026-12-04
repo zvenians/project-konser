@@ -12,7 +12,6 @@ import {
   venueClasses,
 } from "@/lib/event";
 import { getLocale, formatEventDate, translate } from "@/lib/i18n";
-import { settingValue } from "@/lib/settings";
 import { demoModeEnabled } from "@/lib/demo-config";
 
 export const dynamic = "force-dynamic";
@@ -102,20 +101,10 @@ export default async function EventPage() {
   const demo = demoModeEnabled();
   const locale = await getLocale();
   const t = translate(locale, messages);
-  const [classes, settings] = await Promise.all([
-    db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.purchase_limit,c.sale_enabled,e.streaming_ready,
+  const classes = await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.purchase_limit,c.sale_enabled,e.streaming_ready,
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS venue_available,
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','CONFIRMED')),0) AS stream_reserved
-      FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id,e.streaming_ready ORDER BY c.price DESC`,
-    db()`SELECT value FROM site_settings WHERE key='payment_instructions'`,
-  ]);
-  const payment = settingValue<{
-    bank: string;
-    account: string;
-    holder: string;
-  }>(settings[0]?.value);
-  const paymentReady =
-    demo || Boolean(payment?.bank && payment.account && payment.holder);
+      FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id,e.streaming_ready ORDER BY c.price DESC`;
   const optionsFor = (
     mode: "VENUE" | "LIVESTREAM",
     catalogue: ReadonlyArray<{
@@ -146,11 +135,10 @@ export default async function EventPage() {
         capacity,
         available,
         active:
-          paymentReady &&
           Boolean(row?.sale_enabled) &&
           available > 0 &&
           (mode === "VENUE" || Boolean(row?.streaming_ready)),
-        soldOut: paymentReady && Boolean(row?.sale_enabled) && available === 0,
+        soldOut: Boolean(row?.sale_enabled) && available === 0,
       };
     });
   const venueOptions = optionsFor("VENUE", venueClasses);

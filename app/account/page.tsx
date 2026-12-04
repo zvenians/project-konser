@@ -1,9 +1,8 @@
 import { redirect } from "next/navigation";
-import { cancelOrder, logout, simulateDemoPayment, submitPayment } from "@/app/actions";
+import { cancelOrder, logout, simulateDemoPayment } from "@/app/actions";
 import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import Link from "next/link";
-import { settingValue } from "@/lib/settings";
 import { getLocale } from "@/lib/i18n";
 import { secondaryMessages, secondaryStatus } from "@/lib/secondary-messages";
 import { CartClearer } from "@/components/cart-clearer";
@@ -23,18 +22,12 @@ export default async function AccountPage({
   const t = secondaryMessages(locale).account;
   const user = await currentUser();
   if (!user) redirect("/login");
-  const [orders, tickets, settings, stream, notifications] = await Promise.all([
+  const [orders, tickets, stream, notifications] = await Promise.all([
     db()`SELECT o.id,o.status,o.total,o.expires_at,o.created_at,o.demo_historical,p.outcome,p.receipt_label FROM orders o LEFT JOIN demo_payments p ON p.order_id=o.id WHERE o.user_id=${user.id} AND o.is_demo=${demo} ORDER BY o.created_at DESC LIMIT 50`,
     db()`SELECT t.id,c.name,t.barcode FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id JOIN ticket_classes c ON c.id=i.class_id WHERE o.user_id=${user.id} AND o.status='CONFIRMED' AND t.status='SOLD' AND t.is_demo=${demo}`,
-    db()`SELECT value FROM site_settings WHERE key='payment_instructions'`,
     db()`SELECT count(*)::integer AS total FROM stream_entitlements s JOIN orders o ON o.id=s.order_id WHERE s.user_id=${user.id} AND s.active=true AND s.revoked_at IS NULL AND o.status='CONFIRMED' AND o.is_demo=${demo}`,
     db()`SELECT n.id,n.status,n.demo_message FROM notification_outbox n JOIN orders o ON o.id=n.order_id WHERE n.user_id=${user.id} AND o.is_demo=${demo} ORDER BY n.created_at DESC LIMIT 20`,
   ]);
-  const payment = settingValue<{
-    bank: string;
-    account: string;
-    holder: string;
-  }>(settings[0]?.value);
   return (
     <main className="dashboard wrap section">
       {reserved && <CartClearer />}
@@ -166,23 +159,11 @@ export default async function AccountPage({
                     </div>
                   </div>
                 )}
-                {order.status === "PENDING" && !demo && payment && (
+                {order.status === "PENDING" && !demo && (
                   <div className="payment-box">
-                    <strong>
-                      {t.transferTo} {payment.bank}
-                    </strong>
-                    <p>
-                      {payment.account} · {t.accountHolder} {payment.holder}
-                    </p>
-                    <p>{t.afterTransferringSubmitYourTransactionReference}</p>
-                    <form action={submitPayment}>
-                      <input type="hidden" name="orderId" value={order.id} />
-                      <label>
-                        {t.transferReference}
-                        <input name="reference" required minLength={4} />
-                      </label>
-                      <button type="submit">{t.submitForVerification}</button>
-                    </form>
+                    <strong>QRIS STATIS</strong>
+                    <p>{en ? "Open the secure order page to scan QRIS and upload payment proof." : "Buka halaman pesanan aman untuk memindai QRIS dan mengunggah bukti pembayaran."}</p>
+                    <a href={`/orders/${order.id}`}>{en ? "Open payment page" : "Buka halaman pembayaran"} ↗</a>
                   </div>
                 )}
                 {order.status === "PAYMENT_REVIEW" && (
