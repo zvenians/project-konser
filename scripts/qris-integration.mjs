@@ -82,6 +82,13 @@ try {
   await guest.waitForURL("**/orders/**");
   const tracking = guest.url();
   orderId = new URL(tracking).pathname.split("/").pop();
+  await guest.waitForFunction(
+    () => {
+      const image = document.querySelector(".qris-image-shell img");
+      return image?.complete && image.naturalWidth === 1400;
+    },
+    { timeout: 90000 },
+  );
   assert.equal(
     await guest
       .locator(".qris-image-shell img")

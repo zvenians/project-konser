@@ -115,7 +115,9 @@ try {
   await outcome(finance, run + " mixed");
   assert.equal(await finance.getByText(run + " donation").count(), 0);
   await operator.goto(detail(order));
-  assert.ok(!new URL(operator.url()).pathname.startsWith(list));
+  await operator.waitForURL((url) => !url.pathname.startsWith(list), {
+    timeout: 90000,
+  });
   assert.equal(
     (
       await outsider.request.get(
@@ -126,7 +128,7 @@ try {
   );
 
   await finance.goto(detail(stale));
-  await finance.locator("summary").getByText("Tolak bukti pembayaran").click();
+  await finance.getByText("Tolak bukti pembayaran", { exact: true }).click();
   await finance
     .locator("textarea[name=rejectionReason]")
     .fill("Nominal pada riwayat merchant tidak sama.");
