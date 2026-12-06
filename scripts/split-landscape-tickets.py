@@ -10,6 +10,21 @@ splitter = import_module("split-official-tickets")
 pdf = splitter.pdf
 
 
+def ticket_pdf(image, title):
+    split_at = 243 * splitter.SCALE
+    artwork = image.crop((0, 0, split_at, image.height))
+    stub = image.crop((split_at, 0, image.width, image.height))
+    with BytesIO() as jpeg, BytesIO() as png, pdf.open() as ticket:
+        artwork.save(jpeg, format="JPEG", quality=95, subsampling=0)
+        stub.save(png, format="PNG", compress_level=1)
+        face = ticket.new_page(width=332, height=266)
+        face.insert_image(pdf.Rect(0, 0, 243, 266), stream=jpeg.getvalue(), keep_proportion=False)
+        # The original QR and its entire stub stay lossless.
+        face.insert_image(pdf.Rect(243, 0, 332, 266), stream=png.getvalue(), keep_proportion=False)
+        ticket.set_metadata({"title": title})
+        return ticket.tobytes(garbage=4, deflate=True)
+
+
 def extract(source, previous, destination):
     expected = {}
     for manifest in previous.glob("*/*.csv"):
@@ -45,12 +60,7 @@ def extract(source, previous, destination):
                         qr = barcodes[0].bytes
                         if (label, int(serial)) != (category, count) or qr in seen_codes or expected.get(name, "").encode() != qr:
                             raise ValueError(f"Unexpected serial or QR for {name}")
-                        with BytesIO() as png, pdf.open() as ticket:
-                            image.save(png, format="PNG", compress_level=1)
-                            face = ticket.new_page(width=clip.width, height=clip.height)
-                            face.insert_image(face.rect, stream=png.getvalue(), keep_proportion=False)
-                            ticket.set_metadata({"title": f"Symphony of Faith {category}-{count}"})
-                            payload = ticket.tobytes(garbage=4, deflate=True)
+                        payload = ticket_pdf(image, f"Symphony of Faith {category}-{count}")
                         with pdf.open(stream=payload, filetype="pdf") as ticket:
                             reread = splitter.codes(splitter.render(ticket[0]))
                         digest = hashlib.sha256(payload).hexdigest()

@@ -15,7 +15,7 @@ Apply the database migrations through `023-brevo-send-quota.sql` before deployin
 
 ### Dikontak WABA Shared
 
-See the authenticated [WABA Shared guide](https://dikontak.com/documentations#waba-shared), [template endpoint](https://dikontak.com/documentations#waba-template) and [status callback](https://dikontak.com/documentations#tracking-status). Set the separately approved template IDs and match their body variables in this order:
+See the authenticated [WABA Shared guide](https://dikontak.com/documentations#waba-shared), [template endpoint](https://dikontak.com/documentations#shared-waba-template) and [status callback](https://dikontak.com/documentations#tracking-status). Set the approved template IDs or Indonesian template names and match their body variables in this order:
 
 | Variable | Body parameters |
 | --- | --- |
@@ -23,9 +23,9 @@ See the authenticated [WABA Shared guide](https://dikontak.com/documentations#wa
 | `DIKONTAK_TEMPLATE_RESEND` | Order reference, private ticket page |
 | `DIKONTAK_TEMPLATE_LIVESTREAM` | Order reference, viewing room URL |
 | `DIKONTAK_TEMPLATE_DONATION` | Verified amount, private receipt URL |
-| `DIKONTAK_TEMPLATE_OTP` | One-time code, validity in minutes |
+| `DIKONTAK_TEMPLATE_OTP` | One-time code. Configure expiry to five minutes in the Authentication template. |
 
-The adapter uses the sanctioned template send endpoint, not an unsolicited plain document message. Use the signed/private download links until a document-header template contract is verified for this Shared device. In the provider's tracking settings, set the **Tracking URL** to `https://<app>/api/webhooks/dikontak/<random-secret>`. Set `DIKONTAK_WEBHOOK_SECRET` to the same high-entropy, URL-safe secret (32 or more characters) and set `DIKONTAK_DEVICE_ID` to the exact provider ID. Restrict access to request logs that might include this path. Do not configure this handler as the inbound chat webhook.
+The submitted Utility templates use signed/private download links, including for orders with several PDFs. Dikontak supports a document header when the approved template includes one. In the provider's tracking settings, set the **Tracking URL** to `https://<app>/api/webhooks/dikontak/<random-secret>`. Set `DIKONTAK_WEBHOOK_SECRET` to the same high-entropy, URL-safe secret (32 or more characters) and set `DIKONTAK_DEVICE_ID` to the exact provider ID. Restrict access to request logs that might include this path. Leave the inbound chat webhook unset for this handler.
 
 ### Email
 

@@ -100,11 +100,13 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
         const templateKey = dikontakTemplates[input.template];
         if (!templateKey) throw new Error("Template Dikontak tidak dikenal.");
         const template = required(env, templateKey);
+        const selector = /^[a-z][a-z0-9_]*$/.test(template) ? { name: template, language: "id" } : { id: template };
+        const variables = input.template === "symphony_otp" ? input.variables.slice(0, 1) : input.variables;
         if (base !== "https://dikontak.com/api/v3") throw new Error("Base URL Dikontak harus endpoint resmi.");
         const response = await sendRequest(transport, base + "/waba/template", {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: { id: template }, body: { variables: input.variables } }),
+          body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: selector, body: { variables } }),
           signal: AbortSignal.timeout(15000),
         }, "Dikontak");
         const payload = await response.json().catch(() => null) as { status?: boolean; data?: { message_id?: unknown } } | null;

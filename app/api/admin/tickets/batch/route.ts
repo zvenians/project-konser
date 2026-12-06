@@ -104,7 +104,7 @@ export async function POST(request: Request) {
       const [locked] =
         await tx`SELECT capacity FROM ticket_classes WHERE id=${classId} FOR UPDATE`;
       const [counts] =
-        await tx`SELECT count(*)::integer AS total FROM ticket_inventory WHERE class_id=${classId} AND status<>'VOIDED'`;
+        await tx`SELECT count(*)::integer AS total FROM ticket_inventory WHERE class_id=${classId} AND is_demo=false AND status<>'VOIDED'`;
       if (counts.total + entries.length > locked.capacity)
         throw new ImportError("Impor melebihi kapasitas resmi.");
       const [created] =
