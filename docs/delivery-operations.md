@@ -11,7 +11,7 @@ The GitHub Actions delivery recovery workflow can call the protected production 
 
 ## Production configuration
 
-Apply `020-delivery-operations.sql` before enabling the new worker. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
+Apply the database migrations through `023-brevo-send-quota.sql` before deploying the worker and Deliveries dashboard. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
 
 ### Dikontak WABA Shared
 
@@ -30,6 +30,8 @@ The adapter uses the sanctioned template send endpoint, not an unsolicited plain
 ### Email
 
 Brevo: set the authorized sender and API key, then configure an HTTPS [transactional webhook](https://developers.brevo.com/docs/transactional-webhooks) at `/api/webhooks/brevo` with a unique high-entropy `x-sof-webhook-token` header using [Brevo's custom authentication](https://developers.brevo.com/docs/secured-webhooks). It must match `BREVO_WEBHOOK_SECRET`. Subscribe to delivered, hard bounce, blocked, and invalid events.
+
+Brevo Free permits 300 sends per day across the account. The worker conservatively counts every submission attempt over a rolling 24 hours, holds 30 slots for OTP, and prioritizes OTP when picking jobs. Regular email waits for the next slot without consuming a retry. OTPs that would expire before a slot opens must be requested again. Admin and Finance can see the app's usage and capacity warnings in Deliveries. Check Brevo's account usage as well if any other application or campaign shares this account.
 
 Resend remains supported for sending. Until its receipt callback is configured in this app, the status stays at provider acceptance. If the PDF attachments exceed the bounded email attachment budget or private storage cannot be read, the message still contains a token-scoped download link. Donation PDFs are generated in-app and do not consume ticket inventory.
 

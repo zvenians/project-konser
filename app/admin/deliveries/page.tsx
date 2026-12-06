@@ -6,6 +6,7 @@ import { getLocale } from "@/lib/i18n";
 import { dateWib, pageNumber } from "@/lib/admin-view";
 import { deliveryStatus } from "@/lib/delivery-labels";
 import { resend } from "./actions";
+import { BREVO_DAILY_LIMIT, BREVO_OTP_RESERVE, brevoSendQuota } from "@/lib/brevo-quota";
 
 const kinds: Record<string, [string, string]> = {
   ORDER_FULFILLMENT: ["Pesanan tiket", "Ticket order"],
@@ -21,6 +22,7 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
   const [locale, params] = await Promise.all([getLocale(), searchParams]);
   const en = locale === "en";
   const demo = demoModeEnabled();
+  const quotaUsed = !demo && (process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo") === "brevo" ? await brevoSendQuota() : null;
   const q = (params.q ?? "").slice(0, 100).trim();
   const channel = params.channel === "WHATSAPP" || params.channel === "EMAIL" ? params.channel : "";
   const page = pageNumber(params.page);
@@ -34,6 +36,13 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
   const pageLink = (value: number) => "/admin/deliveries?" + new URLSearchParams({ q, channel, page: String(value) });
   return <main className="ops-page">
     <h1>{en ? "Deliveries" : "Pengiriman"}</h1>
+    {quotaUsed !== null && <p className="ops-status-note">
+      {en ? "Brevo attempts in the last 24 hours" : "Percobaan Brevo dalam 24 jam terakhir"} <strong>{quotaUsed}/{BREVO_DAILY_LIMIT}</strong>.
+      {" "}{en ? `${BREVO_OTP_RESERVE} slots reserved for OTP.` : `${BREVO_OTP_RESERVE} slot dicadangkan untuk OTP.`}
+      {quotaUsed >= 240 && <strong> {quotaUsed >= BREVO_DAILY_LIMIT - BREVO_OTP_RESERVE
+        ? (en ? "Regular email waits for capacity." : "Email reguler menunggu kuota.")
+        : (en ? "Email quota is nearly full." : "Kuota email hampir habis.")}</strong>}
+    </p>}
     {params.result === "queued" && <p role="status">{en ? "Queued for resend." : "Pengiriman ulang masuk antrean."}</p>}
     {params.result === "unavailable" && <p role="status">{en ? "This job cannot be resent in its current state." : "Pesan ini belum bisa dikirim ulang."}</p>}
     <form className="order-filter" method="get">

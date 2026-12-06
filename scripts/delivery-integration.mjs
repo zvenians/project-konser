@@ -28,6 +28,7 @@ Object.assign(process.env, {
   BREVO_API_KEY: "dummy", BREVO_SENDER_EMAIL: "staff@example.test", BREVO_WEBHOOK_SECRET: randomUUID(),
 });
 const { db } = await import("../lib/db.ts");
+const { brevoSendQuota } = await import("../lib/brevo-quota.ts");
 const { enqueueDonationDelivery, processDeliveryJobs, retryDeliveryJob } = await import("../lib/delivery-worker.ts");
 const { POST: dikontak } = await import("../app/api/webhooks/dikontak/[secret]/route.ts");
 const { POST: brevo } = await import("../app/api/webhooks/brevo/route.ts");
@@ -140,8 +141,26 @@ try {
   const [otp] = await sql`SELECT status,payload FROM delivery_jobs WHERE id=${expired.id}`;
   assert.equal(otp.status,"FAILED");
   assert.deepEqual(otp.payload,{});
-  console.log("Donation receipts, callbacks, scoped sends, retries, stale leases, livestream templates and expired OTPs passed with mocked transports.");
+
+  await sql`TRUNCATE brevo_send_attempts`;
+  await sql`INSERT INTO brevo_send_attempts(dispatch_key) SELECT gen_random_uuid() FROM generate_series(1,269)`;
+  const [regular] = await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient)
+    VALUES (${orderId},'EMAIL','ORDER_FULFILLMENT','viewer@example.test') RETURNING id`;
+  const [freshOtp] = await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,payload)
+    VALUES (${orderId},'EMAIL','LIVESTREAM_OTP','quota@example.test',
+      jsonb_build_object('code','123456','expiresAt',now()+interval '5 minutes')) RETURNING id`;
+  await processDeliveryJobs(1,{orderId},providers);
+  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${freshOtp.id}`)[0].status,"SENT");
+  assert.equal(await brevoSendQuota(),270);
+  await processDeliveryJobs(1,{orderId},providers);
+  const [queued] = await sql`SELECT status,attempts,next_attempt_at FROM delivery_jobs WHERE id=${regular.id}`;
+  assert.equal(queued.status,"PENDING");
+  assert.equal(queued.attempts,0);
+  assert.ok(queued.next_attempt_at.getTime()>Date.now()+23*60*60*1000);
+  assert.equal(await brevoSendQuota(),270);
+  console.log("Delivery integration passed with mocked transports, including OTP priority and Brevo quota deferral.");
 } finally {
+  await sql`TRUNCATE brevo_send_attempts`;
   if (orderId) {
     await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
     await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;

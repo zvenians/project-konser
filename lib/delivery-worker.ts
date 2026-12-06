@@ -6,6 +6,7 @@ import { createDonationReceiptToken, renderDonationReceipt, type DonationReceipt
 import { productionProviders, ProviderSendError, realTransactionsEnabled } from "@/lib/providers";
 import { demoModeEnabled } from "@/lib/demo-config";
 import type { TransactionSql } from "postgres";
+import { reserveBrevoAttempt } from "@/lib/brevo-quota";
 
 type DeliveryScope = { orderId?: string; donationId?: string; jobId?: string };
 type DeliveryJob = {
@@ -22,6 +23,16 @@ type DeliveryJob = {
 };
 type Attachment = { name: string; content: string };
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!));
+
+function emailLayout(subject: string, body: string) {
+  return `<!doctype html><html lang="id"><body style="margin:0;background:#f5f5dc;color:#121212;font-family:Arial,sans-serif">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:24px 12px">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#fff;border:1px solid #dedaca">
+    <tr><td style="padding:18px 24px;background:#8b0000;color:#fff;font-weight:bold;font-size:16px">Symphony of Faith</td></tr>
+    <tr><td style="padding:24px;line-height:1.6;font-size:16px"><h1 style="margin:0 0 16px;font-size:22px;line-height:1.3">${escapeHtml(subject)}</h1>${body}</td></tr>
+    <tr><td style="padding:14px 24px;border-top:1px solid #dedaca;color:#555;font-size:13px">Pesan transaksi dari panitia Symphony of Faith.</td></tr>
+    </table></td></tr></table></body></html>`;
+}
 
 export async function enqueueDonationDelivery(tx: TransactionSql, donationId: string) {
   await tx`INSERT INTO delivery_jobs(donation_id,channel,kind,recipient,status)
@@ -66,7 +77,7 @@ export async function processDeliveryJobs(limit = 10, scope: DeliveryScope = {},
       AND (${jobId}::uuid IS NULL OR j.id=${jobId})
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
-      ORDER BY j.created_at LIMIT ${Math.max(1,Math.min(limit,20))} FOR UPDATE OF j SKIP LOCKED
+      ORDER BY (right(j.kind,4)='_OTP') DESC,j.created_at,j.id LIMIT ${Math.max(1,Math.min(limit,20))} FOR UPDATE OF j SKIP LOCKED
     ) UPDATE delivery_jobs j SET status='PROCESSING',attempts=j.attempts+1,attempt_lease=gen_random_uuid(),
         dispatch_key=CASE WHEN j.status='FAILED' THEN gen_random_uuid() ELSE j.dispatch_key END,
         submission_started_at=NULL,provider_name=NULL,provider_reference=NULL,updated_at=now()
@@ -89,12 +100,30 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
     const whatsapp = job.channel === "WHATSAPP";
     const message = await prepareMessage(job, isOtp);
     const provider = whatsapp ? process.env.NOTIFICATION_PROVIDER?.trim().toLowerCase() || "disabled" : process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo";
-    const [started] = await db()`UPDATE delivery_jobs SET submission_started_at=now(),provider_name=${provider},updated_at=now()
-      WHERE id=${job.id} AND status='PROCESSING' AND attempt_lease=${job.attempt_lease} RETURNING id`;
+    const started = await db().begin(async tx => {
+      const [leased] = await tx`SELECT id FROM delivery_jobs WHERE id=${job.id}
+        AND status='PROCESSING' AND attempt_lease=${job.attempt_lease} FOR UPDATE`;
+      if (!leased) return false;
+      if (!whatsapp && provider === "brevo" && process.env.BREVO_API_KEY?.trim() && process.env.BREVO_SENDER_EMAIL?.trim()) {
+        const retryAt = await reserveBrevoAttempt(tx, job.dispatch_key, isOtp);
+        if (retryAt) {
+          const expiresWhileWaiting = isOtp && expiresAt <= retryAt.getTime();
+          await tx`UPDATE delivery_jobs SET status=${expiresWhileWaiting ? "FAILED" : "PENDING"},
+            attempts=CASE WHEN ${expiresWhileWaiting} THEN 5 ELSE greatest(attempts-1,0) END,
+            payload=CASE WHEN ${expiresWhileWaiting} THEN '{}'::jsonb ELSE payload END,
+            last_error=${expiresWhileWaiting ? "Kuota Brevo habis sebelum kode OTP dapat dikirim." : "Menunggu kuota Brevo."},
+            next_attempt_at=${retryAt},attempt_lease=NULL,updated_at=now() WHERE id=${job.id}`;
+          return false;
+        }
+      }
+      await tx`UPDATE delivery_jobs SET submission_started_at=now(),provider_name=${provider},updated_at=now()
+        WHERE id=${job.id}`;
+      return true;
+    });
     if (!started) return false;
     const result = whatsapp
       ? await providers.notification.sendTemplate({ recipient: job.recipient, reference: job.dispatch_key, template: message.template, variables: message.variables })
-      : await providers.email.send({ recipient: job.recipient, reference: job.dispatch_key, subject: message.subject, html: message.html, attachments: message.attachments });
+      : await providers.email.send({ recipient: job.recipient, reference: job.dispatch_key, subject: message.subject, html: emailLayout(message.subject, message.html), attachments: message.attachments });
     accepted = true;
     await db()`UPDATE delivery_jobs SET status='SENT',provider_reference=${result.reference},last_error=NULL,
       payload=CASE WHEN ${isOtp} THEN '{}'::jsonb ELSE payload END,attempt_lease=NULL,updated_at=now()
@@ -174,8 +203,8 @@ async function prepareMessage(job: DeliveryJob, isOtp: boolean): Promise<{
   const resend = job.kind === "TICKET_RESEND";
   return {
     template: resend ? "symphony_ticket_resend" : "symphony_order_delivery", variables: resend ? [reference, ticketUrl] : [reference, ticketUrl, streamUrl || "-"],
-    subject: "Tiket Symphony of Faith Anda",
-    html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, pembayaran Anda telah terverifikasi.</p><p><a href="${escapeHtml(ticketUrl)}">Unduh tiket PDF</a> (berlaku 24 jam).</p>${streamUrl ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a></p>` : ""}`,
+    subject: resend ? "Klaim tiket Symphony of Faith" : "Pembayaran terverifikasi · Symphony of Faith",
+    html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, ${resend ? "tiket Anda siap diunduh kembali." : "pembayaran Anda telah terverifikasi."} Nomor pesanan: <strong>${reference}</strong>.</p><p><a href="${escapeHtml(ticketUrl)}">Unduh tiket PDF</a> (berlaku 24 jam).</p>${streamUrl ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a> dan masuk dengan email pembelian.</p>` : ""}`,
     attachments,
   };
 }
