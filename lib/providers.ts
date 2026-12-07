@@ -110,10 +110,14 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
           body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: selector, body: { variables } }),
           signal: AbortSignal.timeout(15000),
         }, "Dikontak");
-        const payload = await response.json().catch(() => null) as { status?: boolean; error?: { code?: string }; data?: { message_id?: unknown } } | null;
+        const payload = await response.json().catch(() => null) as { status?: boolean; error?: { code?: string; message?: string }; data?: { message_id?: unknown } } | null;
         const reference = payload?.data?.message_id;
-        if (!response.ok || payload?.status !== true || typeof reference !== "string" || !reference.trim() || reference.length > 250)
-          throw new ProviderSendError("Dikontak", response.status, payload?.error?.code);
+        if (!response.ok || payload?.status !== true || typeof reference !== "string" || !reference.trim() || reference.length > 250) {
+          const error = new ProviderSendError("Dikontak", response.status, payload?.error?.code);
+          const counts = /^body\.variables expects (\d{1,2}) value\(s\), got (\d{1,2})\.$/.exec(payload?.error?.message || "");
+          if (counts) error.message += ` Expected ${counts[1]} variables, received ${counts[2]}.`;
+          throw error;
+        }
         return { reference };
       }
       if (notificationProvider !== "meta") return disabled("Provider WhatsApp");
