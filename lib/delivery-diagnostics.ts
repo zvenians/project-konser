@@ -53,7 +53,8 @@ export async function runEmailDiagnostic(input: { id: string; kind: "OTP" | "PDF
     }
     const providers = createProviderRegistry({ ...process.env, REAL_TRANSACTIONS_ENABLED: "true", EMAIL_PROVIDER: "brevo" });
     const result = await providers.email.send({
-      recipient: process.env.DELIVERY_TEST_EMAIL!, reference: input.id, subject, html: emailLayout(subject,content), attachments,
+      recipient: process.env.DELIVERY_TEST_EMAIL!, reference: input.id, subject, html: emailLayout(subject,content),
+      attachments: otp ? undefined : attachments,
     });
     await db()`UPDATE delivery_diagnostics SET status=CASE WHEN status='PROCESSING' THEN 'SENT' ELSE status END,
       provider_reference=coalesce(provider_reference,${result.reference}),updated_at=now() WHERE id=${input.id}`;

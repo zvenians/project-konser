@@ -178,6 +178,9 @@ try {
     assert.equal(diagnosticRequests.length,1);
     assert.equal(diagnosticRequests[0].to[0].email,"approved@example.test");
     assert.match(diagnosticRequests[0].attachment[0].content,/^JVBER/);
+    await runEmailDiagnostic({id:randomUUID(),kind:"OTP"});
+    assert.equal(diagnosticRequests.length,2);
+    assert.equal(diagnosticRequests[1].attachment,undefined);
     assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${diagnostic.id}`)[0].status,"SENT");
     const event={event:"delivered","message-id":"diagnostic-1",tags:["sof-"+diagnostic.id]};
     assert.equal((await brevo(post("/api/webhooks/brevo",event,{"x-sof-webhook-token":process.env.BREVO_WEBHOOK_SECRET}))).status,200);
