@@ -11,7 +11,7 @@ The GitHub Actions delivery recovery workflow can call the protected production 
 
 ## Production configuration
 
-Apply the database migrations through `023-brevo-send-quota.sql` before deploying the worker and Deliveries dashboard. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
+Apply the database migrations through `024-delivery-diagnostics.sql` before deploying the worker, callback handler, and Deliveries dashboard. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
 
 ### Dikontak WABA Shared
 
@@ -40,3 +40,11 @@ Resend remains supported for sending. Until its receipt callback is configured i
 For an explicitly authorized production recipient, set `DELIVERY_TEST_EMAIL` and temporarily set `DELIVERY_TEST_ENABLED=true`. POST JSON `{"diagnostic":"EMAIL","id":"<new UUID>","kind":"OTP"}` or `"kind":"PDF"` to the existing protected `/api/cron/delivery` endpoint using its bearer secret. This sends a connectivity code or a visibly invalid sample PDF through Brevo while sales remain closed. The code grants no access. The server supplies the recipient and message, limits tests to four per rolling 24 hours, and records submissions separately in `delivery_diagnostics`. Repeating the UUID returns its state without sending again. A matched authenticated Brevo callback confirms delivery. Disable the test flag after testing. Customer OTP, private ticket download, and entitlement tests still require their actual order workflows.
 
 Migrate an isolated loopback PostgreSQL database named `sof_delivery_test`. Run `node scripts/delivery-integration.mjs` with Node 24 or later; the integration uses injected transport fixtures and dummy addresses.
+
+### Verified release checks, 7 December 2026
+
+The authorized production mailbox received a code connectivity test and a visibly invalid sample PDF. Both reached `DELIVERED` through authenticated Brevo callbacks. A repeated request returned the existing provider reference, and an unsigned request was rejected. The first code test was rejected for an empty attachments list. The corrected code test passed. The test flag was disabled after verification.
+
+Four original WABA templates were approved. The original livestream template was rejected with `INCORRECT_CATEGORY`. Its replacement, `symphony_livestream_receipt`, was submitted for review and configured for future livestream delivery. WABA Shared had zero credits at verification. Actual WhatsApp delivery remains unverified.
+
+Sales remain closed. The code connectivity test does not verify customer OTP issuance, ticket claims, or livestream authorization. These still require testing through their order workflows. Production inventory contains 985 official available PDFs.
