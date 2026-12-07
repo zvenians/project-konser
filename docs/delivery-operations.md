@@ -50,3 +50,9 @@ The authorized production mailbox received a code connectivity test and a visibl
 Four original WABA templates were approved. The original livestream template was rejected with `INCORRECT_CATEGORY`. Its replacement, `symphony_livestream_receipt`, was submitted for review and configured for future livestream delivery. WABA Shared had zero credits at verification. Actual WhatsApp delivery remains unverified.
 
 Sales remain closed. The code connectivity test does not verify customer OTP issuance, ticket claims, or livestream authorization. These still require testing through their order workflows. Production inventory contains 985 official available PDFs.
+
+### WhatsApp activation check, 7 December 2026
+
+The 50,000-credit top-up appeared in the provider wallet. Two dashboard OTP tests stayed Pending and were deleted with the operator's approval, including the attempt to the previously supplied incorrect number. The corrected authorized recipient is configured only in the production test environment.
+
+Production API checks returned HTTP 422 `template_variable_mismatch` for the approved `symphony_otp` Authentication template, Meta ID `1137693435928995`. The provider expects zero body variables and rejects the single code required by its documented Authentication contract. The result occurs with both name and Meta ID selectors. Support accepted the ticket titled “WABA Shared Symphony of Faith: OTP Approved ditolak 422 dan pesan Pending”. It also requests confirmation of the Shared tracking device identifier and investigation of the stalled queue. No successful WhatsApp delivery is verified. Diagnostic sending was disabled after testing.
