@@ -29,8 +29,9 @@ const dikontakTemplates: Readonly<Record<string, string>> = {
 };
 
 export class ProviderSendError extends Error {
-  constructor(provider: string, status?: number) {
-    super(status ? `${provider} tidak mengonfirmasi pengiriman (HTTP ${status}).` : `${provider} tidak memberi konfirmasi pengiriman.`);
+  constructor(provider: string, status?: number, code?: string) {
+    const reason = code && /^[a-z][a-z0-9_]{1,79}$/.test(code) ? ` [${code}]` : "";
+    super(status ? `${provider} tidak mengonfirmasi pengiriman (HTTP ${status}).${reason}` : `${provider} tidak memberi konfirmasi pengiriman.${reason}`);
     this.uncertain = !status || status === 408 || status === 409 || status >= 500 || status < 400;
   }
   readonly uncertain: boolean;
@@ -109,10 +110,10 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
           body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: selector, body: { variables } }),
           signal: AbortSignal.timeout(15000),
         }, "Dikontak");
-        const payload = await response.json().catch(() => null) as { status?: boolean; data?: { message_id?: unknown } } | null;
+        const payload = await response.json().catch(() => null) as { status?: boolean; error?: { code?: string }; data?: { message_id?: unknown } } | null;
         const reference = payload?.data?.message_id;
         if (!response.ok || payload?.status !== true || typeof reference !== "string" || !reference.trim() || reference.length > 250)
-          throw new ProviderSendError("Dikontak", response.status);
+          throw new ProviderSendError("Dikontak", response.status, payload?.error?.code);
         return { reference };
       }
       if (notificationProvider !== "meta") return disabled("Provider WhatsApp");
