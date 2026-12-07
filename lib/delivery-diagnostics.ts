@@ -7,25 +7,29 @@ import { reserveBrevoAttempt } from "@/lib/brevo-quota";
 import { createProviderRegistry, ProviderSendError } from "@/lib/providers";
 import { emailLayout } from "@/lib/delivery-worker";
 
-export function deliveryDiagnosticsEnabled() {
+export function deliveryDiagnosticsEnabled(channel: "EMAIL" | "WHATSAPP" = "EMAIL") {
   return process.env.VERCEL_ENV === "production" && process.env.DEMO_MODE !== "true"
-    && process.env.DELIVERY_TEST_ENABLED === "true" && z.email().safeParse(process.env.DELIVERY_TEST_EMAIL).success;
+    && process.env.DELIVERY_TEST_ENABLED === "true" && (channel === "EMAIL"
+      ? z.email().safeParse(process.env.DELIVERY_TEST_EMAIL).success
+      : /^628\d{7,12}$/.test(process.env.DELIVERY_TEST_WHATSAPP || ""));
 }
 
-export async function runEmailDiagnostic(input: { id: string; kind: "OTP" | "PDF" }) {
-  if (!deliveryDiagnosticsEnabled()) return Response.json({ error: "disabled" }, { status: 403 });
+export async function runEmailDiagnostic(input: { id: string; kind: "OTP" | "PDF"; diagnostic?: "EMAIL" | "WHATSAPP" }) {
+  const channel = input.diagnostic || "EMAIL";
+  if (!deliveryDiagnosticsEnabled(channel)) return Response.json({ error: "disabled" }, { status: 403 });
+  if (channel === "WHATSAPP" && input.kind !== "OTP") return Response.json({ error: "unsupported test" }, { status: 400 });
   const claimed = await db().begin(async tx => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('sof-delivery-diagnostics'))`;
-    const [existing] = await tx`SELECT id,kind,status,provider_reference,last_error FROM delivery_diagnostics WHERE id=${input.id}`;
+    const [existing] = await tx`SELECT id,kind,channel,status,provider_reference,last_error FROM delivery_diagnostics WHERE id=${input.id}`;
     if (existing) return { send: false, row: existing };
-    const [usage] = await tx`SELECT count(*)::integer AS total FROM delivery_diagnostics WHERE created_at>now()-interval '24 hours'`;
+    const [usage] = await tx`SELECT count(*)::integer AS total FROM delivery_diagnostics WHERE channel=${channel} AND created_at>now()-interval '24 hours'`;
     if (usage.total >= 4) return { send: false, row: null };
-    const retryAt = await reserveBrevoAttempt(tx, input.id, input.kind === "OTP");
+    const retryAt = channel === "EMAIL" ? await reserveBrevoAttempt(tx, input.id, input.kind === "OTP") : null;
     if (retryAt) return { send: false, row: null };
-    const [row] = await tx`INSERT INTO delivery_diagnostics(id,kind,status) VALUES (${input.id},${input.kind},'PROCESSING')
+    const [row] = await tx`INSERT INTO delivery_diagnostics(id,kind,channel,status) VALUES (${input.id},${input.kind},${channel},'PROCESSING')
       RETURNING id,kind,status,provider_reference,last_error`;
     await tx`INSERT INTO audit_logs(action,resource_id,details)
-      VALUES ('EMAIL_DIAGNOSTIC_STARTED',${input.id},jsonb_build_object('kind',${input.kind}::text))`;
+      VALUES ('DELIVERY_DIAGNOSTIC_STARTED',${input.id},jsonb_build_object('kind',${input.kind}::text,'channel',${channel}::text))`;
     return { send: true, row };
   });
   if (!claimed.row) return Response.json({ error: "diagnostic quota reached" }, { status: 429 });
@@ -52,7 +56,12 @@ export async function runEmailDiagnostic(input: { id: string; kind: "OTP" | "PDF
       attachments.push({ name: "Symphony-of-Faith-Delivery-Test.pdf", content: Buffer.from(await pdf.save()).toString("base64") });
     }
     const providers = createProviderRegistry({ ...process.env, REAL_TRANSACTIONS_ENABLED: "true", EMAIL_PROVIDER: "brevo" });
-    const result = await providers.email.send({
+    const result = channel === "WHATSAPP"
+      ? await providers.notification.sendTemplate({
+        recipient: process.env.DELIVERY_TEST_WHATSAPP!, reference: input.id,
+        template: "symphony_otp", variables: [code,"5"],
+      })
+      : await providers.email.send({
       recipient: process.env.DELIVERY_TEST_EMAIL!, reference: input.id, subject, html: emailLayout(subject,content),
       attachments: otp ? undefined : attachments,
     });
@@ -67,8 +76,8 @@ export async function runEmailDiagnostic(input: { id: string; kind: "OTP" | "PDF
   return Response.json(row);
 }
 
-export async function applyDiagnosticEmailEvent(reference: string, dispatchKey: string | undefined, status: "DELIVERED" | "FAILED") {
+export async function applyDiagnosticEmailEvent(reference: string, dispatchKey: string | undefined, status: "DELIVERED" | "FAILED", channel: "EMAIL" | "WHATSAPP" = "EMAIL") {
   await db()`UPDATE delivery_diagnostics SET status=${status},provider_reference=coalesce(provider_reference,${reference}),updated_at=now()
-    WHERE (provider_reference=${reference} OR (provider_reference IS NULL AND id=${dispatchKey || null}::uuid))
+    WHERE channel=${channel} AND (provider_reference=${reference} OR (provider_reference IS NULL AND id=${dispatchKey || null}::uuid))
       AND status IN ('PROCESSING','SENT','UNKNOWN')`;
 }

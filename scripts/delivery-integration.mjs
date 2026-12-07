@@ -193,10 +193,37 @@ try {
     delete process.env.DELIVERY_TEST_EMAIL;
     process.env.REAL_TRANSACTIONS_ENABLED="true";
   }
-  console.log("Delivery integration passed with mocked transports, including OTP priority and Brevo quota deferral.");
+  Object.assign(process.env,{REAL_TRANSACTIONS_ENABLED:"false",DELIVERY_TEST_ENABLED:"true"});
+  const waDiagnostic={id:randomUUID(),kind:"OTP",diagnostic:"WHATSAPP"};
+  assert.equal((await runEmailDiagnostic(waDiagnostic)).status,403);
+  process.env.DELIVERY_TEST_WHATSAPP="6281200000000";
+  const previousFetch=globalThis.fetch;
+  try {
+    globalThis.fetch=async(url,init)=>{
+      assert.equal(String(url),"https://dikontak.com/api/v3/waba/template");
+      const request=JSON.parse(init.body);
+      assert.equal(request.to,"6281200000000");
+      assert.deepEqual(request.template,{name:"symphony_otp",language:"id"});
+      assert.equal(request.body.variables.length,1);
+      return Response.json({status:true,data:{message_id:"wa-diagnostic"}});
+    };
+    const waBefore=await brevoSendQuota();
+    assert.equal((await runEmailDiagnostic(waDiagnostic)).status,200);
+    assert.equal(await brevoSendQuota(),waBefore);
+    const waEvent={id:"wa-diagnostic",deviceId:process.env.DIKONTAK_DEVICE_ID,status:"delivered",reference_id:waDiagnostic.id};
+    assert.equal((await dikontak(post("/api/webhooks/dikontak",waEvent),params(process.env.DIKONTAK_WEBHOOK_SECRET))).status,200);
+    assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${waDiagnostic.id}`)[0].status,"DELIVERED");
+    assert.equal((await runEmailDiagnostic({...waDiagnostic,id:randomUUID(),kind:"PDF"})).status,400);
+  } finally {
+    globalThis.fetch=previousFetch;
+    delete process.env.DELIVERY_TEST_WHATSAPP;
+    delete process.env.DELIVERY_TEST_ENABLED;
+    process.env.REAL_TRANSACTIONS_ENABLED="true";
+  }
+  console.log("Delivery integration passed with mocked transports, including OTP priority, quotas, and closed-sales WhatsApp diagnostics.");
 } finally {
   await sql`TRUNCATE delivery_diagnostics`;
-  await sql`DELETE FROM audit_logs WHERE action='EMAIL_DIAGNOSTIC_STARTED'`;
+  await sql`DELETE FROM audit_logs WHERE action IN ('EMAIL_DIAGNOSTIC_STARTED','DELIVERY_DIAGNOSTIC_STARTED')`;
   await sql`TRUNCATE brevo_send_attempts`;
   if (orderId) {
     await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;

@@ -11,7 +11,7 @@ The GitHub Actions delivery recovery workflow can call the protected production 
 
 ## Production configuration
 
-Apply the database migrations through `024-delivery-diagnostics.sql` before deploying the worker, callback handler, and Deliveries dashboard. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
+Apply the database migrations through `025-whatsapp-diagnostics.sql` before deploying the worker, callback handler, and Deliveries dashboard. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
 
 ### Dikontak WABA Shared
 
@@ -42,6 +42,8 @@ For an explicitly authorized production recipient, set `DELIVERY_TEST_EMAIL` and
 Migrate an isolated loopback PostgreSQL database named `sof_delivery_test`. Run `node scripts/delivery-integration.mjs` with Node 24 or later; the integration uses injected transport fixtures and dummy addresses.
 
 ### Verified release checks, 7 December 2026
+
+WhatsApp connectivity tests use `DELIVERY_TEST_WHATSAPP` in international digits, `DELIVERY_TEST_ENABLED=true`, and the same protected endpoint with `{"diagnostic":"WHATSAPP","id":"<new UUID>","kind":"OTP"}`. The recipient is supplied only by the server configuration. Tests are limited to four submissions per channel per 24 hours and recorded separately from customer transactions. Acceptance by Dikontak remains distinct from its delivery callback. Disable testing after the attempt and reconcile pending provider messages before trying again.
 
 The authorized production mailbox received a code connectivity test and a visibly invalid sample PDF. Both reached `DELIVERED` through authenticated Brevo callbacks. A repeated request returned the existing provider reference, and an unsigned request was rejected. The first code test was rejected for an empty attachments list. The corrected code test passed. The test flag was disabled after verification.
 
