@@ -35,7 +35,7 @@ export async function runEmailDiagnostic(input: { id: string; kind: "OTP" | "PDF
     const otp = input.kind === "OTP";
     const subject = otp ? "Uji pengiriman kode · Symphony of Faith" : "Uji pengiriman PDF · Symphony of Faith";
     const code = String(randomInt(100000,1000000));
-    const origin = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.vercel.app").origin;
+    const origin = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online").origin;
     if (!origin.startsWith("https://")) throw new Error("Invalid origin");
     const content = otp
       ? `<p>Uji koneksi email panitia Symphony of Faith.</p><p>Kode uji <strong>${code}</strong>.</p><p>Kode ini hanya untuk memeriksa pengiriman email. Kode ini tidak memberikan akses ke pesanan atau livestream.</p>`

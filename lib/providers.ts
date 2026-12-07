@@ -86,7 +86,7 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
       if (!enabled) return disabled("Midtrans");
       const key = required(env, "MIDTRANS_SERVER_KEY");
       const base = env.MIDTRANS_IS_PRODUCTION === "true" ? "https://app.midtrans.com" : "https://app.sandbox.midtrans.com";
-      const origin = env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.vercel.app";
+      const origin = env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online";
       const response = await fetch(`${base}/snap/v1/transactions`, { method: "POST", headers: { Authorization: `Basic ${Buffer.from(`${key}:`).toString("base64")}`, "Content-Type": "application/json" }, body: JSON.stringify({ transaction_details: { order_id: input.orderId, gross_amount: input.amount }, customer_details: input.customer, callbacks: { finish: `${origin}/orders/${input.orderId}` } }), signal: AbortSignal.timeout(10_000) });
       const payload = await response.json() as { token?: string; redirect_url?: string };
       if (!response.ok || !payload.token) throw new Error(`Midtrans menolak transaksi (${response.status}).`);

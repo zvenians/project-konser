@@ -143,7 +143,7 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
 }
 
 function appOrigin() {
-  const url = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.vercel.app");
+  const url = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online");
   if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid delivery origin");
   return url.origin;
 }

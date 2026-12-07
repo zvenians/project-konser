@@ -20,7 +20,7 @@ export async function generateMetadata(): Promise<Metadata> {
       ? "7 Februari 2027, 19:00–22:00 WIB di Tiara Convention Hall, Medan. Tiket venue dan livestream resmi."
       : "February 7, 2027, 19:00–22:00 WIB at Tiara Convention Hall, Medan. Official venue and livestream tickets.";
   return {
-    metadataBase: new URL("https://symphonyoffaith.vercel.app"),
+    metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online"),
     title,
     description,
     openGraph: {

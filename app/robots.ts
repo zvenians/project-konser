@@ -9,6 +9,6 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ["/account", "/admin", "/api", "/login", "/livestream"],
       },
     ],
-    sitemap: "https://symphonyoffaith.vercel.app/sitemap.xml",
+    sitemap: new URL("/sitemap.xml", process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online").href,
   };
 }

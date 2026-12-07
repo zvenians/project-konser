@@ -15,6 +15,9 @@ import { getLocale, formatEventDate, translate } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
 
 export const dynamic = "force-dynamic";
+export const metadata = {
+  alternates: { canonical: "/" },
+};
 
 const messages = {
   id: {
