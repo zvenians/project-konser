@@ -59,10 +59,18 @@ Production API checks returned HTTP 422 `template_variable_mismatch` for the app
 
 ### Domain authentication and isolated checks, 7 December 2026
 
-DomaiNesia now contains the Brevo ownership TXT, both DKIM CNAMEs, and a monitoring-only DMARC TXT for `symphonyoffaith.online`, all with TTL 300. Google Public DNS returned all four expected values. Existing web and mail records were preserved. Brevo subsequently marked all four record values as matching. The final Authenticate domain action remains pending because browser input failed; authenticated-domain status and sending from a new domain address are not yet verified. Keep the previously authorized test sender until Brevo confirms authentication. DNS records do not create an incoming mailbox.
+DomaiNesia now contains the Brevo ownership TXT, both DKIM CNAMEs, and a monitoring-only DMARC TXT for `symphonyoffaith.online`, all with TTL 300. Google Public DNS returned all four expected values. Existing web and mail records were preserved. Brevo confirms the domain as Authenticated. The new sender `tiket@symphonyoffaith.online` is Verified, with the domain DKIM signature and configured DMARC, and is configured in Vercel Production. DNS records and sender verification do not create an incoming mailbox.
 
 The isolated PostgreSQL/browser checks passed for staff account creation and password reset, role authorization, QRIS rejection/resubmission, actual amount and merchant time validation, concurrent duplicate references, double approval, stock rollback, and the delivery outbox. Mocked provider checks passed for retries, callbacks, OTP priority, and quota enforcement. These are not real provider delivery tests.
 
 The original QR payload was accepted once in the isolated check-in test; a concurrent second request returned 409. Guest livestream OTP, entitlement ownership, session limits, transfer, operator permissions, and revocation passed. The three-hour test advances stored session timestamps; it does not represent a three-hour live playback soak.
 
 The private PDF browser suite remains unverified in this execution: automatic approval review rejected starting the local application with the mock Blob environment. Production tickets were not allocated to test orders to work around that restriction. Sales and production delivery diagnostics remain disabled.
+
+### Authenticated sender delivery, 7 December 2026
+
+A production connectivity email with an explicitly invalid sample PDF was sent from the new domain sender to the authorized test mailbox. Its authenticated Brevo callback recorded DELIVERED. Diagnostic sending was disabled again after this test. This confirms the sender and attachment delivery, not customer claim or OTP authorization.
+
+The Brevo adapter now omits the optional attachment field for both missing and empty attachment lists. This preserves delivery of the private-link fallback when storage is unavailable, without submitting an empty attachment array. Regression tests exercise absent/empty attachments, retained PDF contents, and rejection of submissions without provider confirmation.
+
+The ten-minute GitHub recovery workflow is active and its latest runs completed successfully. Sales remain closed, so these runs do not prove dispatch of customer orders. Dikontak support remains open, and `symphony_livestream_receipt` remains under provider review.
