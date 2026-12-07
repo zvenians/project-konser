@@ -29,6 +29,7 @@ Object.assign(process.env, {
 });
 const { db } = await import("../lib/db.ts");
 const { brevoSendQuota } = await import("../lib/brevo-quota.ts");
+const { runEmailDiagnostic } = await import("../lib/delivery-diagnostics.ts");
 const { enqueueDonationDelivery, processDeliveryJobs, retryDeliveryJob } = await import("../lib/delivery-worker.ts");
 const { POST: dikontak } = await import("../app/api/webhooks/dikontak/[secret]/route.ts");
 const { POST: brevo } = await import("../app/api/webhooks/brevo/route.ts");
@@ -161,8 +162,38 @@ try {
   assert.equal(queued.attempts,0);
   assert.ok(queued.next_attempt_at.getTime()>Date.now()+23*60*60*1000);
   assert.equal(await brevoSendQuota(),270);
+  await sql`TRUNCATE brevo_send_attempts`;
+  const originalFetch = globalThis.fetch;
+  const diagnosticRequests = [];
+  try {
+    globalThis.fetch = async (url, init) => {
+      assert.equal(String(url),"https://api.brevo.com/v3/smtp/email");
+      diagnosticRequests.push(JSON.parse(init.body));
+      return Response.json({messageId:"diagnostic-"+diagnosticRequests.length});
+    };
+    const diagnostic = {id:randomUUID(),kind:"PDF"};
+    assert.equal((await runEmailDiagnostic(diagnostic)).status,403);
+    Object.assign(process.env,{REAL_TRANSACTIONS_ENABLED:"false",DELIVERY_TEST_ENABLED:"true",DELIVERY_TEST_EMAIL:"approved@example.test"});
+    await Promise.all([runEmailDiagnostic(diagnostic),runEmailDiagnostic(diagnostic)]);
+    assert.equal(diagnosticRequests.length,1);
+    assert.equal(diagnosticRequests[0].to[0].email,"approved@example.test");
+    assert.match(diagnosticRequests[0].attachment[0].content,/^JVBER/);
+    assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${diagnostic.id}`)[0].status,"SENT");
+    const event={event:"delivered","message-id":"diagnostic-1",tags:["sof-"+diagnostic.id]};
+    assert.equal((await brevo(post("/api/webhooks/brevo",event,{"x-sof-webhook-token":process.env.BREVO_WEBHOOK_SECRET}))).status,200);
+    assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${diagnostic.id}`)[0].status,"DELIVERED");
+    await brevo(post("/api/webhooks/brevo",{...event,event:"blocked"},{"x-sof-webhook-token":process.env.BREVO_WEBHOOK_SECRET}));
+    assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${diagnostic.id}`)[0].status,"DELIVERED");
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.DELIVERY_TEST_ENABLED;
+    delete process.env.DELIVERY_TEST_EMAIL;
+    process.env.REAL_TRANSACTIONS_ENABLED="true";
+  }
   console.log("Delivery integration passed with mocked transports, including OTP priority and Brevo quota deferral.");
 } finally {
+  await sql`TRUNCATE delivery_diagnostics`;
+  await sql`DELETE FROM audit_logs WHERE action='EMAIL_DIAGNOSTIC_STARTED'`;
   await sql`TRUNCATE brevo_send_attempts`;
   if (orderId) {
     await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;

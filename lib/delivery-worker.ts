@@ -24,7 +24,7 @@ type DeliveryJob = {
 type Attachment = { name: string; content: string };
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!));
 
-function emailLayout(subject: string, body: string) {
+export function emailLayout(subject: string, body: string) {
   return `<!doctype html><html lang="id"><body style="margin:0;background:#f5f5dc;color:#121212;font-family:Arial,sans-serif">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:24px 12px">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#fff;border:1px solid #dedaca">

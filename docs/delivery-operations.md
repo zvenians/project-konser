@@ -37,4 +37,6 @@ Resend remains supported for sending. Until its receipt callback is configured i
 
 ### Test without contacting recipients
 
+For an explicitly authorized production recipient, set `DELIVERY_TEST_EMAIL` and temporarily set `DELIVERY_TEST_ENABLED=true`. POST JSON `{"diagnostic":"EMAIL","id":"<new UUID>","kind":"OTP"}` or `"kind":"PDF"` to the existing protected `/api/cron/delivery` endpoint using its bearer secret. This sends a connectivity code or a visibly invalid sample PDF through Brevo while sales remain closed. The code grants no access. The server supplies the recipient and message, limits tests to four per rolling 24 hours, and records submissions separately in `delivery_diagnostics`. Repeating the UUID returns its state without sending again. A matched authenticated Brevo callback confirms delivery. Disable the test flag after testing. Customer OTP, private ticket download, and entitlement tests still require their actual order workflows.
+
 Migrate an isolated loopback PostgreSQL database named `sof_delivery_test`. Run `node scripts/delivery-integration.mjs` with Node 24 or later; the integration uses injected transport fixtures and dummy addresses.
