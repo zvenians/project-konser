@@ -25,7 +25,7 @@ const config: NextConfig = {
         { key: "Content-Security-Policy", value: csp },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "X-Content-Type-Options", value: "nosniff" },
-        { key: "Referrer-Policy", value: "no-referrer" },
+        { key: "Referrer-Policy", value: "same-origin" },
       ],
     }, ...["account", "admin", "login", "checkout", "orders", "donations", "donation-received", "tickets", "claim-ticket", "livestream", "api"].map((route) => ({
       source: `/${route}/:path*`,

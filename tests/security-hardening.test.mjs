@@ -188,7 +188,7 @@ test("production headers retain Next/Motion and stream embeds while blocking fra
   const headers = Object.fromEntries(rules[0].headers.map(({ key, value }) => [key, value]));
   assert.equal(headers["X-Frame-Options"], "DENY");
   assert.equal(headers["X-Content-Type-Options"], "nosniff");
-  assert.equal(headers["Referrer-Policy"], "no-referrer");
+  assert.equal(headers["Referrer-Policy"], "same-origin");
   const csp = headers["Content-Security-Policy"];
   assert.match(csp, /script-src 'self' 'unsafe-inline'/);
   assert.match(csp, /style-src 'self' 'unsafe-inline'/);
