@@ -4,7 +4,7 @@ import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {parse} from "csv-parse/sync";
 import postgres from "postgres";
-import {put,get} from "@vercel/blob";
+import {putPrivateObject,openPrivateObject} from "../lib/private-storage.ts";
 
 const root=path.resolve(process.env.PRIVATE_TICKET_VALIDATION||"");
 assert.ok(!root.startsWith(path.resolve(process.cwd())+path.sep),"Keep ticket validation outside Git");
@@ -19,7 +19,7 @@ const capacity={VVIP:77,VIP:77,GOLD:177,SILVER:277,REGULER:377};
 const database=new URL(process.env.DATABASE_URL);
 const sql=postgres(database.href,{max:2,prepare:false,connect_timeout:20,ssl:["localhost","127.0.0.1"].includes(database.hostname)?false:"require"});
 const apply=process.argv.includes("--apply");
-const checkpoint=path.join(root,"replacement-checkpoint.json");
+const checkpoint=path.join(root,"r2-pdf-replacement-checkpoint.json");
 const concurrency=Number(process.env.TICKET_UPLOAD_CONCURRENCY||4);
 assert.ok(Number.isInteger(concurrency)&&concurrency>=1&&concurrency<=12);
 let plan;
@@ -40,6 +40,7 @@ try{
   console.log('Validated all 985 replacement identities, original QR mappings, source hashes and capacity.');
   if(!apply){console.log('Dry run only; no uploads or inventory updates.');process.exitCode=0;}
   else{
+    assert.equal(process.env.STORAGE_PROVIDER,"r2","PDF replacements require private R2 storage");
     assert.equal(process.env.CONFIRM_TICKET_PDF_REPLACEMENT,"VALIDATED_985");
     assert.equal(process.env.REAL_TRANSACTIONS_ENABLED,"false");
     const backup=process.env.VERIFIED_BACKUP_FILE;assert.ok(backup);assert.ok((await stat(backup)).size>1000);
@@ -51,12 +52,12 @@ try{
     for(let offset=0;offset<entries.length;offset+=concurrency){
       const updates=await Promise.all(entries.slice(offset,offset+concurrency).map(async row=>{
         const current=rows.find(item=>item.barcode===row.barcode);
-        if(current.file_hash===row.sha256)return[row.zip_path,{key:current.file_key,hash:row.sha256}];
-        if(plan.files[row.zip_path]?.hash===row.sha256)return[row.zip_path,plan.files[row.zip_path]];
-        const uploaded=await put(`tickets-revisions/${plan.batchId}/${row.zip_path}`,await readFile(row.path),{access:"private",addRandomSuffix:false,allowOverwrite:true,contentType:"application/pdf"});
-        const verified=await get(uploaded.pathname,{access:"private"});assert.ok(verified?.stream);
+        if(current.file_hash===row.sha256){assert.ok(current.file_key.startsWith("r2:"),"Run the storage migration before replacing existing Blob PDFs");return[row.zip_path,{key:current.file_key,hash:row.sha256}];}
+        if(plan.files[row.zip_path]?.hash===row.sha256 && plan.files[row.zip_path].key.startsWith("r2:"))return[row.zip_path,plan.files[row.zip_path]];
+        const uploaded=await putPrivateObject(`tickets-revisions/${plan.batchId}/${row.zip_path}`,await readFile(row.path),{contentType:"application/pdf"});
+        const verified=await openPrivateObject(uploaded.key);assert.ok(verified?.stream);
         assert.equal(sha(Buffer.from(await new Response(verified.stream).arrayBuffer())),row.sha256);
-        return[row.zip_path,{key:uploaded.pathname,hash:row.sha256}];
+        return[row.zip_path,{key:uploaded.key,hash:row.sha256}];
       }));
       for(const[key,value]of updates)plan.files[key]=value;
       await writeFile(checkpoint,JSON.stringify(plan,null,2));completed+=updates.length;

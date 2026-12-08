@@ -17,7 +17,10 @@ test("public payment flow uses static QRIS and private proof submission", async 
     read("../components/qris-payment.tsx"),
   ]);
   assert.match(actions, /submitPaymentProof/);
-  assert.match(actions, /access:\s*["']private["']/);
+  assert.match(actions, /import \{[^}]*putPrivateObject[^}]*\} from "@\/lib\/private-storage"/);
+  assert.match(actions, /putPrivateObject\(`payment-proofs\//);
+  assert.match(actions, /deletePrivateObject\(blob\.key\)/);
+  assert.doesNotMatch(actions, /from ["']@vercel\/blob["']/);
   assert.match(actions, /PAYMENT_REJECTED/);
   assert.match(orderPage, /QrisPayment/);
   assert.match(qris, /qris-payment-card/);

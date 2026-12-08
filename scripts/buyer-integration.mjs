@@ -2,24 +2,24 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { put, del } from "@vercel/blob";
+import {
+  assertIntegrationEnvironment,
+  assertTestStorage,
+  restrictBrowserNetwork,
+} from "./s3-test-server.mjs";
 import { PDFDocument } from "pdf-lib";
 import { chromium } from "playwright";
 import postgres from "postgres";
 import { browserLaunchOptions } from "./browser-launch.mjs";
 
-const app = new URL(process.env.APP_URL);
-const db = new URL(process.env.DATABASE_URL);
+const { app, database: db, endpoint } = assertIntegrationEnvironment();
+await assertTestStorage(endpoint);
+const { putPrivateObject, openPrivateObject, deletePrivateObject } =
+  await import("../lib/private-storage.ts");
 const fixtureFile = process.env.READONLY_PDF_FIXTURES;
-const readonlyFixtures = fixtureFile ? JSON.parse(await readFile(fixtureFile, "utf8")) : null;
-const blobApi = readonlyFixtures ? null : new URL(process.env.VERCEL_BLOB_API_URL);
-assert.ok(["127.0.0.1", "localhost"].includes(app.hostname));
-for (const url of [db, blobApi].filter(Boolean)) assert.equal(url.hostname, "127.0.0.1");
-assert.equal(db.pathname, "/sof_operations_test");
-if (!readonlyFixtures) assert.equal(
-  process.env.BLOB_READ_WRITE_TOKEN,
-  "vercel_blob_rw_sofmock_test_only",
-);
+const readonlyFixtures = fixtureFile
+  ? JSON.parse(await readFile(fixtureFile, "utf8"))
+  : null;
 if (readonlyFixtures) assert.equal(readonlyFixtures.length, 2);
 
 const token = () => randomBytes(32).toString("base64url");
@@ -29,14 +29,15 @@ const signedOrder = token();
 const signedSingle = token();
 const signedExpired = token();
 const orderId = randomUUID();
-const objectUrls = [];
+const objectKeys = [];
 const original = [];
 const ticketIds = [];
 const sql = postgres(db.href);
-const browser = await chromium.launch(browserLaunchOptions());
+let browser;
 const qr = "081200012345";
 
 try {
+  browser = await chromium.launch(browserLaunchOptions());
   const [category] =
     await sql`SELECT id,name,price FROM ticket_classes WHERE mode='VENUE' ORDER BY price DESC LIMIT 1`;
   await sql`INSERT INTO orders(id,idempotency_key,total,expires_at,buyer_name,buyer_phone,buyer_email,guest_token_hash,status)
@@ -47,22 +48,40 @@ try {
     let fileKey;
     if (readonlyFixtures) {
       const fixture = readonlyFixtures[i];
-      assert.match(fixture.file_key, /^(?:tickets\/[a-f0-9-]+\/[a-f0-9-]+|tickets-revisions\/[a-f0-9-]+\/(VVIP|VIP|GOLD|SILVER|REGULER)\/\1-[1-9][0-9]{0,2})\.pdf$/);
+      assert.match(
+        fixture.file_key,
+        /^(?:r2:)?(?:tickets\/[a-f0-9-]+\/[a-f0-9-]+|tickets-revisions\/[a-f0-9-]+\/(VVIP|VIP|GOLD|SILVER|REGULER)\/\1-[1-9][0-9]{0,2})\.pdf$/,
+      );
       assert.match(fixture.file_hash, /^[a-f0-9]{64}$/);
-      original.push(await readFile(join(dirname(fixtureFile), `readonly-pdf-fixture-${i}.pdf`)));
+      original.push(
+        await readFile(
+          join(dirname(fixtureFile), `readonly-pdf-fixture-${i}.pdf`),
+        ),
+      );
       assert.equal(hash(original[i]), fixture.file_hash);
       fileKey = fixture.file_key;
     } else {
       const bytes = await PDFDocument.create();
       bytes.addPage().drawText("PDF FIXTURE " + i);
       original.push(Buffer.from(await bytes.save()));
-      const blob = await put(`buyer-test/${orderId}/${i}.pdf`, original[i], {
-        access: "private",
-        contentType: "application/pdf",
-      });
-      assert.equal(new URL(blob.url).origin, blobApi.origin);
-      objectUrls.push(blob.url);
-      fileKey = blob.url;
+      const object = await putPrivateObject(
+        `buyer-test/${orderId}/${i}.pdf`,
+        original[i],
+        {
+          contentType: "application/pdf",
+        },
+      );
+      assert.equal(object.key, `r2:buyer-test/${orderId}/${i}.pdf`);
+      objectKeys.push(object.key);
+      const stored = await openPrivateObject(object.key);
+      assert.ok(stored);
+      assert.equal(stored.size, original[i].length);
+      assert.equal(stored.contentType, "application/pdf");
+      assert.deepEqual(
+        Buffer.from(await new Response(stored.stream).arrayBuffer()),
+        original[i],
+      );
+      fileKey = object.key;
     }
     const [ticket] =
       await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status,original_name)
@@ -80,8 +99,11 @@ try {
   const browserContext = await browser.newContext({
     viewport: { width: 390, height: 844 },
   });
+  await restrictBrowserNetwork(browserContext);
   const guest = await browserContext.newPage();
-  const stranger = await browser.newPage();
+  const strangerContext = await browser.newContext();
+  await restrictBrowserNetwork(strangerContext);
+  const stranger = await strangerContext.newPage();
   for (const page of [guest, stranger]) {
     page.setDefaultTimeout(90000);
     page.setDefaultNavigationTimeout(90000);
@@ -168,6 +190,7 @@ try {
   );
 
   const english = await browser.newContext();
+  await restrictBrowserNetwork(english);
   await english.addCookies([
     { name: "sof_locale", value: "en", url: app.origin },
     { name: "sof_guest_order", value: track, url: app.origin },
@@ -189,13 +212,24 @@ try {
     "Buyer browser test passed: responsive modal, Escape, bilingual delivery status, byte-identical PDFs in ZIP, and private access boundaries.",
   );
 } finally {
-  await browser.close();
-  await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
-  await sql`DELETE FROM ticket_download_tokens WHERE order_id=${orderId}`;
-  await sql`DELETE FROM ticket_allocations WHERE ticket_id=ANY(${ticketIds}::uuid[])`;
-  await sql`DELETE FROM ticket_inventory WHERE id=ANY(${ticketIds}::uuid[])`;
-  await sql`DELETE FROM order_items WHERE order_id=${orderId}`;
-  await sql`DELETE FROM orders WHERE id=${orderId}`;
-  await sql.end();
-  if (objectUrls.length) await del(objectUrls);
+  await browser?.close();
+  try {
+    await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
+    await sql`DELETE FROM ticket_download_tokens WHERE order_id=${orderId}`;
+    await sql`DELETE FROM ticket_allocations WHERE ticket_id=ANY(${ticketIds}::uuid[])`;
+    await sql`DELETE FROM ticket_inventory WHERE id=ANY(${ticketIds}::uuid[])`;
+    await sql`DELETE FROM order_items WHERE order_id=${orderId}`;
+    await sql`DELETE FROM orders WHERE id=${orderId}`;
+  } finally {
+    try {
+      // Only generated keys are owned here; read-only fixture objects are never deleted.
+      for (const key of objectKeys) {
+        assert.ok(key.startsWith(`r2:buyer-test/${orderId}/`));
+        await deletePrivateObject(key);
+        assert.equal(await openPrivateObject(key), null);
+      }
+    } finally {
+      await sql.end();
+    }
+  }
 }

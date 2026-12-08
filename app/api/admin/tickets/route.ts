@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { del, put } from "@vercel/blob";
+import { deletePrivateObject, putPrivateObject } from "@/lib/private-storage";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/auth";
@@ -8,7 +8,11 @@ import { demoModeEnabled } from "@/lib/demo-config";
 
 export async function POST(request: Request) {
   try {
-    if (demoModeEnabled()) return NextResponse.json({ error: "PDF resmi dinonaktifkan dalam demo." }, { status: 409 });
+    if (demoModeEnabled())
+      return NextResponse.json(
+        { error: "PDF resmi dinonaktifkan dalam demo." },
+        { status: 409 },
+      );
     const admin = await requireAdmin();
     const data = await request.formData();
     const classId = z.uuid().parse(data.get("classId"));
@@ -44,19 +48,17 @@ export async function POST(request: Request) {
         { status: 409 },
       );
     const key = `tickets/${classId}/${randomUUID()}.pdf`;
-    const blob = await put(key, bytes, {
-      access: "private",
+    const object = await putPrivateObject(key, bytes, {
       contentType: "application/pdf",
-      addRandomSuffix: false,
     });
     try {
       await sql.begin(async (tx) => {
         const [batch] =
           await tx`INSERT INTO ticket_import_batches(user_id) VALUES (${admin.id}) RETURNING id`;
-        await tx`INSERT INTO ticket_inventory(class_id,batch_id,file_key,file_hash,barcode,original_name) VALUES (${classId},${batch.id},${blob.pathname},${hash},${barcode},${file.name.slice(0, 180)})`;
+        await tx`INSERT INTO ticket_inventory(class_id,batch_id,file_key,file_hash,barcode,original_name) VALUES (${classId},${batch.id},${object.key},${hash},${barcode},${file.name.slice(0, 180)})`;
       });
     } catch (error) {
-      await del(blob.url).catch(() => {});
+      await deletePrivateObject(object.key).catch(() => {});
       throw error;
     }
     return NextResponse.json({ status: "NEEDS_REVIEW" }, { status: 201 });

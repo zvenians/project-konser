@@ -1,5 +1,5 @@
 import "server-only";
-import { get } from "@vercel/blob";
+import { openPrivateObject } from "@/lib/private-storage";
 import { db } from "@/lib/db";
 import { createTicketDownloadToken } from "@/lib/download-tokens";
 import { createDonationReceiptToken, renderDonationReceipt, type DonationReceipt } from "@/lib/donation-receipts";
@@ -242,8 +242,9 @@ async function prepareMessage(job: DeliveryJob, isOtp: boolean): Promise<{
     let totalBytes = 0;
     for (const ticket of tickets) {
       try {
-        const blob = await get(ticket.file_key, {access:"private"});
-        if (!blob?.stream || totalBytes + blob.blob.size > 7_000_000) break;
+        const blob = await openPrivateObject(ticket.file_key);
+        if (!blob?.stream) break;
+        if (totalBytes + blob.size > 7_000_000) { await blob.stream.cancel(); break; }
         const bytes = Buffer.from(await new Response(blob.stream).arrayBuffer());
         totalBytes += bytes.length;
         if (totalBytes > 7_000_000) break;

@@ -6,7 +6,7 @@ const csp = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${development ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://*.public.blob.vercel-storage.com",
+  "img-src 'self' data: blob:",
   "font-src 'self'",
   `connect-src 'self'${development ? " ws: wss:" : ""}`,
   "frame-src https://www.youtube-nocookie.com https://www.youtube.com https://*.cloudflarestream.com",

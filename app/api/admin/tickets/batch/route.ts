@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { del, put } from "@vercel/blob";
+import { deletePrivateObject, putPrivateObject } from "@/lib/private-storage";
 import { parse } from "csv-parse/sync";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -17,7 +17,11 @@ class ImportError extends Error {}
 export async function POST(request: Request) {
   let uploaded: string[] = [];
   try {
-    if (demoModeEnabled()) return NextResponse.json({ error: "Impor PDF resmi dinonaktifkan dalam demo." }, { status: 409 });
+    if (demoModeEnabled())
+      return NextResponse.json(
+        { error: "Impor PDF resmi dinonaktifkan dalam demo." },
+        { status: 409 },
+      );
     const admin = await currentUser();
     if (admin?.role !== "ADMIN")
       return NextResponse.json({ error: "Akses ditolak." }, { status: 403 });
@@ -88,17 +92,15 @@ export async function POST(request: Request) {
       await sql`SELECT id FROM ticket_classes WHERE id=${classId} AND mode='VENUE'`;
     if (!ticketClass) throw new ImportError("Kelas venue tidak ditemukan.");
     for (const entry of entries) {
-      const blob = await put(
+      const object = await putPrivateObject(
         `tickets/${classId}/${randomUUID()}.pdf`,
         entry.bytes,
         {
-          access: "private",
           contentType: "application/pdf",
-          addRandomSuffix: false,
         },
       );
-      uploaded.push(blob.url);
-      entry.fileKey = blob.pathname;
+      uploaded.push(object.key);
+      entry.fileKey = object.key;
     }
     const batch = await sql.begin(async (tx) => {
       const [locked] =
@@ -120,7 +122,9 @@ export async function POST(request: Request) {
       { status: 201 },
     );
   } catch (error) {
-    await Promise.all(uploaded.map((url) => del(url).catch(() => {})));
+    await Promise.all(
+      uploaded.map((key) => deletePrivateObject(key).catch(() => {})),
+    );
     return NextResponse.json(
       {
         error:

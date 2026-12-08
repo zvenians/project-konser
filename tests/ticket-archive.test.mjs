@@ -3,6 +3,39 @@ import assert from "node:assert/strict";
 import { crc32 } from "node:zlib";
 import { ticketArchive } from "../lib/ticket-archive.ts";
 import { orderAccessHash, orderAccessToken } from "../lib/buyer-order.ts";
+import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+test("ticket PDF opens the private adapter with the request signal and preserves binary bytes", async () => {
+  const original = Buffer.from([37, 80, 68, 70, 45, 49, 46, 55, 10, 0, 255, 128]);
+  const calls = [];
+  let available = true;
+  const loaded = { exports: {} };
+  const output = ts.transpileModule(await readFile(new URL("../lib/ticket-pdf.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  runInNewContext(output, {
+    module: loaded, exports: loaded.exports,
+    require(name) {
+      if (name === "@/lib/private-storage") return { async openPrivateObject(...args) {
+        calls.push(args);
+        return available ? { size: original.length, stream: new Blob([original]).stream() } : null;
+      } };
+      if (["server-only", "pdf-lib", "qrcode", "@/lib/demo-ticket"].includes(name)) return {};
+      throw new Error(`Unexpected ticket PDF import: ${name}`);
+    },
+  });
+  const signal = new AbortController().signal;
+  const ticket = { id: "ticket", is_demo: false, file_key: "r2:tickets/original.pdf" };
+  const stream = await loaded.exports.openTicketPdf(ticket, signal);
+  assert.deepEqual(Buffer.from(await new Response(stream).arrayBuffer()), original);
+  assert.deepEqual(calls, [[ticket.file_key, signal]]);
+  available = false;
+  assert.equal(await loaded.exports.openTicketPdf(ticket, signal), null);
+  assert.equal(await loaded.exports.openTicketPdf({ ...ticket, file_key: null }, signal), null);
+  assert.equal(calls.length, 2);
+});
 
 const source = (body) => Promise.resolve(new Blob([body]).stream());
 

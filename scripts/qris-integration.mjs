@@ -1,37 +1,51 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, randomBytes } from "node:crypto";
 import { chromium } from "playwright";
 import { PDFDocument } from "pdf-lib";
 import postgres from "postgres";
-import { put, del } from "@vercel/blob";
+import {
+  assertIntegrationEnvironment,
+  assertTestStorage,
+  restrictBrowserNetwork,
+} from "./s3-test-server.mjs";
 import { browserLaunchOptions } from "./browser-launch.mjs";
 import { mkdir } from "node:fs/promises";
 
-const base = new URL(process.env.APP_URL);
-const database = new URL(process.env.DATABASE_URL);
-assert.ok(["127.0.0.1", "localhost"].includes(base.hostname));
-assert.equal(database.hostname, "127.0.0.1");
-assert.match(database.pathname, /^\/sof_(qris|operations)_test$/);
-assert.equal(new URL(process.env.VERCEL_BLOB_API_URL).hostname, "127.0.0.1");
-assert.equal(
-  process.env.BLOB_READ_WRITE_TOKEN,
-  "vercel_blob_rw_sofmock_test_only",
-);
-assert.notEqual(process.env.REAL_TRANSACTIONS_ENABLED, "true");
+const { app: base, database, endpoint } = assertIntegrationEnvironment();
+await assertTestStorage(endpoint);
+const { putPrivateObject, openPrivateObject, deletePrivateObject } =
+  await import("../lib/private-storage.ts");
 const sql = postgres(database.href);
-const browser = await chromium.launch(browserLaunchOptions());
+let browser;
 const tag = randomUUID();
-const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
-const finance = await browser.newPage();
-for (const page of [guest, finance]) page.setDefaultNavigationTimeout(90000);
-const blobs = [];
+const objectKeys = [];
+const guestToken = randomBytes(32).toString("base64url");
+const donationToken = randomBytes(32).toString("base64url");
+const hash = (value) => createHash("sha256").update(value).digest("hex");
 let orderId;
 let donationId;
 let staffId;
 let ticketId;
-let classSettings = [];
-let eventSettings = [];
+
 try {
+  browser = await chromium.launch(browserLaunchOptions());
+  const guestContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+  });
+  const financeContext = await browser.newContext();
+  const strangerContext = await browser.newContext();
+  for (const context of [guestContext, financeContext, strangerContext]) {
+    await restrictBrowserNetwork(context);
+    await context.addCookies([
+      { name: "sof_locale", value: "id", url: base.origin },
+    ]);
+  }
+  const guest = await guestContext.newPage();
+  const finance = await financeContext.newPage();
+  for (const page of [guest, finance]) {
+    page.setDefaultNavigationTimeout(90000);
+    page.setDefaultTimeout(90000);
+  }
   const session = randomUUID();
   const [staff] =
     await sql`INSERT INTO users(name,email,password_hash,role) VALUES ('QRIS test',${tag + "@example.test"},'unused','FINANCE') RETURNING id`;
@@ -40,48 +54,50 @@ try {
   await finance
     .context()
     .addCookies([{ name: "sof_session", value: session, url: base.origin }]);
-  classSettings =
-    await sql`SELECT id,mode,sale_enabled FROM ticket_classes WHERE name IN ('VVIP','Simfoni Setia')`;
-  eventSettings =
-    await sql`SELECT id,streaming_ready FROM events WHERE id IN (SELECT event_id FROM ticket_classes WHERE id IN ${sql(classSettings.map((c) => c.id))})`;
   const classes =
-    await sql`UPDATE ticket_classes SET sale_enabled=true WHERE id IN ${sql(classSettings.map((c) => c.id))} RETURNING id,mode`;
-  await sql`UPDATE events SET streaming_ready=true WHERE id IN ${sql(eventSettings.map((e) => e.id))}`;
-  const pdf = await PDFDocument.create();
-  pdf.addPage();
-  const bytes = Buffer.from(await pdf.save());
-  const blob = await put("qris-test/" + tag + ".pdf", bytes, {
-    access: "private",
-  });
-  blobs.push(blob.url);
-  const [ticket] =
-    await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status) VALUES (${classes.find((c) => c.mode === "VENUE").id},${blob.url},${tag},${tag},'AVAILABLE') RETURNING id`;
-  ticketId = ticket.id;
-  await guest.goto(base.origin + "/checkout");
-  await guest.evaluate(
-    (ids) =>
-      localStorage.setItem(
-        "sof_cart_v1",
-        JSON.stringify(Object.fromEntries(ids.map((id) => [id, 1]))),
-      ),
-    classes.map((c) => c.id),
+    await sql`SELECT id,event_id,mode,price FROM ticket_classes WHERE (mode='VENUE' AND name='VVIP') OR (mode='LIVESTREAM' AND name='Simfoni Setia')`;
+  assert.equal(
+    classes.length,
+    2,
+    "Seed the official catalog in the isolated test database first",
   );
-  await guest.reload();
-  for (const [key, value] of Object.entries({
-    name: "QRIS Test",
-    phone: "081200000000",
-    email: "test@example.test",
-  }))
-    await guest.locator('form.buyer-form [name="' + key + '"]').fill(value);
-  await guest
-    .locator(
-      'form.buyer-form button[type="submit"],form.buyer-form fieldset button',
-    )
-    .last()
-    .click();
-  await guest.waitForURL("**/orders/**");
-  const tracking = guest.url();
-  orderId = new URL(tracking).pathname.split("/").pop();
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText("Isolated QRIS fixture " + tag);
+  const bytes = Buffer.from(await pdf.save());
+  const object = await putPrivateObject("qris-test/" + tag + ".pdf", bytes, {
+    contentType: "application/pdf",
+  });
+  assert.equal(object.key, "r2:qris-test/" + tag + ".pdf");
+  objectKeys.push(object.key);
+  const stored = await openPrivateObject(object.key);
+  assert.ok(stored);
+  assert.deepEqual(
+    Buffer.from(await new Response(stored.stream).arrayBuffer()),
+    bytes,
+  );
+  const [ticket] =
+    await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status)
+    VALUES (${classes.find((c) => c.mode === "VENUE").id},${object.key},${hash(bytes)},${tag},'RESERVED') RETURNING id`;
+  ticketId = ticket.id;
+  // Test the payment lifecycle without bypassing or seeding production sales readiness.
+  orderId = randomUUID();
+  const total = classes.reduce((sum, c) => sum + Number(c.price), 0);
+  await sql`INSERT INTO orders(id,idempotency_key,total,expires_at,buyer_name,buyer_phone,buyer_email,guest_token_hash,status)
+    VALUES (${orderId},${randomUUID()},${total},now()+interval '1 day','QRIS Test','+6281200000000','test@example.test',${hash(guestToken)},'PENDING')`;
+  for (const category of classes) {
+    const [item] =
+      await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price)
+      VALUES (${orderId},${category.id},1,${category.price}) RETURNING id`;
+    if (category.mode === "VENUE")
+      await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticketId},${item.id})`;
+    else
+      await sql`INSERT INTO stream_entitlements(user_id,event_id,order_id) VALUES (NULL,${category.event_id},${orderId})`;
+  }
+  await guestContext.addCookies([
+    { name: "sof_guest_order", value: guestToken, url: base.origin },
+  ]);
+  const tracking = base.origin + "/orders/" + orderId + "?access=" + guestToken;
+  await guest.goto(tracking);
   await guest.waitForFunction(
     () => {
       const image = document.querySelector(".qris-image-shell img");
@@ -122,7 +138,7 @@ try {
       fullPage: true,
     });
   }
-  const stranger = await browser.newPage();
+  const stranger = await strangerContext.newPage();
   await stranger.goto(base.origin + "/orders/" + orderId);
   assert.equal(
     await stranger.locator(".order-sheet,.qris-payment-card").count(),
@@ -212,19 +228,23 @@ try {
     404,
   );
   console.log(
-    "Mixed checkout, private tracking, rejection, resubmission, approval, outbox, original PDF and owner checks passed.",
+    "Fixture mixed order (UI checkout intentionally gated), private tracking, rejection, resubmission, approval, outbox, original R2 PDF and owner checks passed.",
   );
-  await guest.goto(base.origin + "/donate");
-  const donor = guest.locator("form.panel");
-  for (const [key, value] of Object.entries({
-    name: "Test Donor",
-    phone: "081200000000",
-    amount: "100000",
-  }))
-    await donor.locator('[name="' + key + '"]').fill(value);
-  await donor.locator("button").click();
-  await guest.waitForURL("**/donations/**");
-  donationId = new URL(guest.url()).pathname.split("/").pop();
+  const [campaign] =
+    await sql`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
+  assert.ok(
+    campaign,
+    "Seed a donation campaign in the isolated test database first",
+  );
+  donationId = randomUUID();
+  await sql`INSERT INTO donations(id,campaign_id,idempotency_key,donor_name,donor_phone,donor_email,guest_token_hash,amount,status)
+    VALUES (${donationId},${campaign.id},${randomUUID()},'Test Donor','+6281200000000',NULL,${hash(donationToken)},100000,'PENDING')`;
+  await guestContext.addCookies([
+    { name: "sof_guest_donation", value: donationToken, url: base.origin },
+  ]);
+  await guest.goto(
+    base.origin + "/donations/" + donationId + "?access=" + donationToken,
+  );
   await guest
     .locator("input[type=file]")
     .setInputFiles("public/payment/ID1026651208708.png");
@@ -247,41 +267,55 @@ try {
     "Donation without email, proof, merchant verification and automatic customer status refresh passed.",
   );
 } finally {
-  if (donationId)
-    for (const proof of await sql`SELECT receipt_file_key FROM payment_submissions WHERE source_type='DONATION' AND source_id=${donationId}`)
-      blobs.push(proof.receipt_file_key);
-  if (orderId)
-    for (const proof of await sql`SELECT receipt_file_key FROM payment_submissions WHERE source_type='ORDER' AND source_id=${orderId}`)
-      blobs.push(proof.receipt_file_key);
-  await browser.close();
-  const ids = [orderId, donationId].filter(Boolean);
-  if (ids.length) {
-    await sql`DELETE FROM bank_receipts WHERE source_id IN ${sql(ids)}`;
-    await sql`DELETE FROM payment_submissions WHERE source_id IN ${sql(ids)}`;
-    await sql`DELETE FROM audit_logs WHERE resource_id IN ${sql(ids)}`;
+  await browser?.close();
+  try {
+    for (const [source, id] of [
+      ["ORDER", orderId],
+      ["DONATION", donationId],
+    ]) {
+      if (!id) continue;
+      for (const proof of await sql`SELECT receipt_file_key FROM payment_submissions WHERE source_type=${source} AND source_id=${id}`) {
+        const prefix = `r2:payment-proofs/${source === "ORDER" ? "orders" : "donations"}/${id}/`;
+        assert.ok(
+          proof.receipt_file_key.startsWith(prefix),
+          "Refusing to delete a proof outside this run's R2 prefix",
+        );
+        objectKeys.push(proof.receipt_file_key);
+      }
+    }
+    const ids = [orderId, donationId].filter(Boolean);
+    if (ids.length) {
+      await sql`DELETE FROM bank_receipts WHERE source_id IN ${sql(ids)}`;
+      await sql`DELETE FROM payment_submissions WHERE source_id IN ${sql(ids)}`;
+      await sql`DELETE FROM audit_logs WHERE resource_id IN ${sql(ids)}`;
+    }
+    if (orderId) {
+      await sql`DELETE FROM ticket_download_tokens WHERE order_id=${orderId}`;
+      await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
+      await sql`DELETE FROM ticket_allocations USING order_items WHERE item_id=order_items.id AND order_id=${orderId}`;
+      await sql`DELETE FROM order_status_history WHERE order_id=${orderId}`;
+      await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;
+      await sql`DELETE FROM order_items WHERE order_id=${orderId}`;
+      await sql`DELETE FROM orders WHERE id=${orderId}`;
+    }
+    if (donationId) {
+      await sql`DELETE FROM delivery_jobs WHERE donation_id=${donationId}`;
+      await sql`DELETE FROM donations WHERE id=${donationId}`;
+    }
+    if (ticketId) await sql`DELETE FROM ticket_inventory WHERE id=${ticketId}`;
+    if (staffId) {
+      await sql`DELETE FROM sessions WHERE user_id=${staffId}`;
+      await sql`DELETE FROM users WHERE id=${staffId}`;
+    }
+    await sql`DELETE FROM qris_reference_claims WHERE reference_key IN ${sql([tag, "donation-" + tag].map((value) => value.replaceAll("-", "").toUpperCase()))}`;
+  } finally {
+    try {
+      for (const key of new Set(objectKeys)) {
+        await deletePrivateObject(key);
+        assert.equal(await openPrivateObject(key), null);
+      }
+    } finally {
+      await sql.end();
+    }
   }
-  if (orderId) {
-    await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
-    await sql`DELETE FROM ticket_allocations USING order_items WHERE item_id=order_items.id AND order_id=${orderId}`;
-    await sql`DELETE FROM order_status_history WHERE order_id=${orderId}`;
-    await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;
-    await sql`DELETE FROM order_items WHERE order_id=${orderId}`;
-    await sql`DELETE FROM orders WHERE id=${orderId}`;
-  }
-  if (donationId) {
-    await sql`DELETE FROM delivery_jobs WHERE donation_id=${donationId}`;
-    await sql`DELETE FROM donations WHERE id=${donationId}`;
-  }
-  if (ticketId) await sql`DELETE FROM ticket_inventory WHERE id=${ticketId}`;
-  if (staffId) {
-    await sql`DELETE FROM sessions WHERE user_id=${staffId}`;
-    await sql`DELETE FROM users WHERE id=${staffId}`;
-  }
-  for (const row of classSettings)
-    await sql`UPDATE ticket_classes SET sale_enabled=${row.sale_enabled} WHERE id=${row.id}`;
-  for (const row of eventSettings)
-    await sql`UPDATE events SET streaming_ready=${row.streaming_ready} WHERE id=${row.id}`;
-  await sql`DELETE FROM qris_reference_claims WHERE reference_key IN ${sql([tag, "donation-" + tag].map((value) => value.replaceAll("-", "").toUpperCase()))}`;
-  await sql.end();
-  if (blobs.length) await del(blobs);
 }

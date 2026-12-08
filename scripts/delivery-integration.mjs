@@ -3,16 +3,33 @@ import { createRequire, registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import postgres from "postgres";
+import { createPrivateStorage } from "../lib/private-storage.ts";
 
 const url = new URL(process.env.DATABASE_URL);
 assert.equal(url.hostname, "127.0.0.1");
 assert.equal(url.pathname, "/sof_delivery_test");
+const ticketBytes = Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.from([0, 255, 128]), Buffer.from("\n%%EOF")]);
+let storageMissing = false;
+const storageReads = [];
+const privateStorage = createPrivateStorage({
+  env: { STORAGE_PROVIDER: "r2", R2_ACCOUNT_ID: "a".repeat(32), R2_BUCKET_NAME: "delivery-test", R2_ACCESS_KEY_ID: "test-only", R2_SECRET_ACCESS_KEY: "test-only" },
+  client: { async send(command) {
+    assert.equal(command.constructor.name, "GetObjectCommand", "Integration permits reads only");
+    storageReads.push(command.input);
+    if (storageMissing) throw Object.assign(new Error("missing fixture"), { name: "NoSuchKey" });
+    return { ContentLength: ticketBytes.length, ContentType: "application/pdf",
+      Body: { transformToWebStream: () => new Blob([ticketBytes]).stream() } };
+  } },
+  legacyGet: async () => { throw new Error("Legacy Blob access forbidden"); },
+});
+globalThis.deliveryPrivateRead = privateStorage.openPrivateObject;
 // Next replaces this marker in its compiler; use an empty marker for the
 // standalone test process, which only imports server modules.
 const require = createRequire(import.meta.url);
 const nextModules = Object.fromEntries(["next/headers","next/server"].map(name => [name,pathToFileURL(require.resolve(name)).href]));
 registerHooks({ resolve(specifier, context, nextResolve) {
   if (specifier === "server-only") return { url: "data:text/javascript,export {}", shortCircuit: true };
+  if (specifier === "@/lib/private-storage") return { url: "data:text/javascript,export const openPrivateObject=(...args)=>globalThis.deliveryPrivateRead(...args)", shortCircuit: true };
   // Model an anonymous request for receipt routes outside Next's request runtime.
   if (specifier === "next/headers") return { url: "data:text/javascript,export async function cookies(){return {get(){return undefined}}} export async function headers(){return new Headers()}", shortCircuit: true };
   if (specifier.startsWith("@/")) return nextResolve(new URL(`../${specifier.slice(2)}.ts`, import.meta.url).href, context);
@@ -30,6 +47,7 @@ Object.assign(process.env, {
   DIKONTAK_DEVICE_ID: "mock-device", DIKONTAK_WEBHOOK_SECRET: randomUUID(),
   BREVO_API_KEY: "dummy", BREVO_SENDER_EMAIL: "staff@example.test", BREVO_WEBHOOK_SECRET: randomUUID(),
 });
+globalThis.fetch = async () => { throw new Error("External transport forbidden in delivery integration"); };
 const { db } = await import("../lib/db.ts");
 const { brevoSendQuota } = await import("../lib/brevo-quota.ts");
 const { runEmailDiagnostic } = await import("../lib/delivery-diagnostics.ts");
@@ -37,6 +55,7 @@ const { enqueueDonationDelivery, processDeliveryJobs, retryDeliveryJob } = await
 const { POST: dikontak } = await import("../app/api/webhooks/dikontak/[secret]/route.ts");
 const { POST: brevo } = await import("../app/api/webhooks/brevo/route.ts");
 const { GET: receipt } = await import("../app/api/donations/[id]/receipt/route.ts");
+const { GET: ticketPdf } = await import("../app/api/tickets/[id]/route.ts");
 const { createProviderRegistry } = await import("../lib/providers.ts");
 const requests = [];
 let fail = false;
@@ -58,6 +77,7 @@ const work = id => processDeliveryJobs(3, { donationId: id }, providers);
 let donationId;
 let staffId;
 let orderId;
+let ticketId;
 try {
   const [campaign] = await sql`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
   const [donation] = await sql`INSERT INTO donations(campaign_id,donor_name,donor_phone,donor_email,amount,status,verified_at)
@@ -152,6 +172,45 @@ try {
   assert.deepEqual(requests.at(-1).body.template,{name:"symphony_otp",language:"id"});
   assert.deepEqual(requests.at(-1).body.buttons,[{index:0,type:"otp",code:"123456"}]);
 
+  // Exercise the worker, real provider serializer, token table and download route together.
+  const [venue] = await sql`SELECT id,price FROM ticket_classes WHERE mode='VENUE' LIMIT 1`;
+  const [item] = await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price)
+    VALUES (${orderId},${venue.id},1,${venue.price}) RETURNING id`;
+  const key = `r2:tickets/delivery-test/${randomUUID()}.pdf`;
+  const [ticket] = await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status,original_name)
+    VALUES (${venue.id},${key},${randomUUID()},${randomUUID()},'SOLD','original.pdf') RETURNING id`;
+  ticketId = ticket.id;
+  await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticketId},${item.id})`;
+  for (const missing of [false, true]) {
+    storageMissing = missing;
+    const [job] = await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient)
+      VALUES (${orderId},'EMAIL','TICKET_RESEND',${randomUUID()+"@example.test"}) RETURNING id`;
+    await processDeliveryJobs(1,{jobId:job.id},providers);
+    assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${job.id}`)[0].status,"SENT");
+    const body = requests.at(-1).body;
+    if (missing) assert.equal(Object.hasOwn(body,"attachment"),false);
+    else assert.deepEqual(Buffer.from(body.attachment[0].content,"base64"),ticketBytes);
+    assert.doesNotMatch(body.htmlContent,/r2:|cloudflarestorage|vercel-storage|X-Amz-/);
+    const link = new URL(/href="([^"]+\/tickets\/delivery\/[^\"]+)"/.exec(body.htmlContent)[1]);
+    assert.equal(link.origin,"https://test.example.test");
+    const token = link.searchParams.get("token");
+    assert.match(token,/^[A-Za-z0-9_-]{43}$/);
+    const download = (id,credential) => ticketPdf(new Request(`https://test.example.test/api/tickets/${id}?token=${credential}`),{params:Promise.resolve({id})});
+    const readsBefore = storageReads.length;
+    assert.equal((await download(ticketId,"invalid")).status,404);
+    assert.equal((await download(randomUUID(),token)).status,404);
+    assert.equal(storageReads.length,readsBefore,"Unauthorized downloads must not read storage");
+    storageMissing = false; // A fallback link still works when the object becomes available.
+    const response = await download(ticketId,token);
+    assert.equal(response.status,200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),ticketBytes);
+    await sql`UPDATE ticket_download_tokens SET expires_at=now()-interval '1 second' WHERE order_id=${orderId}`;
+    const afterDownload = storageReads.length;
+    assert.equal((await download(ticketId,token)).status,404);
+    assert.equal(storageReads.length,afterDownload);
+  }
+  assert.ok(storageReads.every(read => read.Bucket === "delivery-test" && read.Key === key.slice(3)));
+
   await sql`TRUNCATE brevo_send_attempts`;
   await sql`INSERT INTO brevo_send_attempts(dispatch_key) SELECT gen_random_uuid() FROM generate_series(1,269)`;
   const [regular] = await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient)
@@ -235,6 +294,9 @@ try {
   if (orderId) {
     await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
     await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;
+    await sql`DELETE FROM ticket_allocations WHERE item_id IN (SELECT id FROM order_items WHERE order_id=${orderId})`;
+    await sql`DELETE FROM order_items WHERE order_id=${orderId}`;
+    if (ticketId) await sql`DELETE FROM ticket_inventory WHERE id=${ticketId}`;
     await sql`DELETE FROM orders WHERE id=${orderId}`;
   }
   if (donationId) {

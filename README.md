@@ -25,7 +25,7 @@ Sebelum migrasi produksi, buat backup PostgreSQL yang dapat dipulihkan, verifika
 
 ## Integrasi eksternal
 
-`BLOB_READ_WRITE_TOKEN` diperlukan untuk upload lokal. Pada Vercel, penyimpanan Blob yang terhubung dapat memakai OIDC. `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, dan template yang disetujui diperlukan untuk notifikasi WhatsApp. Outbox menyimpan status dan melakukan retry; webhook memverifikasi tanda tangan Meta. Tanpa kredensial, aplikasi tidak mengklaim pesan terkirim.
+Storage privat menggunakan `STORAGE_PROVIDER=r2`, `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, dan `R2_SECRET_ACCESS_KEY` pada server. Bucket Standard tidak memiliki akses publik; download melalui endpoint aplikasi yang memeriksa otorisasi. Pembacaan Blob historis hanya tersedia dengan opt-in khusus untuk rollback, tanpa jalur upload Blob. Lihat [operasional migrasi R2](docs/r2-migration.md). `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, dan template yang disetujui diperlukan untuk notifikasi WhatsApp. Outbox menyimpan status dan melakukan retry; webhook memverifikasi tanda tangan Meta. Tanpa kredensial, aplikasi tidak mengklaim pesan terkirim.
 
 Pembayaran saat ini memakai verifikasi transfer bank manual. Tidak ada payment gateway otomatis atau bukti transaksi bank yang terhubung. Untuk mengaktifkan transaksi nyata, sediakan rekening resmi dan prosedur verifikasi operasional. PDF tiket resmi beserta manifest, kredensial WhatsApp, dan ID video livestream juga masih diperlukan.
 

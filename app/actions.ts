@@ -2,7 +2,7 @@
 
 import { hash } from "bcryptjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { del, put } from "@vercel/blob";
+import { deletePrivateObject, putPrivateObject } from "@/lib/private-storage";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { headers } from "next/headers";
 import { z } from "zod";
@@ -270,7 +270,7 @@ export async function simulateDemoPayment(form: FormData) {
 
 async function storePaymentProof(file: File, source: "orders" | "donations", id: string) {
   const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-  return put(`payment-proofs/${source}/${id}/${Date.now()}.${extension}`, file, { access: "private", addRandomSuffix: true });
+  return putPrivateObject(`payment-proofs/${source}/${id}/${randomBytes(16).toString("hex")}.${extension}`, new Uint8Array(await file.arrayBuffer()), { contentType: file.type });
 }
 
 export async function submitPaymentProof(form: FormData) {
@@ -288,12 +288,12 @@ export async function submitPaymentProof(form: FormData) {
     await db().begin(async (tx) => {
       const [order] = await tx`SELECT id,status FROM orders WHERE id=${orderId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
       if (!order || !["PENDING", "PAYMENT_REJECTED"].includes(order.status)) throw new Error("Status pesanan sudah berubah.");
-      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('ORDER',${orderId},${blob.url},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
+      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('ORDER',${orderId},${blob.key},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
       await tx`UPDATE orders SET status='PAYMENT_REVIEW',payment_url=NULL,payment_reference=NULL WHERE id=${orderId}`;
       await tx`INSERT INTO order_status_history(order_id,from_status,to_status) VALUES (${orderId},${order.status},'PAYMENT_REVIEW')`;
     });
   } catch (error) {
-    await del(blob.url).catch(() => undefined);
+    await deletePrivateObject(blob.key).catch(() => undefined);
     throw error;
   }
   redirect(`/orders/${orderId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);
@@ -313,11 +313,11 @@ export async function submitDonationProof(form: FormData) {
     await db().begin(async (tx) => {
       const [donation] = await tx`SELECT id,status FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL AND expires_at>now() FOR UPDATE`;
       if (!donation || !["PENDING", "REJECTED"].includes(donation.status)) throw new Error("Status donasi sudah berubah.");
-      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('DONATION',${donationId},${blob.url},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
+      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('DONATION',${donationId},${blob.key},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
       await tx`UPDATE donations SET status='PENDING' WHERE id=${donationId}`;
     });
   } catch (error) {
-    await del(blob.url).catch(() => undefined);
+    await deletePrivateObject(blob.key).catch(() => undefined);
     throw error;
   }
   redirect(`/donations/${donationId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);

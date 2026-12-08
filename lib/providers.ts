@@ -1,5 +1,4 @@
 import "server-only";
-import { getDownloadUrl } from "@vercel/blob";
 
 export type ProviderMode = "disabled" | "simulation" | "production";
 export type StreamingProviderName = "simulation" | "youtube" | "cloudflare";
@@ -10,7 +9,6 @@ export type PlaybackAccess =
 export interface PaymentProvider { mode: ProviderMode; createPayment(input: { orderId: string; amount: number; customer: { name: string; email: string; phone?: string } }): Promise<{ reference: string; redirectUrl?: string }> }
 export interface NotificationProvider { mode: ProviderMode; sendTemplate(input: { recipient: string; template: string; variables: string[]; reference?: string }): Promise<{ reference: string }>; sendDocument(input: { recipient: string; url: string; filename: string; caption?: string }): Promise<{ reference: string }> }
 export interface EmailProvider { mode: ProviderMode; send(input: { recipient: string; subject: string; html: string; attachments?: Array<{ name: string; content: string }>; reference?: string }): Promise<{ reference: string }> }
-export interface StorageProvider { mode: ProviderMode; createPrivateDownload(input: { key: string; expiresInSeconds: number }): Promise<{ url: string }> }
 export interface StreamingProvider { name: StreamingProviderName; connectionStatus(): Promise<"configured" | "not_configured" | "simulation">; createViewerAccess(input: { videoId?: string; expiresInSeconds?: number }): Promise<PlaybackAccess> }
 
 type ProviderEnvironment = Record<string, string | undefined>;
@@ -163,7 +161,6 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
       if (!response.ok || !payload.messageId) throw new ProviderSendError("Brevo", response.status);
       return { reference: payload.messageId };
     }} satisfies EmailProvider,
-    storage: { mode: enabled ? "production" : "disabled", async createPrivateDownload(input) { if (!enabled) return disabled("Penyimpanan privat"); if (input.expiresInSeconds < 60 || input.expiresInSeconds > 86_400) throw new Error("Masa berlaku tautan unduhan tidak valid."); return { url: await getDownloadUrl(input.key) }; }} satisfies StorageProvider,
   };
 }
 

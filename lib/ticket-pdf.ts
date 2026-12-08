@@ -1,5 +1,5 @@
 import "server-only";
-import { get } from "@vercel/blob";
+import { openPrivateObject } from "@/lib/private-storage";
 import { PDFDocument, StandardFonts, degrees, rgb } from "pdf-lib";
 import QRCode from "qrcode";
 import { demoTicketTitle } from "@/lib/demo-ticket";
@@ -111,11 +111,8 @@ export async function openTicketPdf(
     }).stream();
   }
   if (!ticket.file_key) return null;
-  const blob = await get(ticket.file_key, {
-    access: "private",
-    abortSignal: signal,
-  });
-  return blob?.stream ?? null;
+  const object = await openPrivateObject(ticket.file_key, signal);
+  return object?.stream ?? null;
 }
 
 export function downloadHeaders(type: string, filename: string) {
