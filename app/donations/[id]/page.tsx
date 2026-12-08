@@ -2,10 +2,11 @@ import { notFound } from "next/navigation";
 import { ReviewRefresh } from "@/components/review-refresh";
 import Link from "next/link";
 import { z } from "zod";
-import { submitDonationProof } from "@/app/actions";
+import { submitDonationProofWithFeedback } from "@/app/actions";
+import { paymentProofError } from "@/lib/buyer-access";
 import { QrisPayment } from "@/components/qris-payment";
 import { currentUser } from "@/lib/auth";
-import { orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
+import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { db } from "@/lib/db";
 import { guestDonationTokenHash } from "@/lib/guest";
 import { getLocale } from "@/lib/i18n";
@@ -13,24 +14,27 @@ import { demoModeEnabled } from "@/lib/demo-config";
 import { deliveryStatus } from "@/lib/delivery-labels";
 
 export const dynamic = "force-dynamic";
-export const metadata = { robots: { index: false, follow: false }, referrer: "no-referrer" as const };
+export const metadata = { robots: { index: false, follow: false }, referrer: "same-origin" as const };
 
-export default async function DonationStatus({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ access?: string | string[] }> }) {
+export default async function DonationStatus({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ access?: string | string[]; proofError?: string | string[] }> }) {
   const parsed = z.uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
   const demo = demoModeEnabled();
   const accessToken = orderAccessToken((await searchParams).access);
   const [cookieHash, user] = await Promise.all([guestDonationTokenHash(), currentUser()]);
   const tokenHash = orderAccessHash(accessToken);
-  const [donation] = await db()`SELECT id,amount,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous
+  const [donation] = await db()`SELECT id,amount,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous,guest_token_hash,
+      (guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) AS guest_access_active
       FROM donations WHERE id=${parsed.data} AND is_demo=${demo}
       AND (((guest_token_hash=${tokenHash} OR guest_token_hash=${cookieHash})
         AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL)
         OR user_id=${user?.id ?? null})`;
   if (!donation) notFound();
+  const trackedToken = guestAccessMatches(donation, tokenHash) ? accessToken : undefined;
   const [submission] = demo ? [] : await db()`SELECT status,rejection_reason,submitted_at FROM payment_submissions WHERE source_type='DONATION' AND source_id=${parsed.data} ORDER BY submitted_at DESC LIMIT 1`;
   const locale = await getLocale();
   const en = locale === "en";
+  const proofError = paymentProofError((await searchParams).proofError, en);
   const awaiting = submission?.status === "SUBMITTED";
   const rejected = donation.status === "REJECTED" || submission?.status === "REJECTED";
   const deliveries = !demo && donation.status === "VERIFIED"
@@ -44,13 +48,14 @@ export default async function DonationStatus({ params, searchParams }: { params:
     <p className="eyebrow">SYMPHONY OF FAITH / DONATION</p>
     <h1>{donation.status === "VERIFIED" ? (en ? "Donation verified" : "Donasi terverifikasi") : awaiting ? (en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia") : (en ? "Complete your donation" : "Selesaikan donasi Anda")}</h1>
     <section className="order-sheet"><div><span>{en ? "Donation number" : "Nomor donasi"}</span><strong>{String(donation.id).slice(0, 8).toUpperCase()}</strong></div><div className="order-total"><span>Total</span><strong>Rp{Number(donation.amount).toLocaleString("id-ID")}</strong></div></section>
-    {donation.is_demo ? <div className="payment-status waiting"><strong>SIMULATED DEMONSTRATION DATA</strong></div> : donation.status === "VERIFIED" ? <div className="payment-status success"><a href={`/api/donations/${donation.id}/receipt${accessToken ? `?access=${encodeURIComponent(accessToken)}` : ""}`}>{en ? "Download donation receipt (PDF)" : "Unduh bukti donasi (PDF)"}</a><strong>{en ? "Thank you. The committee has verified this donation." : "Terima kasih. Panitia telah memverifikasi donasi ini."}</strong></div> : awaiting ? <div className="payment-status waiting" role="status"><strong>{en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia"}</strong><p>{en ? "The proof is being matched against the merchant transaction history." : "Bukti sedang dicocokkan dengan riwayat transaksi merchant."}</p></div> : <>
+    {donation.is_demo ? <div className="payment-status waiting"><strong>SIMULATED DEMONSTRATION DATA</strong></div> : donation.status === "VERIFIED" ? <div className="payment-status success"><a href={`/api/donations/${donation.id}/receipt${trackedToken ? `?access=${encodeURIComponent(trackedToken)}` : ""}`}>{en ? "Download donation receipt (PDF)" : "Unduh bukti donasi (PDF)"}</a><strong>{en ? "Thank you. The committee has verified this donation." : "Terima kasih. Panitia telah memverifikasi donasi ini."}</strong></div> : awaiting ? <div className="payment-status waiting" role="status"><strong>{en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia"}</strong><p>{en ? "The proof is being matched against the merchant transaction history." : "Bukti sedang dicocokkan dengan riwayat transaksi merchant."}</p></div> : <>
       <QrisPayment amount={Number(donation.amount)} locale={locale}/>
       <section className="proof-upload-panel">
         {rejected && <div className="payment-status rejected" role="alert"><strong>{en ? "Proof rejected" : "Bukti ditolak"}</strong><p>{submission?.rejection_reason}</p></div>}
         <h2>{rejected ? (en ? "Upload a new proof" : "Unggah ulang bukti") : (en ? "Submit payment proof" : "Ajukan bukti pembayaran")}</h2>
         <p>{en ? "JPG, PNG, or WebP, maximum 4 MB. The committee also checks the merchant transaction history." : "JPG, PNG, atau WebP, maksimal 4 MB. Panitia juga memeriksa riwayat transaksi merchant."}</p>
-        <form action={submitDonationProof}><input type="hidden" name="donationId" value={donation.id}/>{accessToken && <input type="hidden" name="accessToken" value={accessToken}/>}<label>{en ? "Payment proof" : "Bukti pembayaran"}<input type="file" name="proof" accept="image/jpeg,image/png,image/webp" required/></label><button type="submit">{en ? "Submit for verification" : "Ajukan verifikasi"}</button></form>
+        {proofError && <p className="payment-status rejected" role="alert">{proofError}</p>}
+        <form action={submitDonationProofWithFeedback}><input type="hidden" name="donationId" value={donation.id}/>{trackedToken && <input type="hidden" name="accessToken" value={trackedToken}/>}<label>{en ? "Payment proof" : "Bukti pembayaran"}<input type="file" name="proof" accept="image/jpeg,image/png,image/webp" required/></label><button type="submit">{en ? "Submit for verification" : "Ajukan verifikasi"}</button></form>
       </section>
     </>}
     {deliveries.length > 0 && <dl className="delivery-state">

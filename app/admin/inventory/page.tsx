@@ -26,8 +26,8 @@ export default async function Inventory() {
   return <main className="ops-page">
 <section className="dashboard-section">
 
-        <h1>{t.ticketClassesOriginals}</h1>
-        <div className="table-scroll">
+        <h1 id="inventory-heading">{t.ticketClassesOriginals}</h1>
+        <div className="table-scroll" tabIndex={0} role="region" aria-labelledby="inventory-heading">
           <table>
             <thead>
               <tr>
@@ -45,11 +45,11 @@ export default async function Inventory() {
               {stock.map((row) => (
                 <tr key={row.id}>
                   <th>
-                    {row.mode} ┬╖ {row.name}
+                    {row.mode} · {row.name}
                   </th>
-                  <td>{row.capacity ?? "ΓÇö"}</td>
-                  <td>{row.sales_target ?? "ΓÇö"}</td>
-                  <td>{row.purchase_limit ?? "ΓÇö"}</td>
+                  <td>{row.capacity ?? "—"}</td>
+                  <td>{row.sales_target ?? "—"}</td>
+                  <td>{row.purchase_limit ?? "—"}</td>
                   <td>{row.mode === "VENUE" ? row.available : row.purchase_limit===null ? "∞" : Math.max(0, Number(row.purchase_limit) - Number(row.stream_reserved) - Number(row.stream_sold))}</td>
                   <td>{row.mode === "VENUE" ? row.reserved : row.stream_reserved}</td>
                   <td>{row.mode === "VENUE" ? row.sold : row.stream_sold}</td>
@@ -84,11 +84,11 @@ export default async function Inventory() {
                 .filter((row) => row.mode === "VENUE")
                 .map((row) => ({ id: String(row.id), name: String(row.name) }))}
             />
-            <h3>{t.recentImports}</h3>
+            <h3 id="imports-heading">{t.recentImports}</h3>
             {batches.length === 0 ? (
               <p className="empty">{t.noPDFImportsYet}</p>
             ) : (
-              <div className="table-scroll">
+              <div className="table-scroll" tabIndex={0} role="region" aria-labelledby="imports-heading">
                 <table>
                   <thead>
                     <tr>

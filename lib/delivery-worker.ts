@@ -159,6 +159,12 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
           return false;
         }
       }
+      // A lease/quota lock can outlive the code checked before preparation.
+      if (isOtp && expiresAt <= Date.now()) {
+        await tx`UPDATE delivery_jobs SET status='FAILED',failure_class='PERMANENT',attempts=5,payload='{}',
+          last_error='Kode OTP kedaluwarsa.',attempt_lease=NULL,updated_at=now() WHERE id=${job.id}`;
+        return false;
+      }
       await tx`UPDATE delivery_jobs SET submission_started_at=now(),provider_name=${provider},updated_at=now()
         WHERE id=${job.id}`;
       return true;

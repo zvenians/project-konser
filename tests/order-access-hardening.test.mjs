@@ -60,7 +60,7 @@ globalThis.__orderAccessTest = {
   downloadHeaders: () => ({ "Cache-Control": "private, no-store" }),
   ticketDownloadName: () => "ticket.pdf",
   archiveTicketName: () => "ticket.pdf",
-  ticketArchive: () => "ZIP",
+  ticketArchive: () => new Blob(["ZIP"]).stream(),
 };
 const mocks = {
   "@/lib/db": ["db"],

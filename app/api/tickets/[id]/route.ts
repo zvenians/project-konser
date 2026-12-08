@@ -5,7 +5,11 @@ import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { currentClaim, tokenDigest } from "@/lib/guest";
 import { guestOwnsTicket } from "@/lib/order-access";
-import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
+import {
+  guestAccessMatches,
+  orderAccessHash,
+  orderAccessToken,
+} from "@/lib/buyer-order";
 import { verifyTicketDownloadToken } from "@/lib/download-tokens";
 import {
   downloadHeaders,
@@ -30,7 +34,13 @@ export async function GET(
   const unavailable = () =>
     NextResponse.json(
       { error: "Tiket tidak tersedia." },
-      { status: 404, headers: { "Cache-Control": "private, no-store" } },
+      {
+        status: 404,
+        headers: {
+          "Cache-Control": "private, no-store",
+          "Referrer-Policy": "no-referrer",
+        },
+      },
     );
   const parsed = z.uuid().safeParse((await params).id);
   if (!parsed.success) return unavailable();
@@ -66,7 +76,22 @@ export async function GET(
     tokenDigest(ticket.buyer_phone) === claim.destination_hash;
   const owned = user && ticket.user_id === user.id;
   if (!signed && !tracked && !guest && !claimed && !owned) return unavailable();
-  const stream = await openTicketPdf(ticket, request.signal);
+  let stream;
+  try {
+    stream = await openTicketPdf(ticket, request.signal);
+  } catch {
+    return NextResponse.json(
+      { error: "Penyimpanan tiket sementara tidak tersedia." },
+      {
+        status: 503,
+        headers: {
+          "Cache-Control": "private, no-store",
+          "Referrer-Policy": "no-referrer",
+          "Retry-After": "5",
+        },
+      },
+    );
+  }
   if (!stream) return unavailable();
   return new Response(stream, {
     headers: downloadHeaders("application/pdf", ticketDownloadName(ticket)),

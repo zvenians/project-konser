@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { ViewerStreamConfig } from "@/lib/streaming";
 import type { PlaybackAccess } from "@/lib/providers";
+import "./stream-viewing-room.css";
 
 type Payload = {
   session: string;
@@ -35,11 +36,15 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
   const failures = useRef(0);
   const lastAttempt = useRef(0);
   const load = useCallback(async (reason: "auto" | "retry" | "takeover") => {
+    if (!navigator.onLine) {
+      setError("OFFLINE");
+      setBusy(false);
+      return;
+    }
     if (
       busyRef.current ||
       (reason === "auto" && blocked.current) ||
-      Date.now() - lastAttempt.current < 1_000 ||
-      !navigator.onLine
+      Date.now() - lastAttempt.current < 1_000
     )
       return;
     busyRef.current = true;
@@ -92,6 +97,7 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
           : payload.playback;
       lastPlayback.current = playback;
       blocked.current = false;
+      setNow(Date.now());
       setData({ ...payload, playback });
       setError(payload.playbackError ? "PLAYBACK_UNAVAILABLE" : "");
     } catch {
@@ -126,6 +132,7 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
       if (document.visibilityState === "visible") void load("auto");
     };
     window.addEventListener("online", reconnect);
+    window.addEventListener("offline", reconnect);
     document.addEventListener("visibilitychange", reconnect);
     const clock = setInterval(() => setNow(Date.now()), 1_000);
     return () => {
@@ -133,6 +140,7 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
       clearTimeout(poll);
       clearInterval(clock);
       window.removeEventListener("online", reconnect);
+      window.removeEventListener("offline", reconnect);
       document.removeEventListener("visibilitychange", reconnect);
       activeRequest.current?.abort();
       activeRequest.current = null;
@@ -144,7 +152,7 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
   const playback =
     data &&
     now < data.accessExpiresAt &&
-    data?.config.state !== "ENDED" &&
+    data.config.state === "LIVE" &&
     (data?.playback?.provider !== "cloudflare" ||
       Date.parse(data.playback.expiresAt) > now)
       ? data?.playback
@@ -174,6 +182,10 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
   const errorLabel =
     (
       {
+        OFFLINE: label(
+          "Koneksi internet terputus. Tayangan akan diperiksa kembali saat tersambung.",
+          "You are offline. Playback will be checked when you reconnect.",
+        ),
         AUTH_REQUIRED: label(
           "Sesi verifikasi email telah berakhir. Masuk kembali.",
           "Your email verification expired. Sign in again.",
@@ -223,7 +235,13 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
           <div className="stream-status-line" role="status">
             <span className={`broadcast-dot state-${state.toLowerCase()}`} />
             {stateLabel}
-            <span>{label("Akses terverifikasi", "Access verified")}</span>
+            <span>
+              {state === "ENDED"
+                ? label("Sesi selesai", "Session complete")
+                : now < data.accessExpiresAt
+                  ? label("Akses terverifikasi", "Access verified")
+                  : label("Menghubungkan kembali", "Reconnecting")}
+            </span>
           </div>
         )}
         {data && (
@@ -268,20 +286,27 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
                 <h2>
                   {state === "ENDED" || state === "INTERRUPTED"
                     ? stateLabel
-                    : label(
+                    : state === "LIVE"
+                      ? label("Menunggu tayangan", "Waiting for playback")
+                      : label(
                         "Siaran akan tampil di sini",
                         "The broadcast will appear here",
                       )}
                 </h2>
-                {state !== "ENDED" && timeRemaining > 0 && (
+                {(state === "NOT_STARTED" || state === "WAITING") && timeRemaining > 0 && (
                   <strong>{countdown}</strong>
-                )}
-                {data.config.maintenanceMessage && (
-                  <p>{data.config.maintenanceMessage}</p>
                 )}
               </div>
             )}
           </div>
+        )}
+        {data && (data.config.maintenanceMessage || state === "INTERRUPTED") && (
+          <p className="stream-operator-message" role="status">
+            {data.config.maintenanceMessage || label(
+              "Siaran sedang terganggu. Halaman ini akan memeriksa pembaruan secara otomatis.",
+              "The broadcast is interrupted. This page will check for updates automatically.",
+            )}
+          </p>
         )}
         {busy && (
           <p role="status" className="stream-feedback">
@@ -297,13 +322,14 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
                   {label("Verifikasi ulang", "Verify again")}
                 </a>
               ) : (
-                <button type="button" onClick={() => void load("retry")}>
+                <button type="button" disabled={busy} onClick={() => void load("retry")}>
                   {label("Coba lagi", "Retry")}
                 </button>
               )}
               {error === "SESSION_LIMIT_REACHED" && (
                 <button
                   type="button"
+                  disabled={busy}
                   className="secondary-button"
                   onClick={() => void load("takeover")}
                 >

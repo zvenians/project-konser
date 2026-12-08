@@ -50,7 +50,20 @@ const providers = createProviderRegistry(process.env, async (url, init) => {
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 page.setDefaultTimeout(45_000);
 let ticketId;
+let fixturePdf,fixtureKey;
 try {
+  if(process.env.LIVE_TEST_PDF_SOURCE==='r2') {
+    assert.equal(process.env.STORAGE_PROVIDER,'r2');
+    const {PDFDocument,StandardFonts}=await import('pdf-lib');
+    const pdf=await PDFDocument.create();const font=await pdf.embedFont(StandardFonts.HelveticaBold);
+    const sheet=pdf.addPage([595,420]);
+    sheet.drawText('SYMPHONY OF FAITH - DELIVERY TEST',{x:35,y:330,size:19,font});
+    sheet.drawText('NOT VALID FOR ENTRY',{x:35,y:240,size:26,font});
+    sheet.drawText(orderId,{x:35,y:140,size:12,font});
+    fixturePdf=Buffer.from(await pdf.save());
+    const {putPrivateObject}=await import('../lib/private-storage.ts');
+    fixtureKey=(await putPrivateObject('integration-verification/'+orderId+'/NOT-VALID-FOR-ENTRY.pdf',fixturePdf,{contentType:'application/pdf'})).key;
+  }
   const [venue] = await sql`SELECT id,price FROM ticket_classes WHERE mode='VENUE' LIMIT 1`;
   const [stream] = await sql`SELECT id,event_id,price FROM ticket_classes WHERE mode='LIVESTREAM' LIMIT 1`;
   await sql`INSERT INTO orders(id,idempotency_key,buyer_name,buyer_email,total,status,expires_at)
@@ -59,7 +72,7 @@ try {
   await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price) VALUES (${orderId},${stream.id},1,${stream.price})`;
   await sql`INSERT INTO stream_entitlements(event_id,order_id,active) VALUES (${stream.event_id},${orderId},true)`;
   const [ticket] = await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status,original_name)
-    VALUES (${venue.id},${'unavailable-test-only/'+orderId},${hash(orderId)},${'TEST-INVALID-'+orderId},'SOLD','NOT-VALID-FOR-ENTRY.pdf') RETURNING id`;
+    VALUES (${venue.id},${fixtureKey||'unavailable-test-only/'+orderId},${fixturePdf?createHash('sha256').update(fixturePdf).digest('hex'):hash(orderId)},${'TEST-INVALID-'+orderId},'SOLD','NOT-VALID-FOR-ENTRY.pdf') RETURNING id`;
   ticketId = ticket.id;
   await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
 
@@ -83,7 +96,8 @@ try {
   await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${orderId},'EMAIL','ORDER_FULFILLMENT',${recipient},'PENDING')`;
   await processDeliveryJobs(1, { orderId }, providers);
   assert.equal(sent.length, 2);
-  assert.equal(Object.hasOwn(sent[1].body, "attachment"), false);
+  if(fixturePdf)assert.deepEqual(Buffer.from(sent[1].body.attachment[0].content,'base64'),fixturePdf);
+  else assert.equal(Object.hasOwn(sent[1].body, "attachment"), false);
   assert.match(sent[1].body.htmlContent, /tickets\/delivery/);
   assert.match(sent[1].body.htmlContent, /livestream/);
 
@@ -100,6 +114,11 @@ try {
   assert.equal((await sql`SELECT count(*)::int AS n FROM ticket_download_tokens WHERE order_id=${orderId} AND token_hash=${hash(token)}`)[0].n, 1);
   const localLink = app.origin + privateLink.pathname + privateLink.search;
   assert.equal((await page.request.get(localLink)).status(), 200);
+  if(fixturePdf){
+    const downloaded=await page.request.get(app.origin+'/api/tickets/'+ticketId+'?token='+encodeURIComponent(token));
+    assert.equal(downloaded.status(),200);assert.deepEqual(await downloaded.body(),fixturePdf);
+    assert.deepEqual(Buffer.from(sent[2].body.attachment[0].content,'base64'),fixturePdf);
+  }
   const unknown = await page.request.get(app.origin + "/api/tickets/" + ticketId);
   assert.equal(unknown.status(), 404);
   await sql`UPDATE ticket_download_tokens SET expires_at=now()-interval '1 second' WHERE token_hash=${hash(token)}`;
@@ -121,9 +140,9 @@ try {
     }
     results.push({ reference: message.reference, delivered });
   }
-  await writeFile(process.env.LIVE_TEST_RESULT_FILE, JSON.stringify({ date: new Date().toISOString(), results, pdfDownloadVerified: false }, null, 2));
+  await writeFile(process.env.LIVE_TEST_RESULT_FILE, JSON.stringify({ date: new Date().toISOString(), results, pdfDownloadVerified: !!fixturePdf, r2AttachmentVerified: !!fixturePdf }, null, 2));
   assert.ok(results.every(item => item.delivered), "Provider has not confirmed every email as delivered");
-  console.log("Brevo confirms all three actual workflow emails DELIVERED. PDF byte downloads remain a separate storage test.");
+  console.log(fixturePdf ? "Brevo confirms all three actual workflow emails DELIVERED; R2 attachments and private PDF downloads match exact fixture bytes." : "Brevo confirms all three actual workflow emails DELIVERED. PDF byte downloads remain a separate storage test.");
 } finally {
   await browser.close();
   await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;

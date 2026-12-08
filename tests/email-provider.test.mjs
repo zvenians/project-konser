@@ -18,6 +18,21 @@ const environment = {
   EMAIL_PROVIDER: "brevo", BREVO_API_KEY: "test-only", BREVO_SENDER_EMAIL: "tickets@example.test",
 };
 
+test("explicit WABA Shared mode fills body/button codes and requires provider acknowledgement", async () => {
+  const env = {...environment, NOTIFICATION_PROVIDER:"dikontak", DIKONTAK_API_BASE_URL:"https://dikontak.com/api/v3",
+    DIKONTAK_API_TOKEN:"fixture",DIKONTAK_TEMPLATE_OTP:"1137693435928995",DIKONTAK_API_MODE:"structured",DIKONTAK_OTP_API_MODE:"shared",DIKONTAK_OTP_CODE_LOCATION:"body_and_button"};
+  let calls=0;
+  const provider=createProviderRegistry(env,async(url,init)=>{
+    calls++;assert.equal(url,"https://dikontak.com/api/v3/waba-shared/message");
+    assert.deepEqual(JSON.parse(init.body),{template_id:env.DIKONTAK_TEMPLATE_OTP,phone:"6281200000000",variables:["123456","123456"]});
+    return Response.json({status:true,message_id:"shared-accepted"});
+  });
+  assert.deepEqual(await provider.notification.sendTemplate({recipient:"+6281200000000",template:"symphony_otp",variables:["123456","5"]}),{reference:"shared-accepted"});
+  assert.equal(calls,1);
+  const rejected=createProviderRegistry(env,async()=>Response.json({status:true}));
+  await assert.rejects(rejected.notification.sendTemplate({recipient:"6281200000000",template:"symphony_otp",variables:["123456"]}),ProviderSendError);
+});
+
 async function loadServer(file, imports, extra = "") {
   const source = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
   const output = ts.transpileModule(source + extra, {
@@ -227,4 +242,49 @@ test("Brevo preserves PDF attachments and rejects unconfirmed submissions", asyn
     return Response.json({}, { status: 400 });
   });
   await assert.rejects(providers.email.send({ recipient: "buyer@example.test", subject: "Ticket", html: "<p>Ticket</p>", attachments: [file] }), ProviderSendError);
+});
+
+test("provider acceptance requires a bounded nonblank string message ID", async () => {
+  for (const reference of [null, 123, {}, [], true, "", "   ", "a".repeat(501)]) {
+    for (const provider of ["brevo", "resend", "meta"]) {
+      const registry = createProviderRegistry({ ...environment, EMAIL_PROVIDER: provider,
+        RESEND_API_KEY: "test-only", RESEND_FROM: "tickets@example.test",
+        NOTIFICATION_PROVIDER: "meta", WHATSAPP_ACCESS_TOKEN: "test-only", WHATSAPP_PHONE_NUMBER_ID: "test-id",
+      }, async () => Response.json(provider === "brevo" ? { messageId: reference }
+        : provider === "resend" ? { id: reference } : { messages: [{ id: reference }] }));
+      const send = provider === "meta"
+        ? registry.notification.sendTemplate({ recipient: "6281200000000", template: "test", variables: [] })
+        : registry.email.send({ recipient: "buyer@example.test", subject: "Test", html: "Test" });
+      await assert.rejects(send, error => error instanceof ProviderSendError && error.uncertain, provider);
+    }
+  }
+});
+
+test("Dikontak utility template IDs preserve parameter order and OTP mismatch is a definite rejection", async () => {
+  const definitions = {
+    symphony_order_delivery: ["DIKONTAK_TEMPLATE_ORDER", ["REF", "https://example.test/private", "-"]],
+    symphony_ticket_resend: ["DIKONTAK_TEMPLATE_RESEND", ["REF", "https://example.test/private"]],
+    symphony_livestream: ["DIKONTAK_TEMPLATE_LIVESTREAM", ["REF", "https://example.test/livestream"]],
+    symphony_donation: ["DIKONTAK_TEMPLATE_DONATION", ["Rp100.000", "https://example.test/receipt"]],
+  };
+  for (const [template, [variable, variables]] of Object.entries(definitions)) {
+    let body;
+    const registry = createProviderRegistry({ ...environment, NOTIFICATION_PROVIDER: "dikontak",
+      DIKONTAK_API_BASE_URL: "https://dikontak.com/api/v3", DIKONTAK_API_TOKEN: "test-only", [variable]: "1137693435928995",
+    }, async (_url, init) => { body = JSON.parse(init.body); return Response.json({ status: true, data: { message_id: "accepted" } }); });
+    assert.equal((await registry.notification.sendTemplate({ recipient: "+6281200000000", template, variables })).reference, "accepted");
+    assert.deepEqual(body.template, { id: "1137693435928995" });
+    assert.deepEqual(body.body.variables, variables);
+  }
+  let calls = 0;
+  const registry = createProviderRegistry({ ...environment, NOTIFICATION_PROVIDER: "dikontak",
+    DIKONTAK_API_BASE_URL: "https://dikontak.com/api/v3", DIKONTAK_API_TOKEN: "test-only", DIKONTAK_TEMPLATE_OTP: "symphony_otp",
+  }, async (_url, init) => {
+    calls++;
+    assert.deepEqual(JSON.parse(init.body).body.variables, ["123456"]);
+    return Response.json({ status: false, error: { code: "template_variable_mismatch", message: "body.variables expects 0 value(s), got 1." } }, { status: 422 });
+  });
+  await assert.rejects(registry.notification.sendTemplate({ recipient: "6281200000000", template: "symphony_otp", variables: ["123456", "5"] }),
+    error => error instanceof ProviderSendError && !error.uncertain && /Expected 0 variables, received 1/.test(error.message));
+  assert.equal(calls, 1, "Do not automatically retry with an empty OTP body");
 });

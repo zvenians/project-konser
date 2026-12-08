@@ -27,6 +27,7 @@ import { enqueueDonationDelivery, processDeliveryJobs } from "@/lib/delivery-wor
 import { after } from "next/server";
 import { parseMerchantPayment, parseTransactionFilters, QrisReviewError, transactionFilterQuery } from "@/lib/qris-review";
 import { validatePaymentProof } from "@/lib/payment-proof";
+import { orderAccessToken } from "@/lib/buyer-order";
 import { requireSalesReady } from "@/lib/production-readiness";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
 
@@ -270,24 +271,64 @@ export async function simulateDemoPayment(form: FormData) {
 
 async function storePaymentProof(file: File, source: "orders" | "donations", id: string) {
   const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-  return putPrivateObject(`payment-proofs/${source}/${id}/${randomBytes(16).toString("hex")}.${extension}`, new Uint8Array(await file.arrayBuffer()), { contentType: file.type });
+  try {
+    return await putPrivateObject(`payment-proofs/${source}/${id}/${randomBytes(16).toString("hex")}.${extension}`, new Uint8Array(await file.arrayBuffer()), { contentType: file.type });
+  } catch {
+    throw new Error("STORAGE_UNAVAILABLE");
+  }
+}
+
+function paymentAccessToken(form: FormData) {
+  const values = form.getAll("accessToken");
+  if (!values.length) return undefined;
+  const token = values.length === 1 ? orderAccessToken(values[0]) : undefined;
+  if (!token) throw new Error("INVALID_INPUT");
+  return token;
+}
+
+async function paymentProof(form: FormData) {
+  try { return await validatePaymentProof(form.get("proof")); }
+  catch { throw new Error("INVALID_PROOF"); }
+}
+
+async function proofWithFeedback(source: "orders" | "donations", form: FormData) {
+  try {
+    if (source === "orders") await submitPaymentProof(form);
+    else await submitDonationProof(form);
+  } catch (error) {
+    unstable_rethrow(error);
+    const id = z.uuid().safeParse(form.get(source === "orders" ? "orderId" : "donationId"));
+    if (!id.success) redirect("/");
+    const code = error instanceof Error && ["INVALID_PROOF", "STORAGE_UNAVAILABLE", "PAYMENT_UNAVAILABLE"].includes(error.message)
+      ? error.message : "REQUEST_FAILED";
+    const token = form.getAll("accessToken").length === 1 ? orderAccessToken(form.get("accessToken")) : undefined;
+    redirect(`/${source}/${id.data}?proofError=${code}${token ? `&access=${encodeURIComponent(token)}` : ""}`);
+  }
+}
+
+export async function submitPaymentProofWithFeedback(form: FormData) {
+  await proofWithFeedback("orders", form);
+}
+
+export async function submitDonationProofWithFeedback(form: FormData) {
+  await proofWithFeedback("donations", form);
 }
 
 export async function submitPaymentProof(form: FormData) {
   if (demoModeEnabled()) throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
   const orderId = z.uuid().parse(form.get("orderId"));
   const user = await currentUser();
-  const accessToken = z.string().min(32).max(200).optional().parse(form.get("accessToken") || undefined);
+  const accessToken = paymentAccessToken(form);
   const tokenHash = accessToken ? tokenDigest(accessToken) : await guestOrderTokenHash();
   if (!tokenHash && !user) throw new Error("Akses pesanan tidak valid.");
-  const proof = await validatePaymentProof(form.get("proof"));
+  const proof = await paymentProof(form);
   const [owned] = await db()`SELECT id,status,expires_at FROM orders WHERE id=${orderId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}))`;
-  if (!owned || !["PENDING", "PAYMENT_REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("Pesanan tidak dapat diajukan untuk verifikasi.");
+  if (!owned || !["PENDING", "PAYMENT_REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("PAYMENT_UNAVAILABLE");
   const blob = await storePaymentProof(proof, "orders", orderId);
   try {
     await db().begin(async (tx) => {
       const [order] = await tx`SELECT id,status FROM orders WHERE id=${orderId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
-      if (!order || !["PENDING", "PAYMENT_REJECTED"].includes(order.status)) throw new Error("Status pesanan sudah berubah.");
+      if (!order || !["PENDING", "PAYMENT_REJECTED"].includes(order.status)) throw new Error("PAYMENT_UNAVAILABLE");
       await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('ORDER',${orderId},${blob.key},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
       await tx`UPDATE orders SET status='PAYMENT_REVIEW',payment_url=NULL,payment_reference=NULL WHERE id=${orderId}`;
       await tx`INSERT INTO order_status_history(order_id,from_status,to_status) VALUES (${orderId},${order.status},'PAYMENT_REVIEW')`;
@@ -302,17 +343,18 @@ export async function submitPaymentProof(form: FormData) {
 export async function submitDonationProof(form: FormData) {
   if (demoModeEnabled()) throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
   const donationId = z.uuid().parse(form.get("donationId"));
-  const accessToken = z.string().min(32).max(200).optional().parse(form.get("accessToken") || undefined);
+  const user = await currentUser();
+  const accessToken = paymentAccessToken(form);
   const tokenHash = accessToken ? tokenDigest(accessToken) : await guestDonationTokenHash();
-  if (!tokenHash) throw new Error("Akses donasi tidak valid.");
-  const proof = await validatePaymentProof(form.get("proof"));
-  const [owned] = await db()`SELECT id,status,expires_at FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL`;
-  if (!owned || !["PENDING", "REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("Donasi tidak dapat diajukan untuk verifikasi.");
+  if (!tokenHash && !user) throw new Error("Akses donasi tidak valid.");
+  const proof = await paymentProof(form);
+  const [owned] = await db()`SELECT id,status,expires_at FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}))`;
+  if (!owned || !["PENDING", "REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("PAYMENT_UNAVAILABLE");
   const blob = await storePaymentProof(proof, "donations", donationId);
   try {
     await db().begin(async (tx) => {
-      const [donation] = await tx`SELECT id,status FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL AND expires_at>now() FOR UPDATE`;
-      if (!donation || !["PENDING", "REJECTED"].includes(donation.status)) throw new Error("Status donasi sudah berubah.");
+      const [donation] = await tx`SELECT id,status FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
+      if (!donation || !["PENDING", "REJECTED"].includes(donation.status)) throw new Error("PAYMENT_UNAVAILABLE");
       await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('DONATION',${donationId},${blob.key},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
       await tx`UPDATE donations SET status='PENDING' WHERE id=${donationId}`;
     });

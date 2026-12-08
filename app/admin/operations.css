@@ -17,6 +17,7 @@
   gap: 2rem;
   height: 100svh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 1.75rem 1.1rem;
   border-inline-end: 1px solid var(--ops-line);
 }
@@ -25,7 +26,10 @@
 .ops-brand strong { font-size: 1.1rem; }
 .ops-sidebar nav { display: grid; gap: .25rem; }
 .ops-sidebar nav a { display: block; padding: .65rem .7rem; border-inline-start: 2px solid transparent; text-decoration: none; }
-.ops-sidebar nav a:hover, .ops-sidebar nav a[aria-current=page] { background: color-mix(in srgb, currentColor 8%, transparent); }
+.ops-sidebar nav a[aria-current=page] { background: color-mix(in srgb, currentColor 8%, transparent); }
+@media (hover: hover) {
+  .ops-sidebar nav a:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+}
 .ops-sidebar nav a[aria-current=page] { border-inline-start-color: var(--gold); }
 .ops-user { margin-top: auto; display: grid; gap: .7rem; }
 .ops-user strong { overflow-wrap: anywhere; }
@@ -56,3 +60,60 @@
 
 .ops-status-note { display: block; max-width: 18rem; }
 .ops-page .metric-grid a { display: grid; gap: .45rem; text-decoration: none; }
+
+.ops-content .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  margin-block: 1rem;
+}
+.ops-content table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+}
+.ops-content :is(th, td) {
+  padding: .8rem;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid var(--ops-line);
+}
+.ops-content th { font-weight: 700; }
+.ops-content :is(td, th) :is(form, button, a) { max-width: 100%; }
+.ops-content :is(td, th) button { min-height: 44px; white-space: nowrap; }
+.ops-content :is(td, th) form { margin: 0; }
+.ops-content :is(.admin-form, .order-filter) {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  margin-block: 1rem;
+}
+.ops-content :is(.admin-form, .order-filter) > :is(h2, h3, p, .check, button) { grid-column: 1 / -1; }
+.ops-content :is(.admin-form, .order-filter) > button { justify-self: start; }
+.ops-content :is(label, .record > div) { min-width: 0; }
+.ops-content form label { display: grid; gap: .45rem; }
+.ops-content form label.check { display: flex; align-items: flex-start; }
+.ops-content :is(input:not([type=checkbox]):not([type=hidden]), select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: .65rem .75rem;
+  border: 1px solid color-mix(in srgb, var(--ink) 48%, var(--paper));
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.ops-content textarea { min-height: 7rem; resize: vertical; }
+.ops-content .record-list { display: grid; gap: .75rem; padding: 0; list-style: none; }
+.ops-content .record { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 1rem; border-bottom: 1px solid var(--ops-line); }
+.ops-content .record p { margin-block: .4rem 0; overflow-wrap: anywhere; }
+.ops-content .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 1rem; }
+.ops-content .metric-grid > :is(div, a) { min-width: 0; padding-block: .75rem; border-bottom: 1px solid var(--ops-line); }
+.ops-content .metric-grid :is(span, strong) { display: block; overflow-wrap: anywhere; }
+.ops-content .metric-grid strong { margin-top: .4rem; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.ops-content .empty { padding-block: 1rem; color: var(--muted); }
+.ops-content .ops-links { align-items: end; }
+.ops-content .ops-links > label { flex: 1 1 15rem; }
+.ops-content .ops-links > button { min-height: 44px; }
+.ops-content details > summary { cursor: pointer; padding-block: .8rem; }

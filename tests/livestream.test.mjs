@@ -43,7 +43,7 @@ test("load harness rejects remote and ambiguous database targets", () => {
   );
 });
 
-function roomHarness(fetcher) {
+function roomHarness(fetcher, online = true) {
   const states = [],
     refs = [],
     effects = [],
@@ -54,6 +54,7 @@ function roomHarness(fetcher) {
     load,
     clock = Date.now(),
     timerId = 0;
+  const navigator = { onLine: online };
   const react = {
     useState(initial) {
       const i = stateIndex++;
@@ -110,7 +111,7 @@ function roomHarness(fetcher) {
     },
     fetch: fetcher,
     AbortController,
-    navigator: { onLine: true },
+    navigator,
     sessionStorage: {
       getItem: (key) => storage.get(key),
       setItem: (key, value) => storage.set(key, value),
@@ -136,6 +137,7 @@ function roomHarness(fetcher) {
   }
   render();
   return {
+    navigator,
     states,
     timers,
     effects,
@@ -161,6 +163,64 @@ const livePayload = () => ({
     iframeUrl: "https://example.invalid/iframe",
     expiresAt: new Date(Date.now() + 300_000).toISOString(),
   },
+});
+
+function roomNodes(node) {
+  if (!node || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap(roomNodes);
+  return [node, ...roomNodes(node.props?.children)];
+}
+
+test("offline entry ends loading and reconnect obtains playback", async () => {
+  let calls = 0;
+  const room = roomHarness(async () => {
+    calls++;
+    return { ok: true, json: async () => livePayload() };
+  }, false);
+  await room.load("auto");
+  assert.equal(calls, 0);
+  assert.equal(room.states[1], "OFFLINE");
+  assert.equal(room.states[2], false);
+  room.navigator.onLine = true;
+  await room.load("auto");
+  assert.equal(calls, 1);
+  assert.equal(room.states[1], "");
+  assert.ok(roomNodes(room.render()).some(n => n.type === "iframe"));
+});
+
+test("operator interruption removes playback and shows notice; LIVE resumes automatically", async () => {
+  let payload = livePayload();
+  const room = roomHarness(async () => ({ ok: true, json: async () => payload }));
+  await room.load("auto");
+  assert.ok(roomNodes(room.render()).some(n => n.type === "iframe"));
+  room.advance(15000);
+  payload = { ...livePayload(), retainPlayback: true, playback: null,
+    config: { ...livePayload().config, state: "INTERRUPTED", maintenanceMessage: "Operator update" } };
+  await room.load("auto");
+  const interrupted = roomNodes(room.render());
+  assert.equal(interrupted.some(n => n.type === "iframe"), false);
+  assert.equal(interrupted.find(n => n.props?.className === "stream-operator-message")?.props.children, "Operator update");
+  room.advance(15000);
+  payload = { ...livePayload(), config: { ...livePayload().config, maintenanceMessage: "Back on air" } };
+  await room.load("auto");
+  const resumed = roomNodes(room.render());
+  assert.ok(resumed.some(n => n.type === "iframe"));
+  assert.equal(resumed.find(n => n.props?.className === "stream-operator-message")?.props.children, "Back on air");
+});
+
+test("expired access is not labelled verified and ended streams remove playback", async () => {
+  let payload = livePayload();
+  const room = roomHarness(async () => ({ ok: true, json: async () => payload }));
+  await room.load("auto");
+  room.states[3] = payload.accessExpiresAt;
+  const status = roomNodes(room.render()).find(n => n.props?.className === "stream-status-line");
+  assert.ok(roomNodes(status).some(n => n.type === "span" && n.props.children === "Reconnecting"));
+  room.advance(15000);
+  payload = { ...livePayload(), config: { ...livePayload().config, state: "ENDED" } };
+  await room.load("auto");
+  const ended = roomNodes(room.render());
+  assert.equal(ended.some(n => n.type === "iframe"), false);
+  assert.ok(ended.some(n => n.type === "span" && n.props.children === "Session complete"));
 });
 
 test("client retains playback on transient failure, retries without takeover and bounds fetch lifetime", async () => {

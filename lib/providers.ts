@@ -17,6 +17,9 @@ export function realTransactionsEnabled(env: ProviderEnvironment = process.env) 
 }
 const disabled = (name: string): never => { throw new Error(`${name} belum diaktifkan oleh penyelenggara.`); };
 function required(env: ProviderEnvironment, key: string) { const value = env[key]?.trim(); if (!value) throw new Error(`${key} belum dikonfigurasi.`); return value; }
+function messageReference(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 500;
+}
 
 const dikontakTemplates: Readonly<Record<string, string>> = {
   symphony_otp: "DIKONTAK_TEMPLATE_OTP",
@@ -104,16 +107,21 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
         const otp = input.template === "symphony_otp";
         if (otp && !/^\d{6}$/.test(variables[0] || "")) throw new Error("Kode OTP harus enam digit.");
         if (base !== "https://dikontak.com/api/v3") throw new Error("Base URL Dikontak harus endpoint resmi.");
-        const response = await sendRequest(transport, base + "/waba/template", {
+        const shared = (otp && env.DIKONTAK_OTP_API_MODE ? env.DIKONTAK_OTP_API_MODE : env.DIKONTAK_API_MODE) === "shared";
+        if (shared && !/^(?:\d{1,64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(template)) throw new Error("WABA Shared memerlukan ID template yang disetujui.");
+        const flatVariables = otp && env.DIKONTAK_OTP_CODE_LOCATION === "body_and_button"
+          ? [variables[0], variables[0]] : variables;
+        const response = await sendRequest(transport, base + (shared ? "/waba-shared/message" : "/waba/template"), {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: selector,
+          body: JSON.stringify(shared ? { template_id: template, phone: input.recipient.replace(/^\+/, ""), variables: flatVariables }
+            : { reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: selector,
             ...(otp && env.DIKONTAK_OTP_CODE_LOCATION === "button"
               ? { buttons: [{ index: 0, type: "otp", code: variables[0] }] } : { body: { variables } }) }),
           signal: AbortSignal.timeout(15000),
         }, "Dikontak");
-        const payload = await response.json().catch(() => null) as { status?: boolean; error?: { code?: string; message?: string }; data?: { message_id?: unknown } } | null;
-        const reference = payload?.data?.message_id;
+        const payload = await response.json().catch(() => null) as { status?: boolean; message_id?: unknown; error?: { code?: string; message?: string }; data?: { message_id?: unknown } } | null;
+        const reference = shared ? payload?.message_id : payload?.data?.message_id;
         if (!response.ok || payload?.status !== true || typeof reference !== "string" || !reference.trim() || reference.length > 250) {
           const error = new ProviderSendError("Dikontak", response.status, payload?.error?.code);
           const counts = /^body\.variables expects (\d{1,2}) value\(s\), got (\d{1,2})\.$/.exec(payload?.error?.message || "");
@@ -127,7 +135,7 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
       const response = await sendRequest(transport, `https://graph.facebook.com/${version}/${phone}/messages`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ messaging_product: "whatsapp", to: input.recipient, type: "template", template: { name: input.template, language: { code: "id" }, components: input.variables.length ? [{ type: "body", parameters: input.variables.map((text) => ({ type: "text", text })) }] : [] } }), signal: AbortSignal.timeout(10_000) }, "WhatsApp");
       const payload = await response.json().catch(() => null) as { messages?: Array<{ id?: string }> } | null;
       const reference = payload?.messages?.[0]?.id;
-      if (!response.ok || !reference) throw new ProviderSendError("WhatsApp", response.status);
+      if (!response.ok || !messageReference(reference)) throw new ProviderSendError("WhatsApp", response.status);
       return { reference };
     }, async sendDocument(input) {
       if (!enabled) return disabled("WhatsApp Business API");
@@ -149,7 +157,7 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
         const from = required(env, "RESEND_FROM");
         const response = await sendRequest(transport, "https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", ...(input.reference ? { "Idempotency-Key": input.reference } : {}) }, body: JSON.stringify({ from, to: [input.recipient], subject: input.subject, html: input.html, attachments: input.attachments?.map(item => ({ filename: item.name, content: item.content })) }), signal: AbortSignal.timeout(15_000) }, "Resend");
         const payload = await response.json().catch(() => ({})) as { id?: string };
-        if (!response.ok || !payload.id) throw new ProviderSendError("Resend", response.status);
+        if (!response.ok || !messageReference(payload.id)) throw new ProviderSendError("Resend", response.status);
         return { reference: payload.id };
       }
       if (emailProvider !== "brevo") return disabled("Provider email");
@@ -158,7 +166,7 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
       const senderName = env.BREVO_SENDER_NAME || "Symphony of Faith";
       const response = await sendRequest(transport, "https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": apiKey, "Content-Type": "application/json", accept: "application/json" }, body: JSON.stringify({ sender: { email: senderEmail, name: senderName }, to: [{ email: input.recipient }], subject: input.subject, htmlContent: input.html, headers: input.reference ? { IdempotencyKey: input.reference } : undefined, tags: input.reference ? [`sof-${input.reference}`] : undefined, attachment: input.attachments?.length ? input.attachments.map(item => ({ name: item.name, content: item.content })) : undefined }), signal: AbortSignal.timeout(15_000) }, "Brevo");
       const payload = await response.json().catch(() => ({})) as { messageId?: string };
-      if (!response.ok || !payload.messageId) throw new ProviderSendError("Brevo", response.status);
+      if (!response.ok || !messageReference(payload.messageId)) throw new ProviderSendError("Brevo", response.status);
       return { reference: payload.messageId };
     }} satisfies EmailProvider,
   };

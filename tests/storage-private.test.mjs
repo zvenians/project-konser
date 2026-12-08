@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { S3Client } from "@aws-sdk/client-s3";
 import {
   createPrivateStorage,
+  PrivateStorageError,
   storageConfigured,
 } from "../lib/private-storage.ts";
 
@@ -17,6 +18,79 @@ const env = {
   R2_SECRET_ACCESS_KEY: "synthetic-secret",
 };
 const bytes = new TextEncoder().encode("private PDF fixture");
+
+test("upload failures expose safe conflict, timeout and transient retry classifications", async () => {
+  for (const [error, code, retryable] of [
+    [
+      Object.assign(new Error("secret request"), {
+        name: "PreconditionFailed",
+        $metadata: { httpStatusCode: 412 },
+      }),
+      "CONFLICT",
+      false,
+    ],
+    [
+      Object.assign(new Error("secret request"), { name: "TimeoutError" }),
+      "TIMEOUT",
+      true,
+    ],
+    [
+      Object.assign(new Error("secret request"), {
+        $metadata: { httpStatusCode: 503 },
+      }),
+      "UNAVAILABLE",
+      true,
+    ],
+    [
+      Object.assign(new Error("secret request"), { code: "ECONNRESET" }),
+      "UNAVAILABLE",
+      true,
+    ],
+    [
+      Object.assign(new Error("secret request"), {
+        name: "AccessDenied",
+        $metadata: { httpStatusCode: 403 },
+      }),
+      "UNAVAILABLE",
+      false,
+    ],
+  ]) {
+    await assert.rejects(
+      fixture(error).putPrivateObject("ticket.pdf", bytes, {
+        contentType: "application/pdf",
+      }),
+      (failure) => {
+        assert.ok(failure instanceof PrivateStorageError);
+        assert.equal(failure.code, code);
+        assert.equal(failure.retryable, retryable);
+        assert.doesNotMatch(failure.message, /secret/);
+        return true;
+      },
+    );
+  }
+});
+
+test("upload body is a private snapshot so retries cannot diverge from SHA-256 metadata", async () => {
+  const source = bytes.slice();
+  const storage = createPrivateStorage({
+    env,
+    client: {
+      send: async (command) => {
+        source.fill(0);
+        assert.deepEqual(command.input.Body, bytes);
+        assert.equal(
+          command.input.Metadata.sha256,
+          createHash("sha256").update(command.input.Body).digest("hex"),
+        );
+        assert.equal(command.input.IfNoneMatch, "*");
+        return {};
+      },
+    },
+  });
+  await storage.putPrivateObject("ticket.pdf", source, {
+    contentType: "application/pdf",
+  });
+});
 function fixture(result = {}) {
   const calls = [];
   let legacyCalls = 0;
@@ -198,10 +272,10 @@ test("only missing R2 keys return null; permission, network, and missing bucket 
     const storage = fixture(
       Object.assign(new Error("private credential detail"), { name }),
     );
-    await assert.rejects(
-      storage.openPrivateObject("r2:a.pdf"),
-      /^Error: Private storage read failed$/,
-    );
+    await assert.rejects(storage.openPrivateObject("r2:a.pdf"), {
+      name: "PrivateStorageError",
+      message: "Private storage read failed",
+    });
     await assert.rejects(
       storage.putPrivateObject("a.pdf", bytes, {
         contentType: "application/pdf",

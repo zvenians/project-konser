@@ -4,7 +4,11 @@ import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { currentClaim, guestOrderTokenHash, tokenDigest } from "@/lib/guest";
-import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
+import {
+  guestAccessMatches,
+  orderAccessHash,
+  orderAccessToken,
+} from "@/lib/buyer-order";
 import { verifyTicketDownloadToken } from "@/lib/download-tokens";
 import {
   downloadHeaders,
@@ -37,8 +41,7 @@ export async function GET(
     orderAccessToken(url.searchParams.get("access")),
   );
   const signedToken = orderAccessToken(url.searchParams.get("token"));
-  const [order] =
-    await db()`SELECT id,user_id,buyer_phone,guest_token_hash,
+  const [order] = await db()`SELECT id,user_id,buyer_phone,guest_token_hash,
       (guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) AS guest_access_active FROM orders
     WHERE id=${id.data} AND is_demo=${demo} AND status='CONFIRMED'`;
   if (!order) return unavailable();
@@ -72,17 +75,70 @@ export async function GET(
       AND t.status='SOLD' AND c.mode='VENUE'
     ORDER BY c.name,t.id LIMIT 101`;
   if (!tickets.length || tickets.length > 100) return unavailable();
+  const transfer = new AbortController();
+  const signal = AbortSignal.any([
+    request.signal,
+    transfer.signal,
+    AbortSignal.timeout(120_000),
+  ]);
+  let missing = false;
   const zip = ticketArchive(
     tickets.map((ticket, index) => ({
       filename: archiveTicketName(ticket, index),
       open: async () => {
-        const stream = await openTicketPdf(ticket, request.signal);
-        if (!stream) throw new Error("File tiket tidak tersedia.");
+        const stream = await openTicketPdf(ticket, signal);
+        if (!stream) {
+          missing = true;
+          throw new Error("File tiket tidak tersedia.");
+        }
         return stream;
       },
     })),
   );
-  return new Response(zip, {
+  const reader = zip.getReader();
+  let first: ReadableStreamReadResult<Uint8Array>;
+  try {
+    // Open the first object before committing a successful download response.
+    first = await reader.read();
+  } catch {
+    transfer.abort();
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+    if (missing) return unavailable();
+    return NextResponse.json(
+      { error: "Penyimpanan tiket sementara tidak tersedia." },
+      { status: 503, headers: { ...privateHeaders, "Retry-After": "5" } },
+    );
+  }
+  let initial = true;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const result = initial ? first : await reader.read();
+          initial = false;
+          if (result.done) {
+            reader.releaseLock();
+            controller.close();
+          } else controller.enqueue(result.value);
+        } catch {
+          transfer.abort();
+          controller.error(
+            new Error("Unduhan tiket terputus. Silakan coba lagi."),
+          );
+          await reader.cancel().catch(() => undefined);
+        }
+      },
+      async cancel(reason) {
+        // Abort a pending object read before waiting for the ZIP iterator to stop.
+        transfer.abort(reason);
+        await reader.cancel(reason).catch(() => undefined);
+        reader.releaseLock();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(body, {
     headers: downloadHeaders(
       "application/zip",
       `Symphony-of-Faith-${order.id.slice(0, 8)}.zip`,

@@ -19,6 +19,9 @@ const sql = postgres(database.href);
 let browser;
 const tag = randomUUID();
 const objectKeys = [];
+const screenshots = process.env.SOF_EVIDENCE_DIR
+  ? process.env.SOF_EVIDENCE_DIR + "/screenshots"
+  : "artifacts/screenshots";
 const guestToken = randomBytes(32).toString("base64url");
 const donationToken = randomBytes(32).toString("base64url");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
@@ -112,7 +115,7 @@ try {
       .evaluate((img) => img.complete && img.naturalWidth === 1400),
     true,
   );
-  await mkdir("artifacts/screenshots", { recursive: true });
+  await mkdir(screenshots, { recursive: true });
   for (const width of [360, 390, 768, 1024, 1440]) {
     await guest.setViewportSize({ width, height: 900 });
     assert.equal(
@@ -134,7 +137,7 @@ try {
       ),
     );
     await guest.screenshot({
-      path: "artifacts/screenshots/qris-" + width + ".png",
+      path: screenshots + "/qris-" + width + ".png",
       fullPage: true,
     });
   }
@@ -209,11 +212,11 @@ try {
     1,
   );
   await guest.screenshot({
-    path: "artifacts/screenshots/qris-confirmation.png",
+    path: screenshots + "/qris-confirmation.png",
     fullPage: true,
   });
   await finance.screenshot({
-    path: "artifacts/screenshots/qris-admin.png",
+    path: screenshots + "/qris-admin.png",
     fullPage: true,
   });
   const download = await guest.request.get(

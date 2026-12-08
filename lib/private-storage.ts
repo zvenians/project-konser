@@ -20,6 +20,51 @@ type LegacyGet = typeof import("@vercel/blob").get;
 const operationTimeoutMs = 60_000;
 const maxUploadBytes = 64 * 1024 * 1024;
 
+export class PrivateStorageError extends Error {
+  readonly code: "CONFLICT" | "TIMEOUT" | "UNAVAILABLE";
+  readonly retryable: boolean;
+  constructor(
+    message: string,
+    code: "CONFLICT" | "TIMEOUT" | "UNAVAILABLE",
+    retryable: boolean,
+  ) {
+    super(message);
+    this.name = "PrivateStorageError";
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+function storageFailure(
+  operation: string,
+  error: unknown,
+  signal: AbortSignal,
+) {
+  const failure = error as {
+    name?: string;
+    $metadata?: { httpStatusCode?: number };
+    code?: string;
+  } | null;
+  const status = failure?.$metadata?.httpStatusCode;
+  const conflict = status === 412 || failure?.name === "PreconditionFailed";
+  const timeout =
+    signal.aborted ||
+    ["TimeoutError", "RequestTimeout"].includes(failure?.name ?? "");
+  const retryable =
+    !conflict &&
+    (timeout ||
+      status === 429 ||
+      (status !== undefined && status >= 500) ||
+      ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN"].includes(
+        failure?.code ?? "",
+      ));
+  return new PrivateStorageError(
+    `Private storage ${operation} failed`,
+    conflict ? "CONFLICT" : timeout ? "TIMEOUT" : "UNAVAILABLE",
+    retryable,
+  );
+}
+
 function configuration(env: StorageEnv) {
   if (env.STORAGE_PROVIDER !== "r2") return null;
   const account = env.R2_ACCOUNT_ID ?? "";
@@ -224,8 +269,8 @@ export function createPrivateStorage({
       bytes instanceof Blob
         ? new Uint8Array(await bytes.arrayBuffer())
         : bytes instanceof ArrayBuffer
-          ? new Uint8Array(bytes)
-          : bytes;
+          ? new Uint8Array(bytes.slice(0))
+          : Uint8Array.from(bytes);
     const operation = deadline();
     try {
       await sdk.send(
@@ -243,8 +288,8 @@ export function createPrivateStorage({
         { abortSignal: operation.signal },
       );
       return { key: `r2:${path}` };
-    } catch {
-      throw new Error("Private storage upload failed");
+    } catch (error) {
+      throw storageFailure("upload", error, operation.signal);
     } finally {
       operation.dispose();
     }
@@ -310,7 +355,7 @@ export function createPrivateStorage({
         (!isR2 && name === "BlobNotFoundError")
       )
         return null;
-      throw new Error("Private storage read failed");
+      throw storageFailure("read", error, operation.signal);
     }
   }
 
@@ -324,8 +369,8 @@ export function createPrivateStorage({
       await sdk.send(new DeleteObjectCommand({ Bucket: bucket, Key: path }), {
         abortSignal: operation.signal,
       });
-    } catch {
-      throw new Error("Private storage delete failed");
+    } catch (error) {
+      throw storageFailure("delete", error, operation.signal);
     } finally {
       operation.dispose();
     }

@@ -9,6 +9,7 @@ import {
   parseStreamVideoSource,
 } from "@/lib/streaming";
 import { getLocale } from "@/lib/i18n";
+import { AdminSubmitButton } from "@/components/admin-submit-button";
 import {
   updateLivestreamOperations,
   revokeStreamEntitlement,
@@ -168,7 +169,12 @@ export default async function LivestreamOperations({
 
       <section className="dashboard-section" aria-labelledby="playback-heading">
         <h2 id="playback-heading">{label("Tayangan", "Playback")}</h2>
-        <form className="panel admin-form" action={updateLivestreamOperations}>
+        <p role="status">
+          {label("Status tersimpan", "Saved state")}: {enabledStates[config.state][en ? 1 : 0]} · {config.viewerAccess
+            ? label("Tayangan situs diizinkan", "Website playback allowed")
+            : label("Tayangan situs ditutup", "Website playback disabled")}
+        </p>
+        <form key={JSON.stringify(config)} className="panel admin-form" action={updateLivestreamOperations}>
           <label>
             {label("Penyedia", "Provider")}
             <select name="provider" defaultValue={config.provider}>
@@ -237,7 +243,7 @@ export default async function LivestreamOperations({
               defaultValue={config.maintenanceMessage}
             />
           </label>
-          <label>
+          <label className="check">
             <input
               type="checkbox"
               name="viewerAccess"
@@ -245,9 +251,9 @@ export default async function LivestreamOperations({
             />{" "}
             {label("Izinkan tayangan di situs", "Allow website playback")}
           </label>
-          <button type="submit">
+          <AdminSubmitButton pendingLabel={label("Menyimpan…", "Saving…")}>
             {label("Simpan pengaturan", "Save settings")}
-          </button>
+          </AdminSubmitButton>
         </form>
         <p className="hint">
           {label(
@@ -292,9 +298,9 @@ export default async function LivestreamOperations({
                 </div>
                 <form action={endViewerSession}>
                   <input type="hidden" name="sessionId" value={session.id} />
-                  <button type="submit" className="secondary-button">
+                  <AdminSubmitButton className="secondary-button" pendingLabel={label("Mengakhiri…", "Ending…")}>
                     {label("Akhiri sesi", "End session")}
-                  </button>
+                  </AdminSubmitButton>
                 </form>
               </article>
             ))}
@@ -329,7 +335,7 @@ export default async function LivestreamOperations({
           </button>
         </form>
         {buyers.length ? (
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0} role="region" aria-labelledby="buyers-heading">
             <table>
               <thead>
                 <tr>
@@ -363,9 +369,9 @@ export default async function LivestreamOperations({
                             name="entitlementId"
                             value={buyer.entitlement_id}
                           />
-                          <button type="submit" className="secondary-button">
+                          <AdminSubmitButton className="secondary-button" pendingLabel={label("Mencabut…", "Revoking…")}>
                             {label("Cabut akses", "Revoke access")}
-                          </button>
+                          </AdminSubmitButton>
                         </form>
                       )}
                     </td>

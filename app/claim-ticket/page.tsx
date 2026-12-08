@@ -2,6 +2,8 @@ import { requestClaim, verifyClaim } from "@/lib/claim-actions";
 import { currentClaim } from "@/lib/guest";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
+import { getLocale, translate } from "@/lib/i18n";
+import { claimCopy } from "@/lib/claim-copy";
 
 export const metadata = { robots: { index: false, follow: false } };
 
@@ -11,48 +13,47 @@ export default async function ClaimTicketPage({
   searchParams: Promise<Record<string, string | undefined>>;
 }) {
   const query = await searchParams;
+  const t = translate(await getLocale(), claimCopy);
   const otp = query.otp === "1";
   const claim = await currentClaim("TICKET");
   const tickets = claim
-    ? await db()`SELECT t.id,c.name,t.barcode FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id JOIN ticket_classes c ON c.id=i.class_id WHERE encode(digest(o.buyer_phone,'sha256'),'hex')=${claim.destination_hash} AND o.status='CONFIRMED' AND o.is_demo=${demoModeEnabled()} AND t.status='SOLD' AND t.is_demo=${demoModeEnabled()} ORDER BY c.name,t.id`
+    ? await db()`SELECT t.id,c.name,t.barcode FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id JOIN ticket_classes c ON c.id=i.class_id WHERE encode(sha256(convert_to(o.buyer_phone,'UTF8')),'hex')=${claim.destination_hash} AND o.status='CONFIRMED' AND o.is_demo=${demoModeEnabled()} AND t.status='SOLD' AND t.is_demo=${demoModeEnabled()} ORDER BY c.name,t.id`
     : [];
   return (
     <main className="claim-page event-container">
-      <p className="eyebrow">SECURE CLAIM</p>
-      <h1>Claim Ticket</h1>
+      <p className="eyebrow">{t.eyebrow}</p>
+      <h1>{t.title}</h1>
       <p>
-        Akses tiket tanpa akun. Kami tidak pernah menampilkan data pembelian
-        sebelum nomor WhatsApp terverifikasi.
+        {t.introduction}
       </p>
       {query.sent && (
         <p className="claim-notice">
-          Jika email tercatat pada pesanan terkonfirmasi, tiket telah diantrikan
-          untuk dikirim ulang.
+          {t.sent}
         </p>
       )}
       {query.invalid === "1" && (
         <p role="alert" className="checkout-warning">
-          Kode tidak valid, sudah dipakai, atau kedaluwarsa.
+          {t.invalid}
         </p>
       )}
       {query.cooldown && (
         <p className="checkout-warning">
-          Tunggu satu menit sebelum meminta kode baru.
+          {t.cooldown}
         </p>
       )}
       {claim ? (
         <section className="claimed-tickets">
-          <h2>Tiket terverifikasi</h2>
+          <h2>{t.verified}</h2>
           {tickets.length ? (
             tickets.map((ticket) => (
               <a key={ticket.id} href={`/api/tickets/${ticket.id}`}>
                 {ticket.name}
                 <small>{ticket.barcode}</small>
-                <span>Unduh PDF</span>
+                <span>{t.download}</span>
               </a>
             ))
           ) : (
-            <p>Belum ada tiket venue terkonfirmasi untuk nomor ini.</p>
+            <p>{t.empty}</p>
           )}
         </section>
       ) : otp ? (
@@ -60,11 +61,11 @@ export default async function ClaimTicketPage({
           <input type="hidden" name="channel" value="WHATSAPP" />
           <input type="hidden" name="scope" value="TICKET" />
           <label>
-            Nomor WhatsApp pembelian
+            {t.phone}
             <input name="destination" type="tel" autoComplete="tel" required />
           </label>
           <label>
-            Kode 6 digit
+            {t.code}
             <input
               name="code"
               inputMode="numeric"
@@ -73,7 +74,7 @@ export default async function ClaimTicketPage({
               required
             />
           </label>
-          <button>Verifikasi</button>
+          <button>{t.verify}</button>
         </form>
       ) : (
         <div className="claim-methods">
@@ -81,20 +82,20 @@ export default async function ClaimTicketPage({
             <input type="hidden" name="channel" value="WHATSAPP" />
             <input type="hidden" name="scope" value="TICKET" />
             <label>
-              Nomor WhatsApp pembelian
+              {t.phone}
               <input name="destination" type="tel" required />
             </label>
-            <button>Kirim OTP WhatsApp</button>
+            <button>{t.sendOtp}</button>
           </form>
           <form action={requestClaim} className="claim-form">
             <input type="hidden" name="channel" value="EMAIL" />
             <input type="hidden" name="scope" value="TICKET" />
             <label>
-              Email pembelian
+              {t.email}
               <input name="destination" type="email" required />
             </label>
-            <button>Kirim ulang ke email</button>
-            <small>Respons selalu sama untuk melindungi data pelanggan.</small>
+            <button>{t.resend}</button>
+            <small>{t.privacy}</small>
           </form>
         </div>
       )}

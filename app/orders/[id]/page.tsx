@@ -4,7 +4,8 @@ import { z } from "zod";
 import { ReviewRefresh } from "@/components/review-refresh";
 import { PaymentSuccess, type BuyerTicket } from "@/components/payment-success";
 import { QrisPayment } from "@/components/qris-payment";
-import { simulateDemoPayment, submitPaymentProof } from "@/app/actions";
+import { simulateDemoPayment, submitPaymentProofWithFeedback } from "@/app/actions";
+import { paymentProofError } from "@/lib/buyer-access";
 import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
@@ -17,7 +18,7 @@ import "./order.css";
 
 export const dynamic = "force-dynamic";
 export const metadata = {
-  referrer: "no-referrer",
+  referrer: "same-origin",
   robots: { index: false, follow: false },
 };
 
@@ -26,7 +27,7 @@ export default async function OrderPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ access?: string | string[] }>;
+  searchParams: Promise<{ access?: string | string[]; proofError?: string | string[] }>;
 }) {
   const parsed = z.uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
@@ -39,6 +40,7 @@ export default async function OrderPage({
     guestOrderTokenHash(),
   ]);
   const en = locale === "en";
+  const proofError = paymentProofError((await searchParams).proofError, en);
   const demo = demoModeEnabled();
   const [order] =
     await db()`SELECT id,status,total,expires_at,expires_at<=now() AS expired,buyer_name,buyer_phone,buyer_email,guest_token_hash,
@@ -288,7 +290,8 @@ export default async function OrderPage({
                 ? "JPG, PNG, or WebP · Up to 4 MB"
                 : "JPG, PNG, atau WebP · Maksimal 4 MB"}
             </p>
-            <form action={submitPaymentProof}>
+            {proofError && <p className="payment-status rejected" role="alert">{proofError}</p>}
+            <form action={submitPaymentProofWithFeedback}>
               <input type="hidden" name="orderId" value={id} />
               {trackedToken && (
                 <input type="hidden" name="accessToken" value={trackedToken} />

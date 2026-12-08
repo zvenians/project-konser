@@ -1,0 +1,54 @@
+.stream-room .stream-status-line {
+  flex-wrap: wrap;
+  line-height: 1.5;
+}
+.stream-room .broadcast-dot {
+  flex: 0 0 9px;
+}
+.stream-room .stream-feedback,
+.stream-room .stream-operator-message {
+  overflow-wrap: anywhere;
+}
+.stream-room .stream-feedback.error {
+  color: var(--brand-gold);
+}
+.stream-room .stream-feedback > div {
+  flex-wrap: wrap;
+}
+.stream-room .stream-feedback :is(button, a) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 44px;
+  max-width: 100%;
+  padding: .65rem .85rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .85rem;
+}
+.stream-room .stream-operator-message {
+  padding-block: .85rem;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.6;
+}
+.stream-room .stream-waiting {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (hover: hover) {
+  .stream-room .stream-feedback :is(button:not(:disabled), a):hover {
+    border-color: var(--gold);
+  }
+}
+@media (max-width: 480px) {
+  .stream-room .stream-status-line span:last-child {
+    flex-basis: 100%;
+    margin-inline-start: 19px;
+  }
+  .stream-room .stream-waiting h2 {
+    font-size: clamp(1.4rem, 7vw, 2rem);
+    line-height: 1.15;
+  }
+}

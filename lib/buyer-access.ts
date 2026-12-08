@@ -1,0 +1,11 @@
+export function paymentProofError(value: unknown, en: boolean) {
+  const messages: Record<string, [string, string]> = {
+    INVALID_PROOF: ["Pilih JPG, PNG, atau WebP maksimal 4 MB.", "Choose a JPG, PNG, or WebP file up to 4 MB."],
+    STORAGE_UNAVAILABLE: ["Unggah sementara tidak tersedia. Silakan coba lagi.", "Uploads are temporarily unavailable. Please try again."],
+    PAYMENT_UNAVAILABLE: ["Status pembayaran berubah atau sudah kedaluwarsa. Muat ulang halaman.", "The payment status changed or expired. Reload this page."],
+    REQUEST_FAILED: ["Bukti belum terkirim. Silakan coba lagi.", "Your proof was not submitted. Please try again."],
+  };
+  return typeof value === "string" && Object.hasOwn(messages, value)
+    ? messages[value][en ? 1 : 0]
+    : "";
+}

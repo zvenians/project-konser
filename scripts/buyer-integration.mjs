@@ -34,7 +34,7 @@ const original = [];
 const ticketIds = [];
 const sql = postgres(db.href);
 let browser;
-const qr = "081200012345";
+const qr = "081" + String(randomBytes(4).readUInt32BE() % 1_000_000_000).padStart(9, "0");
 
 try {
   browser = await chromium.launch(browserLaunchOptions());
@@ -208,6 +208,58 @@ try {
     .getByText("Accepted by provider", { exact: true })
     .waitFor();
   assert.equal((await en.request.get(bulk)).status(), 200);
+  const claimContext = await browser.newContext();
+  await restrictBrowserNetwork(claimContext);
+  const claimant = await claimContext.newPage();
+  claimant.setDefaultTimeout(90000);
+  await claimant.goto(app.origin + "/claim-ticket");
+  await claimant
+    .locator("form")
+    .filter({
+      has: claimant.locator('input[name="channel"][value="WHATSAPP"]'),
+    })
+    .locator('input[name="destination"]')
+    .fill(qr);
+  await claimant
+    .getByRole("button", { name: "Kirim OTP WhatsApp", exact: true })
+    .click();
+  await claimant.waitForURL("**/claim-ticket?otp=1**");
+  const [queuedOtp] =
+    await sql`SELECT payload,status,attempts FROM delivery_jobs WHERE order_id=${orderId} AND kind='TICKET_OTP' ORDER BY created_at DESC LIMIT 1`;
+  assert.ok(queuedOtp);
+  assert.equal(queuedOtp.status, "PENDING");
+  assert.equal(queuedOtp.attempts, 0);
+  const otp = queuedOtp.payload.code;
+  assert.match(otp, /^\d{6}$/);
+  await claimant.locator('input[name="destination"]').fill(qr);
+  await claimant
+    .locator('input[name="code"]')
+    .fill(otp === "000000" ? "111111" : "000000");
+  await claimant
+    .getByRole("button", { name: "Verifikasi", exact: true })
+    .click();
+  await claimant.waitForURL("**invalid=1");
+  await claimant.locator('input[name="destination"]').fill(qr);
+  await claimant.locator('input[name="code"]').fill(otp);
+  await claimant
+    .getByRole("button", { name: "Verifikasi", exact: true })
+    .click();
+  await claimant.waitForURL(app.origin + "/claim-ticket?verified=1");
+  await claimant
+    .getByRole("heading", { name: "Tiket terverifikasi", exact: true })
+    .waitFor();
+  assert.equal(await claimant.locator(".claimed-tickets a").count(), 2);
+  const claimedPdf = await claimant.request.get(individual);
+  assert.equal(claimedPdf.status(), 200);
+  assert.deepEqual(await claimedPdf.body(), original[0]);
+  assert.equal((await stranger.request.get(individual)).status(), 404);
+  await claimant.context().addCookies([{name:"sof_locale",value:"en",url:app.origin}]);
+  await claimant.reload();
+  await claimant.getByRole("heading",{name:"Verified tickets",exact:true}).waitFor();
+  assert.equal(await claimant.locator(".claimed-tickets a").count(),2);
+  console.log(
+    "Ticket claim passed: WhatsApp OTP queued without sending, wrong code denied, correct code claims only owned PDFs with exact bytes.",
+  );
   console.log(
     "Buyer browser test passed: responsive modal, Escape, bilingual delivery status, byte-identical PDFs in ZIP, and private access boundaries.",
   );
@@ -215,6 +267,8 @@ try {
   await browser?.close();
   try {
     await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;
+    await sql`DELETE FROM claim_sessions WHERE destination_hash=${hash("+62" + qr.slice(1))}`;
+    await sql`DELETE FROM claim_otps WHERE destination_hash=${hash("+62" + qr.slice(1))}`;
     await sql`DELETE FROM ticket_download_tokens WHERE order_id=${orderId}`;
     await sql`DELETE FROM ticket_allocations WHERE ticket_id=ANY(${ticketIds}::uuid[])`;
     await sql`DELETE FROM ticket_inventory WHERE id=ANY(${ticketIds}::uuid[])`;
