@@ -208,8 +208,15 @@ export async function r2Transport(env=process.env,client) {
     },
     async get(ref) {
       assert.ok(ref.startsWith('r2:'),'R2 reader cannot fall back to Blob');
-      const object=await storage.openPrivateObject(ref);
-      return object?Buffer.from(await new Response(object.stream).arrayBuffer()):null;
+      for(let attempt=0;attempt<2;attempt++) {
+        try {
+          const object=await storage.openPrivateObject(ref);
+          return object?Buffer.from(await new Response(object.stream).arrayBuffer()):null;
+        } catch(error) {
+          if(attempt===1 || !(error?.name==='TimeoutError' || error?.message==='Private storage stream failed'))throw error;
+          await new Promise(resolve=>setTimeout(resolve,250));
+        }
+      }
     },
     async put(ref,bytes,contentType) {
       assert.match(ref,/^r2:[A-Za-z0-9][A-Za-z0-9/_.-]*$/);assert.ok(!ref.includes('..')&&!ref.includes('//'));
@@ -419,6 +426,23 @@ async function selfTest() {
   await resume({records:{source:{...initial,sha256:'0'.repeat(64)}}}).stage(pdf,expected);assert.equal(gets,baseline+7);
   await resume({records:{source:{...initial,reference:'r2:different/key'}}}).stage(pdf,expected);assert.equal(gets,baseline+8);
   await resume({prefix:'different/prefix'}).stage(pdf,expected,initial.reference);assert.equal(gets,baseline+9,'Existing refs outside exact content-addressed prefix require GET');
+  let bodyReads=0,bodyFailures=1;
+  const flakyClient={async send() {
+    bodyReads++;
+    return {Body:{transformToWebStream:()=>bodyFailures-->0
+      ?new ReadableStream({start(controller){controller.error(new Error('connection reset'));}})
+      :new Blob([pdf]).stream()},ContentLength:pdf.length,ContentType:'application/pdf'};
+  }};
+  const flaky=await r2Transport(env,flakyClient);
+  assert.deepEqual(await flaky.get('r2:test/retry.pdf'),pdf);
+  assert.equal(bodyReads,2,'Interrupted body is retried once');
+  bodyReads=0;bodyFailures=2;
+  await assert.rejects(flaky.get('r2:test/retry.pdf'),/Private storage stream failed/);
+  assert.equal(bodyReads,2,'Repeated interruption stops after two reads');
+  let deniedReads=0;
+  const denied=await r2Transport(env,{async send(){deniedReads++;throw new Error('AccessDenied');}});
+  await assert.rejects(denied.get('r2:test/denied.pdf'));
+  assert.equal(deniedReads,1,'Authorization failures are never retried by migration');
   console.log('Self-test passed: reference/integrity checks, conditional uploads + SHA metadata, full initial GET, recent HEAD-only resume with/without legacy metadata, unchanged GET timestamp, force-full/stale/missing/mismatched evidence fallback, drift refusal, no legacy reads.');
 }
 
