@@ -21,7 +21,16 @@ Live inventory scans all public base-table text, varchar, JSON, JSONB, and array
 
 An offline export covers its supplied ticket/proof/revision rows; it cannot prove the absence of references elsewhere in a live database. Run the live dry-run before release. Newly discovered required objects or embedded references are blockers, never silently omitted.
 
-The one proof returned HTTP 403 from the authorized legacy reader. On 8 December 2026 the owner approved recovery from the local file matching the original filename, size and MIME. Its recovery SHA-256 and approval provenance are retained privately. All 1,971 objects have now been staged and verified in private R2 Standard storage (466,342,576 bytes); production references remain unchanged until Preview verification and atomic cutover. The old Blob reference remains in the inventory and eventual rollback ledger. Because no old proof SHA exists, historical byte identity cannot be established; this is an explicitly approved recovery, not a claim of a verified Blob byte match.
+The one proof returned HTTP 403 from the authorized legacy reader. On 8 December 2026 the owner approved recovery from the local file matching the original filename, size and MIME. Its recovery SHA-256 and approval provenance are retained privately. All 1,971 objects were verified in private R2 Standard storage (466,342,576 bytes). Following isolated Preview verification, batch `41129878-2108-47ed-9776-6c3882a9f11c` atomically migrated all 2,956 production reference cells and applied migration 032. Post-cutover comparison of 20 complete non-storage row sets passed: identities, QR values, stock, allocations and finance are unchanged. The old Blob references remain in the inventory and rollback ledger; no Blob objects were deleted. Because no old proof SHA exists, historical byte identity cannot be established; this is an explicitly approved recovery, not a claim of a verified Blob byte match.
+
+## Release verification — 8 December 2026
+
+- Restored production backup matched all 20 compared business tables before cutover. Backup SHA-256 and restore evidence are bound to the migration ledger.
+- A real-R2 Preview with an isolated Neon database passed four staff logins, anonymous access denial, proof upload/preview, rejection/resubmission/approval, duplicate approval, two original PDF downloads, byte-identical ZIP entries, stock transitions, and original-QR check-in followed by duplicate rejection. No external messages were sent.
+- Production role/mobile smoke passed 23 checks. Sales remain closed; the storage migration does not approve provider readiness or activate payments.
+- The bucket also contains two clearly labelled Preview proof fixtures: 1,973 total objects, 466,404,098 bytes at release verification. These isolated tests did not modify production transactions.
+- Production Blob reads are disabled after cutover. The read-only compatibility code and old objects remain available for an explicitly managed rollback.
+- Brevo attachment preservation, outage fallback and delivery behavior passed mocked-provider integration tests. No actual Brevo/Dikontak delivery was performed as part of this migration; storage verification must not be presented as delivery confirmation.
 
 ## Adapter and object keys
 
