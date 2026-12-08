@@ -66,15 +66,20 @@ try{
       await tx`SELECT pg_advisory_xact_lock(hashtext('sof-ticket-pdf-replacement'))`;
       const locked=await tx`SELECT t.id,t.class_id,t.file_key,t.file_hash,t.original_name,t.barcode,c.name FROM ticket_inventory t JOIN ticket_classes c ON c.id=t.class_id WHERE t.is_demo=false AND c.mode='VENUE' ORDER BY t.id FOR UPDATE OF t`;
       assert.equal(locked.length,985);
+      const changes=[];
       for(const row of entries){
         const current=locked.find(item=>item.barcode===row.barcode);assert.ok(current);assert.equal(current.name,row.category);
         if(current.file_hash===row.sha256)continue;
         assert.equal(current.file_hash,row.existing_manifest_sha256);
         const file=plan.files[row.zip_path];assert.equal(file.hash,row.sha256);
         const name=path.basename(row.path);
-        await tx`INSERT INTO ticket_pdf_revisions(batch_id,ticket_id,previous_file_key,previous_file_hash,previous_name,replacement_file_key,replacement_file_hash,replacement_name,actor_id)
-          VALUES (${plan.batchId},${current.id},${current.file_key},${current.file_hash},${current.original_name},${file.key},${file.hash},${name},${actor.id}) ON CONFLICT(batch_id,ticket_id) DO NOTHING`;
-        await tx`UPDATE ticket_inventory SET file_key=${file.key},file_hash=${file.hash},original_name=${name} WHERE id=${current.id}`;
+        changes.push({batch_id:plan.batchId,ticket_id:current.id,previous_file_key:current.file_key,previous_file_hash:current.file_hash,previous_name:current.original_name,replacement_file_key:file.key,replacement_file_hash:file.hash,replacement_name:name,actor_id:actor.id});
+      }
+      if(changes.length){
+        await tx`INSERT INTO ticket_pdf_revisions ${tx(changes,'batch_id','ticket_id','previous_file_key','previous_file_hash','previous_name','replacement_file_key','replacement_file_hash','replacement_name','actor_id')} ON CONFLICT(batch_id,ticket_id) DO NOTHING`;
+        await tx`UPDATE ticket_inventory t SET file_key=x.replacement_file_key,file_hash=x.replacement_file_hash,original_name=x.replacement_name
+          FROM jsonb_to_recordset(${tx.json(changes)}) AS x(ticket_id uuid,replacement_file_key text,replacement_file_hash text,replacement_name text)
+          WHERE t.id=x.ticket_id`;
       }
       await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'REPLACE_TICKET_PDFS',${plan.batchId},${tx.json({archiveSha256:plan.archiveHash,count:985,originalFilesRetained:true})})`;
     });

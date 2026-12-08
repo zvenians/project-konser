@@ -47,7 +47,7 @@ try {
     let fileKey;
     if (readonlyFixtures) {
       const fixture = readonlyFixtures[i];
-      assert.match(fixture.file_key, /^tickets\/[a-f0-9-]+\/[a-f0-9-]+\.pdf$/);
+      assert.match(fixture.file_key, /^(?:tickets\/[a-f0-9-]+\/[a-f0-9-]+|tickets-revisions\/[a-f0-9-]+\/(VVIP|VIP|GOLD|SILVER|REGULER)\/\1-[1-9][0-9]{0,2})\.pdf$/);
       assert.match(fixture.file_hash, /^[a-f0-9]{64}$/);
       original.push(await readFile(join(dirname(fixtureFile), `readonly-pdf-fixture-${i}.pdf`)));
       assert.equal(hash(original[i]), fixture.file_hash);
