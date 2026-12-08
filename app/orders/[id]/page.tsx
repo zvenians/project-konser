@@ -17,7 +17,7 @@ import "./order.css";
 
 export const dynamic = "force-dynamic";
 export const metadata = {
-  referrer: "no-referrer",
+  referrer: "same-origin",
   robots: { index: false, follow: false },
 };
 
