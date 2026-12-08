@@ -68,7 +68,12 @@ function storageFailure(
 function configuration(env: StorageEnv) {
   if (env.STORAGE_PROVIDER !== "r2") return null;
   const account = env.R2_ACCOUNT_ID ?? "";
-  const bucket = env.R2_BUCKET_NAME ?? "";
+  let bucket = env.R2_BUCKET_NAME ?? "";
+  if (env.VERCEL_ENV === "preview" && env.R2_TEST_ENDPOINT === undefined) {
+    const previewBucket = env.R2_PREVIEW_BUCKET_NAME;
+    if (!previewBucket || previewBucket === bucket) return null;
+    bucket = previewBucket;
+  }
   const accessKeyId = env.R2_ACCESS_KEY_ID ?? "";
   const secretAccessKey = env.R2_SECRET_ACCESS_KEY ?? "";
   if (

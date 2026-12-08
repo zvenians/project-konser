@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import * as buyer from "../lib/buyer-order.ts";
 import * as feedback from "../lib/buyer-access.ts";
+import { cleanupUnreferencedPaymentProof } from "../lib/payment-proof-cleanup.ts";
 
 const require = createRequire(import.meta.url);
 const id = "11111111-1111-4111-8111-111111111111";
@@ -66,10 +67,11 @@ function actionFixture({ owner = false, allowed = true, locked = true, uploadErr
   const sql = async (strings, ...values) => {
     const query = strings.join("?"); queries.push({ query, values });
     if (query.includes("SELECT id,status,expires_at")) return allowed ? [{ id, status: "PENDING", expires_at: new Date(Date.now() + 3600000) }] : [];
+    if (query.includes("SELECT id FROM") && query.includes("FOR UPDATE")) return [{ id }];
     if (query.includes("FOR UPDATE")) return locked ? [{ id, status: "PENDING" }] : [];
     return [];
   };
-  sql.begin = (fn) => fn(sql);
+  sql.begin = (...args) => args.at(-1)(sql);
   const actions = load("app/actions.ts", {
     "next/navigation": { redirect, unstable_rethrow: (error) => { if (error?.digest === "NEXT_REDIRECT") throw error; } },
     "@/lib/event": { venueClasses: [], livestreamPackages: [], contributionTiers: [] },
@@ -78,6 +80,7 @@ function actionFixture({ owner = false, allowed = true, locked = true, uploadErr
     "@/lib/demo-config": { demoModeEnabled: () => false },
     "@/lib/guest": { guestOrderTokenHash: async () => owner ? null : buyer.orderAccessHash(token), guestDonationTokenHash: async () => owner ? null : buyer.orderAccessHash(token), tokenDigest: buyer.orderAccessHash },
     "@/lib/payment-proof": { validatePaymentProof: async (file) => { if (!(file instanceof File) || !file.size) throw new Error("invalid proof"); return file; } },
+    "@/lib/payment-proof-cleanup": { cleanupUnreferencedPaymentProof },
     "@/lib/private-storage": { putPrivateObject: async (...args) => { puts.push(args); if (uploadError) throw new Error("R2 unavailable"); return { key: "r2:proof/test.png" }; }, deletePrivateObject: async (key) => { deletes.push(key); } },
   });
   function form(kind, credential = token, file = true) {

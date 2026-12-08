@@ -3,6 +3,7 @@ import { z } from "zod";
 import { applyDeliveryEvent, matchesWebhookSecret } from "@/lib/delivery-events";
 import { realTransactionsEnabled } from "@/lib/providers";
 import { applyDiagnosticEmailEvent } from "@/lib/delivery-diagnostics";
+import { db } from "@/lib/db";
 
 const payloadSchema = z.object({
   id: z.union([z.string().min(1).max(250),z.number().int().positive()]).transform(String),
@@ -19,8 +20,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ sec
   const parsed = payloadSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid payload" }, { status: 400 });
   const payload = parsed.data;
-  if (!process.env.DIKONTAK_DEVICE_ID || payload.deviceId !== process.env.DIKONTAK_DEVICE_ID)
-    return NextResponse.json({ error: "invalid device" }, { status: 403 });
+  if (!process.env.DIKONTAK_DEVICE_ID || payload.deviceId !== process.env.DIKONTAK_DEVICE_ID) {
+    await db()`INSERT INTO audit_logs(action,resource_id,details) VALUES ('DIKONTAK_WEBHOOK_DEVICE_REJECTED',${payload.id},
+      ${db().json({ deviceId: payload.deviceId, status: payload.status })})`;
+    return NextResponse.json({ error: "invalid device", receivedDeviceId: payload.deviceId }, { status: 403 });
+  }
   const status = payload.status === "failed" ? "FAILED" : payload.status === "sent" ? "SENT" : "DELIVERED";
   if (status !== "SENT") await applyDiagnosticEmailEvent(payload.id,z.uuid().safeParse(payload.reference_id).data,status,"WHATSAPP");
   if (realTransactionsEnabled()) await applyDeliveryEvent({

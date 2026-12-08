@@ -11,7 +11,7 @@ assert.equal(target.pathname,"/sof_delivery_test");
 const sql = postgres(target.href,{max:10,onnotice:()=>{}});
 if (process.argv.includes("--bootstrap")) {
   for (const name of (await readdir(new URL("../db/migrations/",import.meta.url))).sort()) {
-    if (!/^\d+.*\.sql$/.test(name) || (Number(name.slice(0,3))>25 && !name.startsWith("028-"))) continue;
+    if (!/^\d+.*\.sql$/.test(name) || (Number(name.slice(0,3))>25 && !name.startsWith("028-") && !name.startsWith("033-"))) continue;
     await sql.unsafe(await readFile(new URL("../db/migrations/"+name,import.meta.url),"utf8"));
   }
 }
@@ -34,10 +34,14 @@ globalThis.fetch = async () => {throw Error("Real network transport forbidden in
 const {db} = await import("../lib/db.ts");
 const {createProviderRegistry,ProviderSendError} = await import("../lib/providers.ts");
 const {processDeliveryJobs,retryDeliveryJob,classifyDeliveryFailure} = await import("../lib/delivery-worker.ts");
-const {applyDeliveryEvent} = await import("../lib/delivery-events.ts");
+const {applyDeliveryEvent: applyEvent,recordDeliveryEvent: recordEvent,readDeliveryEvents,replayDeliveryEvents} = await import("../lib/delivery-events.ts");
+const inboxReferences = new Set();
+const applyDeliveryEvent = async event => {inboxReferences.add(event.reference);await applyEvent(event);};
+const recordDeliveryEvent = async event => {inboxReferences.add(event.reference);await recordEvent(event);};
 const {reconcileDelivery,retryDelivery} = await import("../lib/delivery-admin-actions.ts");
 const {brevoQuotaSummary,reserveBrevoAttempt} = await import("../lib/brevo-quota.ts");
 const migration = await readFile(new URL("../db/migrations/028-delivery-reconciliation.sql",import.meta.url),"utf8");
+const inboxMigration = await readFile(new URL("../db/migrations/033-delivery-event-inbox.sql",import.meta.url),"utf8");
 let orderId,staffId,customerId;
 let mode = "ok", active = 0, peak = 0;
 const sends = [];
@@ -147,6 +151,63 @@ try {
   await applyDeliveryEvent({provider:"brevo",channel:"EMAIL",status:"FAILED",reference:(await state(temporary.id)).provider_reference,dispatchKey:temporary.dispatch_key,permanent:true});
   assert.equal((await state(temporary.id)).status,"SENT");
 
+  // Shared does not send a dispatch tag: the callback is committed before acknowledgement.
+  process.env.NOTIFICATION_PROVIDER="dikontak";
+  const shared=await job({channel:"WHATSAPP",recipient:"6281234567890"});
+  const sharedReference="shared-"+shared.id;
+  const sharedProviders=createProviderRegistry({...process.env,DIKONTAK_API_BASE_URL:"https://dikontak.com/api/v3",DIKONTAK_API_TOKEN:"dummy",DIKONTAK_API_MODE:"shared",DIKONTAK_TEMPLATE_LIVESTREAM:"12345"},async (url,init)=>{
+    assert.equal(String(url),"https://dikontak.com/api/v3/waba-shared/message");
+    const request=JSON.parse(init.body);
+    assert.equal(request.reference_id,undefined);
+    const event={provider:"dikontak",channel:"WHATSAPP",reference:sharedReference,status:"DELIVERED"};
+    await Promise.all([applyDeliveryEvent(event),applyDeliveryEvent(event)]);
+    assert.equal((await state(shared.id)).status,"PROCESSING");
+    assert.equal((await readDeliveryEvents("dikontak","WHATSAPP",sharedReference)).length,1);
+    return Response.json({status:true,message_id:sharedReference});
+  });
+  await processDeliveryJobs(1,{jobId:shared.id},sharedProviders);
+  assert.equal((await state(shared.id)).status,"DELIVERED");
+  assert.equal((await state(shared.id)).provider_reference,sharedReference);
+  const savedBefore=await readDeliveryEvents("dikontak","WHATSAPP",sharedReference);
+  await sql.unsafe(inboxMigration);await sql.unsafe(inboxMigration);
+  assert.deepEqual(await readDeliveryEvents("dikontak","WHATSAPP",sharedReference),savedBefore,"Migration reruns preserve the inbox");
+  for(const status of ["SENT","FAILED"]) await applyDeliveryEvent({provider:"dikontak",channel:"WHATSAPP",reference:sharedReference,status,permanent:true});
+  await replayDeliveryEvents("dikontak","WHATSAPP",sharedReference);
+  assert.equal((await state(shared.id)).status,"DELIVERED","Replay cannot regress delivery");
+
+  const afterAck=await job();await work(afterAck.id);
+  await applyDeliveryEvent({provider:"brevo",channel:"EMAIL",reference:(await state(afterAck.id)).provider_reference,status:"DELIVERED"});
+  assert.equal((await state(afterAck.id)).status,"DELIVERED");
+
+  const deferred=await job({status:"PROCESSING",provider_name:"dikontak",submission_started_at:new Date(),channel:"WHATSAPP"});
+  const deferredReference="deferred-"+deferred.id;
+  const deferredEvent={provider:"dikontak",channel:"WHATSAPP",reference:deferredReference,status:"DELIVERED"};
+  process.env.REAL_TRANSACTIONS_ENABLED="false";
+  await recordDeliveryEvent({...deferredEvent,phone:"must-not-persist",token:"must-not-persist",payload:{code:"123456"}});
+  assert.equal((await state(deferred.id)).status,"PROCESSING","Recording alone never applies jobs");
+  assert.deepEqual(Object.keys((await readDeliveryEvents("dikontak","WHATSAPP",deferredReference))[0]).sort(),["channel","dispatchKey","permanent","provider","receivedAt","reference","status"].sort());
+  process.env.REAL_TRANSACTIONS_ENABLED="true";
+  await sql`UPDATE delivery_jobs SET status='SENT',provider_reference=${deferredReference} WHERE id=${deferred.id}`;
+  await sql`UPDATE orders SET is_demo=true WHERE id=${orderId}`;
+  await replayDeliveryEvents("dikontak","WHATSAPP",deferredReference);
+  assert.equal((await state(deferred.id)).status,"SENT","Demo jobs stay isolated");
+  await sql`UPDATE orders SET is_demo=false WHERE id=${orderId}`;
+  await replayDeliveryEvents("brevo","WHATSAPP",deferredReference);
+  await replayDeliveryEvents("dikontak","EMAIL",deferredReference);
+  assert.equal((await state(deferred.id)).status,"SENT","Provider and channel must match");
+  await replayDeliveryEvents("dikontak","WHATSAPP",deferredReference);
+  assert.equal((await state(deferred.id)).status,"DELIVERED");
+
+  const stale=await job({status:"SENT",provider_name:"brevo",provider_reference:"stale-"+randomUUID(),submission_started_at:new Date()});
+  await recordDeliveryEvent({provider:"brevo",channel:"EMAIL",reference:stale.provider_reference,status:"DELIVERED",dispatchKey:randomUUID()});
+  await replayDeliveryEvents("brevo","EMAIL",stale.provider_reference);
+  assert.equal((await state(stale.id)).status,"SENT","A stale tag cannot override a matching reference");
+  const oldReference="old-"+randomUUID();
+  await recordDeliveryEvent({provider:"brevo",channel:"EMAIL",reference:oldReference,status:"DELIVERED"});
+  await sql`UPDATE delivery_jobs SET provider_reference=${oldReference},submission_started_at=clock_timestamp()+interval '1 second' WHERE id=${stale.id}`;
+  await replayDeliveryEvents("brevo","EMAIL",oldReference);
+  assert.equal((await state(stale.id)).status,"SENT","A saved receipt from before this attempt cannot apply");
+
   const expired=await job({status:"PROCESSING",updated_at:new Date(Date.now()-360_000),submission_started_at:new Date(Date.now()-360_000)});
   await work(expired.id);assert.equal((await state(expired.id)).status,"UNKNOWN");
   const unsubmitted=await job({status:"PROCESSING",updated_at:new Date(Date.now()-360_000),submission_started_at:null});
@@ -178,8 +239,9 @@ try {
   process.env.REAL_TRANSACTIONS_ENABLED="false";
   const paused=sends.length;assert.equal((await work(quotaJob.id)).disabled,true);assert.equal(sends.length,paused);
   await action(reconcileDelivery,form(unknown,{outcome:"NOT_ACCEPTED",providerReference:""}),"unavailable");
-  console.log("Delivery hardening integration passed: migration reruns/backfill, classification, bounded concurrent claims, webhook race, quota locking, gated authorized audited reconciliation and controlled retries.");
+  console.log("Delivery hardening integration passed: migration reruns/backfill, classification, bounded concurrent claims, durable Shared callback-before-ack replay, duplicate receipts, monotonic delivery, attempt correlation, demo isolation, quota locking, gated authorized audited reconciliation and controlled retries.");
 } finally {
+  if(inboxReferences.size)await sql`DELETE FROM delivery_event_inbox WHERE reference IN ${sql([...inboxReferences])}`;
   await sql`TRUNCATE brevo_send_attempts`;
   if(orderId){await sql`DELETE FROM audit_logs WHERE resource_id IN (SELECT id::text FROM delivery_jobs WHERE order_id=${orderId})`;await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;await sql`DELETE FROM orders WHERE id=${orderId}`;}
   if(staffId)await sql`DELETE FROM users WHERE id=${staffId}`;

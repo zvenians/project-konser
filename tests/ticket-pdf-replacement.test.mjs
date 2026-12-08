@@ -13,10 +13,20 @@ function fixture() {
   const storage={async openPrivateObject(ref) {
     calls.get++;const value=objects.get(ref);return value?{size:value.length,stream:new Blob([value]).stream()}:null;
   },async putPrivateObject(ref,value) {
-    calls.put++;assert.ok(!objects.has('r2:'+ref));objects.set('r2:'+ref,Buffer.from(value));return {key:'r2:'+ref};
+    const key=ref.startsWith('r2:')?ref:'r2:'+ref;
+    calls.put++;assert.ok(!objects.has(key));objects.set(key,Buffer.from(value));return {key};
   }};
   return {bytes,row,plan,current,key,objects,calls,storage,sleep:async()=>{}};
 }
+
+test('storage fixture accepts r2 paths without doubling the scheme',async()=>{
+  for(const ref of ['tickets/one.pdf','r2:tickets/one.pdf']) {
+    const f=fixture(),result=await f.storage.putPrivateObject(ref,f.bytes);
+    assert.equal(result.key,'r2:tickets/one.pdf');
+    const opened=await f.storage.openPrivateObject(result.key);
+    assert.deepEqual(Buffer.from(await new Response(opened.stream).arrayBuffer()),f.bytes);
+  }
+});
 
 test('current pointers and checkpoints always receive full remote verification',async()=>{
   const f=fixture();f.current={file_key:f.key,file_hash:f.row.sha256};f.objects.set(f.key,f.bytes);

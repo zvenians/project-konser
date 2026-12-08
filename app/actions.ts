@@ -27,6 +27,7 @@ import { enqueueDonationDelivery, processDeliveryJobs } from "@/lib/delivery-wor
 import { after } from "next/server";
 import { parseMerchantPayment, parseTransactionFilters, QrisReviewError, transactionFilterQuery } from "@/lib/qris-review";
 import { validatePaymentProof } from "@/lib/payment-proof";
+import { cleanupUnreferencedPaymentProof } from "@/lib/payment-proof-cleanup";
 import { orderAccessToken } from "@/lib/buyer-order";
 import { requireSalesReady } from "@/lib/production-readiness";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
@@ -334,7 +335,7 @@ export async function submitPaymentProof(form: FormData) {
       await tx`INSERT INTO order_status_history(order_id,from_status,to_status) VALUES (${orderId},${order.status},'PAYMENT_REVIEW')`;
     });
   } catch (error) {
-    await deletePrivateObject(blob.key).catch(() => undefined);
+    await cleanupUnreferencedPaymentProof(db, "ORDER", orderId, blob.key, () => deletePrivateObject(blob.key));
     throw error;
   }
   redirect(`/orders/${orderId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);
@@ -359,7 +360,7 @@ export async function submitDonationProof(form: FormData) {
       await tx`UPDATE donations SET status='PENDING' WHERE id=${donationId}`;
     });
   } catch (error) {
-    await deletePrivateObject(blob.key).catch(() => undefined);
+    await cleanupUnreferencedPaymentProof(db, "DONATION", donationId, blob.key, () => deletePrivateObject(blob.key));
     throw error;
   }
   redirect(`/donations/${donationId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);

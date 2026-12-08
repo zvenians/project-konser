@@ -84,12 +84,13 @@ const query = new URLSearchParams({
   page: "1",
 });
 const detail = (t) => app.origin + list + "/" + t.id + "?" + query;
-const merchantTime = new Date(Date.now()+7*60*60*1000).toISOString().slice(0,16);
 async function fillApproval(page, reference, amount = "150000") {
+  const merchantTime = new Date(Date.now()+7*60*60*1000).toISOString().slice(0,16);
   await page.locator("input[name=receivedAmount]").fill(amount);
   await page.locator("input[name=qrisReference]").fill(reference);
   await page.locator("input[name=merchantPaidAt]").fill(merchantTime);
   await page.locator("input[name=merchantConfirmed]").check();
+  return merchantTime;
 }
 const approve = (page) =>
   page.getByRole("button", { name: "Setujui pembayaran", exact: true }).click();
@@ -168,9 +169,9 @@ try {
     "PAYMENT_REVIEW",
   );
 
-  await fillApproval(finance, baseRef);
+  const orderTime = await fillApproval(finance, baseRef);
   await secondFinance.goto(detail(donation));
-  await fillApproval(
+  const donationTime = await fillApproval(
     secondFinance,
     baseRef.slice(0, 8).toUpperCase() + " - " + baseRef.slice(8),
   );
@@ -186,10 +187,10 @@ try {
     1,
   );
   const [receipt] =
-    await sql`SELECT merchant_paid_at,amount FROM bank_receipts WHERE source_id IN (${order.id},${donation.id})`;
+    await sql`SELECT source_id,merchant_paid_at,amount FROM bank_receipts WHERE source_id IN (${order.id},${donation.id})`;
   assert.equal(
     receipt.merchant_paid_at.toISOString(),
-    new Date(merchantTime+":00+07:00").toISOString(),
+    new Date((receipt.source_id === order.id ? orderTime : donationTime)+":00+07:00").toISOString(),
   );
   assert.equal(Number(receipt.amount), 150000);
 

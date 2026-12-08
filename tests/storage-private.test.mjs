@@ -142,6 +142,37 @@ test("configuration requires dedicated R2 credentials, account and bucket; Blob 
   );
 });
 
+test("Preview requires an explicit separate bucket and never falls back to production storage", async () => {
+  const preview = { ...env, VERCEL_ENV: "preview" };
+  for (const bucket of [undefined, "", env.R2_BUCKET_NAME, "../invalid"]) {
+    const config = { ...preview, R2_PREVIEW_BUCKET_NAME: bucket };
+    assert.equal(storageConfigured(config), false);
+    let calls = 0;
+    const storage = createPrivateStorage({ env: config, client: { send: async () => { calls++; return {}; } } });
+    await assert.rejects(storage.putPrivateObject("proof.png", bytes, { contentType: "image/png" }));
+    await assert.rejects(storage.openPrivateObject("r2:proof.png"));
+    await assert.rejects(storage.deletePrivateObject("r2:proof.png"));
+    assert.equal(calls, 0);
+  }
+  const config = { ...preview, R2_PREVIEW_BUCKET_NAME: "preview-only" };
+  assert.equal(storageConfigured(config), true);
+  const buckets = [];
+  const storage = createPrivateStorage({ env: config, client: { send: async command => {
+    buckets.push(command.input.Bucket);
+    return object();
+  } } });
+  await storage.putPrivateObject("proof.png", bytes, { contentType: "image/png" });
+  const opened = await storage.openPrivateObject("r2:proof.png");
+  await opened.stream.cancel();
+  await storage.deletePrivateObject("r2:proof.png");
+  assert.deepEqual(buckets, ["preview-only", "preview-only", "preview-only"]);
+  const production = createPrivateStorage({ env: { ...config, VERCEL_ENV: "production" }, client: { send: async command => {
+    assert.equal(command.input.Bucket, env.R2_BUCKET_NAME);
+    return {};
+  } } });
+  await production.putPrivateObject("proof.png", bytes, { contentType: "image/png" });
+});
+
 test("test endpoint override requires loopback, explicit disabled transactions and test or preview mode", () => {
   const local = {
     ...env,

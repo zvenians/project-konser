@@ -6,6 +6,7 @@ import { getLocale } from "@/lib/i18n";
 import { secondaryMessages } from "@/lib/secondary-messages";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { contributionTiers } from "@/lib/event";
+import { productionReadiness } from "@/lib/production-readiness";
 
 export const dynamic = "force-dynamic";
 export default async function DonatePage({
@@ -14,6 +15,7 @@ export default async function DonatePage({
   searchParams: Promise<{ tier?: string }>;
 }) {
   const demo = demoModeEnabled();
+  const ready = demo || (await productionReadiness("DONATION")).ready;
   const locale = await getLocale();
   const t = secondaryMessages(locale).donate;
   const params = await searchParams;
@@ -74,7 +76,7 @@ export default async function DonatePage({
             </button>
           </form>
         </div>
-      ) : (
+      ) : ready ? (
         <div className="split">
           <div className="payment-box">
             <h2>
@@ -92,6 +94,8 @@ export default async function DonatePage({
             idempotencyKey={randomUUID()}
           />
         </div>
+      ) : (
+        <p className="checkout-warning">{t.donationsAreNotOpenYetOfficial}</p>
       )}
       <Link href="/">← {t.backToHome}</Link>
     </main>

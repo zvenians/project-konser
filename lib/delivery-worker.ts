@@ -6,6 +6,7 @@ import { createDonationReceiptToken, renderDonationReceipt, type DonationReceipt
 import { productionProviders, ProviderSendError, realTransactionsEnabled } from "@/lib/providers";
 import type { TransactionSql } from "postgres";
 import { reserveBrevoAttempt } from "@/lib/brevo-quota";
+import { replayDeliveryEvents } from "@/lib/delivery-events";
 
 type DeliveryScope = { orderId?: string; donationId?: string; jobId?: string };
 type DeliveryJob = {
@@ -176,13 +177,17 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
       : await providers.email.send({ recipient: job.recipient, reference: job.dispatch_key, subject: message.subject, html: emailLayout(message.subject, message.html), attachments: message.attachments });
     accepted = true;
     acceptedReference = result.reference;
-    await db()`UPDATE delivery_jobs SET status=CASE WHEN status='PROCESSING' THEN 'SENT' ELSE status END,
+    const [acknowledged] = await db()`UPDATE delivery_jobs SET status=CASE WHEN status='PROCESSING' THEN 'SENT' ELSE status END,
       provider_reference=coalesce(provider_reference,${result.reference}),
       failure_class=CASE WHEN status='PROCESSING' THEN NULL ELSE failure_class END,
       last_error=CASE WHEN status='PROCESSING' THEN NULL ELSE last_error END,
       payload=CASE WHEN ${isOtp} THEN '{}'::jsonb ELSE payload END,attempt_lease=NULL,updated_at=now()
       WHERE id=${job.id} AND dispatch_key=${job.dispatch_key}::uuid
-      AND (status IN ('SENT','DELIVERED','UNKNOWN','FAILED') OR (status='PROCESSING' AND attempt_lease=${job.attempt_lease}))`;
+      AND (status IN ('SENT','DELIVERED','UNKNOWN','FAILED') OR (status='PROCESSING' AND attempt_lease=${job.attempt_lease}))
+      RETURNING provider_reference`;
+    if (acknowledged && (provider === "dikontak" || provider === "brevo" || provider === "meta")) {
+      await replayDeliveryEvents(provider, job.channel, acknowledged.provider_reference);
+    }
     return true;
   } catch (error) {
     const failureClass = classifyDeliveryFailure(error, submissionStarted, accepted);

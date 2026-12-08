@@ -77,6 +77,7 @@ async function ticketMessage({ objects, read, channel = "EMAIL" }) {
     "@/lib/donation-receipts": {},
     "@/lib/providers": { productionProviders: {}, ProviderSendError, realTransactionsEnabled: () => true },
     "@/lib/brevo-quota": {},
+    "@/lib/delivery-events": {},
   }, "\nexport { prepareMessage };");
   const message = await worker.prepareMessage({ order_id: orderId, channel, kind: "ORDER_FULFILLMENT" }, false);
   assert.deepEqual(minted, [[orderId, undefined, 1440]]);

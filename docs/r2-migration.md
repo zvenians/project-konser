@@ -43,6 +43,8 @@ Node 24 loads `lib/private-storage.ts` directly. `createPrivateStorage({env, cli
 
 References are explicit `r2:<prefix>/sha256/<sha256>.pdf` for PDFs, or `r2:<prefix>/sha256/<sha256>` for other bytes. The prefix is part of the actual object key, with no implicit prefix applied by the adapter. Existing `r2:` refs keep their keys and must also pass GET verification.
 
+Vercel Preview must set `R2_PREVIEW_BUCKET_NAME` to a separate bucket, different from `R2_BUCKET_NAME`. The adapter uses only that Preview bucket for R2 uploads, reads and deletes and fails closed if it is missing, invalid or equal to `R2_BUCKET_NAME`. Production continues to use `R2_BUCKET_NAME`. Configure Preview credentials with access only to its bucket. The gated loopback `R2_TEST_ENDPOINT` continues to use its disposable `R2_BUCKET_NAME`. References remain `r2:<object-path>`; neither the bucket name nor the endpoint belongs in the reference.
+
 The migration uses conditional SDK `PutObject` with `IfNoneMatch: '*'`, `StorageClass: STANDARD`, `Metadata.sha256` computed from the uploaded bytes, and private/no-store caching. Existing objects are verified rather than overwritten. A concurrent-create HTTP 412 is followed by full GET verification. [Cloudflare documents atomic conditional writes](https://developers.cloudflare.com/r2/api/s3/conditional-operations/). No public bucket URL or presigned download is generated.
 
 ## Validate and plan without storage or DB writes

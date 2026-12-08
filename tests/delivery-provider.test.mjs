@@ -22,6 +22,7 @@ async function worker({ sql, reserve, clock, providers }) {
         "@/lib/db": { db: () => sql }, "@/lib/download-tokens": {}, "@/lib/donation-receipts": {},
         "@/lib/providers": { productionProviders: providers, ProviderSendError: ProviderError, realTransactionsEnabled: () => true },
         "@/lib/brevo-quota": { reserveBrevoAttempt: reserve },
+        "@/lib/delivery-events": { replayDeliveryEvents: async () => [] },
       };
       if (name in imports) return imports[name];
       throw Error(`Unexpected import ${name}`);
