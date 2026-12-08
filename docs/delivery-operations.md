@@ -74,3 +74,21 @@ A production connectivity email with an explicitly invalid sample PDF was sent f
 The Brevo adapter now omits the optional attachment field for both missing and empty attachment lists. This preserves delivery of the private-link fallback when storage is unavailable, without submitting an empty attachment array. Regression tests exercise absent/empty attachments, retained PDF contents, and rejection of submissions without provider confirmation.
 
 The ten-minute GitHub recovery workflow is active and its latest runs completed successfully. Sales remain closed, so these runs do not prove dispatch of customer orders. Dikontak support remains open, and `symphony_livestream_receipt` remains under provider review.
+
+### Real workflow email checks, 8 December 2026
+
+A temporary Brevo key with only Transactional email scope was used against a fresh loopback `sof_operations_test` database. `scripts/live-email-integration.mjs` requires an explicit live-send confirmation, the authorized recipient, a private key file, and a loopback application/database. Its transport refuses any other destination and permits at most three emails per invocation. Every message is marked as an isolated test; no production orders or inventory are used.
+
+The guest livestream form created an OTP delivery job. The real Brevo transport accepted that email, and the queued code was used to verify the local guest session and obtain entitled access. Order fulfillment and email ticket claim sent scoped private links through the same worker. Authorized links rendered ticket choices, expired links rendered the not-found page, and the PDF API denied missing/expired authorization with HTTP 404. The unavailable fixture PDF exercised the private-link fallback, not PDF byte downloads. Test messages link to `example.test` deliberately; local authorization was checked against the equivalent loopback URLs.
+
+Brevo's event API confirmed DELIVERED for all three workflow emails. The first OTP confirmation appeared after the initial polling window and was reconciled separately. Two earlier test-run assertions were corrected: livestream access must reuse the viewing session already started by the page, and a streamed Next.js not-found page can retain HTTP 200 while its PDF API correctly returns 404. Seven emails total were accepted across the three attempts. No additional sends were used for reconciliation.
+
+The temporary key was deactivated in Brevo, API access with it returned 401, and its private local file was removed. The production key remains active. Provider event details are stored outside Git. This proves real email transport plus isolated application workflows; it does not prove production order fulfillment, inbox placement, PDF storage/download, WhatsApp delivery, or three-hour playback. Sales remain closed. Dikontak's support ticket is still open; an approval notification for the replacement livestream template has arrived.
+
+### WhatsApp Utility receipt and OTP recheck, 8 December 2026
+
+The provider dashboard confirms `symphony_livestream_receipt` as Approved, Meta template ID `2059314648787862`. One dashboard Utility test used the corrected authorized number, an explicitly test-only order reference, and the public livestream URL without granting access. Dikontak recorded Delivered and the recipient confirmed receipt. This proves that template's dashboard delivery, not the application's automatic dispatch or tracking callback.
+
+An application-side OTP diagnostic still returned HTTP 422 `template_variable_mismatch`, expecting zero variables instead of the documented single code. It has no provider message reference and is recorded FAILED. Diagnostic sending was disabled again. The support ticket remains open. Do not remove the OTP code or fabricate a success to bypass this rejection.
+
+The Shared number is provider-owned and listed as Silvanix. Its customer panel offers templates, sending, API keys and webhooks, with no display-name edit. A Symphony of Faith sender name requires provider confirmation of an appropriate dedicated/owned-number arrangement; no package or number was purchased or changed.
