@@ -13,7 +13,7 @@ import { demoModeEnabled } from "@/lib/demo-config";
 import { deliveryStatus } from "@/lib/delivery-labels";
 
 export const dynamic = "force-dynamic";
-export const metadata = { robots: { index: false, follow: false }, referrer: "same-origin" as const };
+export const metadata = { robots: { index: false, follow: false }, referrer: "no-referrer" as const };
 
 export default async function DonationStatus({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ access?: string | string[] }> }) {
   const parsed = z.uuid().safeParse((await params).id);
