@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { put, del } from "@vercel/blob";
 import { PDFDocument } from "pdf-lib";
 import { chromium } from "playwright";
@@ -9,14 +10,17 @@ import { browserLaunchOptions } from "./browser-launch.mjs";
 
 const app = new URL(process.env.APP_URL);
 const db = new URL(process.env.DATABASE_URL);
-const blobApi = new URL(process.env.VERCEL_BLOB_API_URL);
+const fixtureFile = process.env.READONLY_PDF_FIXTURES;
+const readonlyFixtures = fixtureFile ? JSON.parse(await readFile(fixtureFile, "utf8")) : null;
+const blobApi = readonlyFixtures ? null : new URL(process.env.VERCEL_BLOB_API_URL);
 assert.ok(["127.0.0.1", "localhost"].includes(app.hostname));
-for (const url of [db, blobApi]) assert.equal(url.hostname, "127.0.0.1");
+for (const url of [db, blobApi].filter(Boolean)) assert.equal(url.hostname, "127.0.0.1");
 assert.equal(db.pathname, "/sof_operations_test");
-assert.equal(
+if (!readonlyFixtures) assert.equal(
   process.env.BLOB_READ_WRITE_TOKEN,
   "vercel_blob_rw_sofmock_test_only",
 );
+if (readonlyFixtures) assert.equal(readonlyFixtures.length, 2);
 
 const token = () => randomBytes(32).toString("base64url");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
@@ -40,18 +44,29 @@ try {
   const [item] =
     await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price) VALUES (${orderId},${category.id},2,${category.price}) RETURNING id`;
   for (let i = 0; i < 2; i++) {
-    const bytes = await PDFDocument.create();
-    bytes.addPage().drawText("PDF FIXTURE " + i);
-    original.push(Buffer.from(await bytes.save()));
-    const blob = await put(`buyer-test/${orderId}/${i}.pdf`, original[i], {
-      access: "private",
-      contentType: "application/pdf",
-    });
-    assert.equal(new URL(blob.url).origin, blobApi.origin);
-    objectUrls.push(blob.url);
+    let fileKey;
+    if (readonlyFixtures) {
+      const fixture = readonlyFixtures[i];
+      assert.match(fixture.file_key, /^tickets\/[a-f0-9-]+\/[a-f0-9-]+\.pdf$/);
+      assert.match(fixture.file_hash, /^[a-f0-9]{64}$/);
+      original.push(await readFile(join(dirname(fixtureFile), `readonly-pdf-fixture-${i}.pdf`)));
+      assert.equal(hash(original[i]), fixture.file_hash);
+      fileKey = fixture.file_key;
+    } else {
+      const bytes = await PDFDocument.create();
+      bytes.addPage().drawText("PDF FIXTURE " + i);
+      original.push(Buffer.from(await bytes.save()));
+      const blob = await put(`buyer-test/${orderId}/${i}.pdf`, original[i], {
+        access: "private",
+        contentType: "application/pdf",
+      });
+      assert.equal(new URL(blob.url).origin, blobApi.origin);
+      objectUrls.push(blob.url);
+      fileKey = blob.url;
+    }
     const [ticket] =
       await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status,original_name)
-      VALUES (${category.id},${blob.url},${hash(orderId + i)},${orderId + i},'SOLD','official-ticket.pdf') RETURNING id`;
+      VALUES (${category.id},${fileKey},${hash(original[i])},${orderId + i},'SOLD','official-ticket.pdf') RETURNING id`;
     ticketIds.push(ticket.id);
     await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
   }

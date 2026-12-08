@@ -103,11 +103,15 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
         const template = required(env, templateKey);
         const selector = /^[a-z][a-z0-9_]*$/.test(template) ? { name: template, language: "id" } : { id: template };
         const variables = input.template === "symphony_otp" ? input.variables.slice(0, 1) : input.variables;
+        const otp = input.template === "symphony_otp";
+        if (otp && !/^\d{6}$/.test(variables[0] || "")) throw new Error("Kode OTP harus enam digit.");
         if (base !== "https://dikontak.com/api/v3") throw new Error("Base URL Dikontak harus endpoint resmi.");
         const response = await sendRequest(transport, base + "/waba/template", {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: selector, body: { variables } }),
+          body: JSON.stringify({ reference_id: input.reference, to: input.recipient.replace(/^\+/, ""), template: selector,
+            ...(otp && env.DIKONTAK_OTP_CODE_LOCATION === "button"
+              ? { buttons: [{ index: 0, type: "otp", code: variables[0] }] } : { body: { variables } }) }),
           signal: AbortSignal.timeout(15000),
         }, "Dikontak");
         const payload = await response.json().catch(() => null) as { status?: boolean; error?: { code?: string; message?: string }; data?: { message_id?: unknown } } | null;

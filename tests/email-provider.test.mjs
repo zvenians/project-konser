@@ -12,6 +12,19 @@ const environment = {
   EMAIL_PROVIDER: "brevo", BREVO_API_KEY: "test-only", BREVO_SENDER_EMAIL: "tickets@example.test",
 };
 
+test("Dikontak Authentication keeps the six-digit code in the documented OTP button", async () => {
+  let sent;
+  const providers = createProviderRegistry({ ...environment, NOTIFICATION_PROVIDER: "dikontak",
+    DIKONTAK_API_BASE_URL: "https://dikontak.com/api/v3", DIKONTAK_API_TOKEN: "test-only", DIKONTAK_TEMPLATE_OTP: "symphony_otp", DIKONTAK_OTP_CODE_LOCATION: "button" }, async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({ status: true, data: { message_id: "test-message" } });
+  });
+  await providers.notification.sendTemplate({ recipient: "6281200000000", reference: "test-otp", template: "symphony_otp", variables: ["123456", "5"] });
+  assert.equal(Object.hasOwn(sent, "body"), false);
+  assert.deepEqual(sent.buttons, [{ index: 0, type: "otp", code: "123456" }]);
+  await assert.rejects(providers.notification.sendTemplate({ recipient: "6281200000000", template: "symphony_otp", variables: ["invalid"] }), /OTP/);
+});
+
 test("Brevo omits absent and empty attachments for OTP and private-link fallback", async () => {
   const bodies = [];
   const providers = createProviderRegistry(environment, async (url, init) => {

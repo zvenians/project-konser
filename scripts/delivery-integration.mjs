@@ -24,6 +24,7 @@ Object.assign(process.env, {
   DIKONTAK_API_BASE_URL: "https://dikontak.com/api/v3", DIKONTAK_API_TOKEN: "dummy",
   DIKONTAK_TEMPLATE_DONATION: "approved-donation", DIKONTAK_TEMPLATE_ORDER: "approved-order",
   DIKONTAK_TEMPLATE_LIVESTREAM: "approved-stream", DIKONTAK_TEMPLATE_OTP: "symphony_otp",
+  DIKONTAK_OTP_CODE_LOCATION: "button",
   DIKONTAK_DEVICE_ID: "mock-device", DIKONTAK_WEBHOOK_SECRET: randomUUID(),
   BREVO_API_KEY: "dummy", BREVO_SENDER_EMAIL: "staff@example.test", BREVO_WEBHOOK_SECRET: randomUUID(),
 });
@@ -144,7 +145,7 @@ try {
   assert.deepEqual(otp.payload,{});
   await providers.notification.sendTemplate({recipient:"+6281200000000",reference:randomUUID(),template:"symphony_otp",variables:["123456","5"]});
   assert.deepEqual(requests.at(-1).body.template,{name:"symphony_otp",language:"id"});
-  assert.deepEqual(requests.at(-1).body.body.variables,["123456"]);
+  assert.deepEqual(requests.at(-1).body.buttons,[{index:0,type:"otp",code:"123456"}]);
 
   await sql`TRUNCATE brevo_send_attempts`;
   await sql`INSERT INTO brevo_send_attempts(dispatch_key) SELECT gen_random_uuid() FROM generate_series(1,269)`;
@@ -204,7 +205,8 @@ try {
       const request=JSON.parse(init.body);
       assert.equal(request.to,"6281200000000");
       assert.deepEqual(request.template,{name:"symphony_otp",language:"id"});
-      assert.equal(request.body.variables.length,1);
+      assert.equal(request.body,undefined);
+      assert.match(request.buttons[0].code,/^\d{6}$/);
       return Response.json({status:true,data:{message_id:"wa-diagnostic"}});
     };
     const waBefore=await brevoSendQuota();
