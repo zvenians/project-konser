@@ -9,7 +9,7 @@ import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { guestOrderTokenHash } from "@/lib/guest";
-import { orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
+import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { formatRupiah } from "@/lib/locale-format";
 import { getLocale } from "@/lib/i18n";
 import { deliveryStatus } from "@/lib/delivery-labels";
@@ -41,13 +41,16 @@ export default async function OrderPage({
   const en = locale === "en";
   const demo = demoModeEnabled();
   const [order] =
-    await db()`SELECT id,status,total,expires_at,expires_at<=now() AS expired,buyer_name,buyer_phone,buyer_email,guest_token_hash
+    await db()`SELECT id,status,total,expires_at,expires_at<=now() AS expired,buyer_name,buyer_phone,buyer_email,guest_token_hash,
+      (guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) AS guest_access_active
     FROM orders WHERE id=${id} AND is_demo=${demo}
-    AND (guest_token_hash=${accessHash} OR guest_token_hash=${cookieHash} OR user_id=${user?.id ?? null})`;
+    AND (((guest_token_hash=${accessHash} OR guest_token_hash=${cookieHash})
+      AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL)
+      OR user_id=${user?.id ?? null})`;
   if (!order) notFound();
 
   const trackedToken =
-    accessHash && accessHash === order.guest_token_hash
+    guestAccessMatches(order, accessHash)
       ? accessToken
       : undefined;
   const accessQuery = trackedToken

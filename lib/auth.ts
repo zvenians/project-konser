@@ -1,9 +1,19 @@
 import "server-only";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { createHash, randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { hasCapability } from "@/lib/permissions";
+import { consumeRateLimit } from "@/lib/security-rate-limit";
+
+/** Call before looking up credentials or comparing passwords, including unknown accounts. */
+export async function consumeLoginRateLimits(destination: string): Promise<boolean> {
+  const ip = (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 128) || "unknown";
+  const windowSeconds = 900;
+  if (!(await consumeRateLimit({ scope: "login-global", keys: [], limit: 1000, windowSeconds }))) return false;
+  if (!(await consumeRateLimit({ scope: "login-ip", keys: [ip], limit: 30, windowSeconds }))) return false;
+  return consumeRateLimit({ scope: "login-destination", keys: [destination.trim().toLowerCase()], limit: 10, windowSeconds });
+}
 
 const digest = (token: string) =>
   createHash("sha256").update(token).digest("hex");

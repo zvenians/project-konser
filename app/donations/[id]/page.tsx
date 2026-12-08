@@ -4,8 +4,10 @@ import Link from "next/link";
 import { z } from "zod";
 import { submitDonationProof } from "@/app/actions";
 import { QrisPayment } from "@/components/qris-payment";
+import { currentUser } from "@/lib/auth";
+import { orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { db } from "@/lib/db";
-import { guestDonationTokenHash, tokenDigest } from "@/lib/guest";
+import { guestDonationTokenHash } from "@/lib/guest";
 import { getLocale } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { deliveryStatus } from "@/lib/delivery-labels";
@@ -13,15 +15,18 @@ import { deliveryStatus } from "@/lib/delivery-labels";
 export const dynamic = "force-dynamic";
 export const metadata = { robots: { index: false, follow: false }, referrer: "no-referrer" as const };
 
-export default async function DonationStatus({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ access?: string }> }) {
+export default async function DonationStatus({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ access?: string | string[] }> }) {
   const parsed = z.uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
   const demo = demoModeEnabled();
-  const accessToken = (await searchParams).access;
-  const tokenHash = demo ? null : accessToken && accessToken.length >= 32 ? tokenDigest(accessToken) : await guestDonationTokenHash();
-  const [donation] = demo
-    ? await db()`SELECT id,amount,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous FROM donations WHERE id=${parsed.data} AND is_demo=true`
-    : await db()`SELECT id,amount,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous FROM donations WHERE id=${parsed.data} AND is_demo=false AND guest_token_hash=${tokenHash}`;
+  const accessToken = orderAccessToken((await searchParams).access);
+  const [cookieHash, user] = await Promise.all([guestDonationTokenHash(), currentUser()]);
+  const tokenHash = orderAccessHash(accessToken);
+  const [donation] = await db()`SELECT id,amount,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous
+      FROM donations WHERE id=${parsed.data} AND is_demo=${demo}
+      AND (((guest_token_hash=${tokenHash} OR guest_token_hash=${cookieHash})
+        AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL)
+        OR user_id=${user?.id ?? null})`;
   if (!donation) notFound();
   const [submission] = demo ? [] : await db()`SELECT status,rejection_reason,submitted_at FROM payment_submissions WHERE source_type='DONATION' AND source_id=${parsed.data} ORDER BY submitted_at DESC LIMIT 1`;
   const locale = await getLocale();

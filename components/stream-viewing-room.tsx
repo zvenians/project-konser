@@ -11,6 +11,7 @@ type Payload = {
   playback: PlaybackAccess | null;
   retainPlayback?: boolean;
   playbackError?: boolean;
+  accessExpiresAt: number;
 };
 
 const storageKey = "sof_stream_session";
@@ -30,18 +31,32 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
   const busyRef = useRef(false);
   const lastPlayback = useRef<PlaybackAccess | null>(null);
   const blocked = useRef(false);
+  const activeRequest = useRef<AbortController | null>(null);
+  const failures = useRef(0);
+  const lastAttempt = useRef(0);
   const load = useCallback(async (reason: "auto" | "retry" | "takeover") => {
-    if (busyRef.current || (reason === "auto" && blocked.current)) return;
+    if (
+      busyRef.current ||
+      (reason === "auto" && blocked.current) ||
+      Date.now() - lastAttempt.current < 1_000 ||
+      !navigator.onLine
+    )
+      return;
     busyRef.current = true;
+    lastAttempt.current = Date.now();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 10_000);
     if (reason !== "auto") setBusy(true);
-    if (reason === "retry" && blocked.current)
-      sessionStorage.removeItem(storageKey);
     try {
+      if (reason === "retry" && blocked.current)
+        sessionStorage.removeItem(storageKey);
       const session = sessionStorage.getItem(storageKey) || "";
       const previous = lastPlayback.current;
       const response = await fetch("/api/livestream/access", {
         method: "POST",
         cache: "no-store",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(session && /^[A-Za-z0-9_-]{43}$/.test(session)
@@ -49,12 +64,16 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
             : {}),
           takeover: reason === "takeover",
           refreshPlayback:
+            reason !== "auto" ||
             previous?.provider !== "cloudflare" ||
             Date.parse(previous.expiresAt) <= Date.now() + 30_000,
         }),
       });
       const payload = await response.json();
+      if (activeRequest.current !== controller) return;
       if (!response.ok) {
+        if (response.status >= 500 || response.status === 429)
+          throw new Error("Transient access failure");
         blocked.current = blockingErrors.has(payload.error);
         lastPlayback.current = null;
         setData(null);
@@ -62,41 +81,74 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
         return;
       }
       sessionStorage.setItem(storageKey, payload.session);
-      const playback = payload.retainPlayback
-        ? lastPlayback.current
-        : payload.playback;
+      failures.current = 0;
+      const retainOnProviderFailure =
+        payload.playbackError &&
+        previous?.provider === "cloudflare" &&
+        Date.parse(previous.expiresAt) > Date.now();
+      const playback =
+        payload.retainPlayback || retainOnProviderFailure
+          ? lastPlayback.current
+          : payload.playback;
       lastPlayback.current = playback;
       blocked.current = false;
       setData({ ...payload, playback });
       setError(payload.playbackError ? "PLAYBACK_UNAVAILABLE" : "");
     } catch {
-      lastPlayback.current = null;
-      setData(null);
+      if (activeRequest.current !== controller) return;
+      failures.current = Math.min(failures.current + 1, 4);
       setError("PLAYBACK_UNAVAILABLE");
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      clearTimeout(timeout);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    const initial = setTimeout(() => {
+    let disposed = false;
+    let poll: ReturnType<typeof setTimeout>;
+    const tick = async () => {
       setNow(Date.now());
-      void load("auto");
-    }, 0);
-    const poll = setInterval(() => {
-      void load("auto");
-    }, 15_000);
+      await load("auto");
+      if (!disposed) {
+        const delay = failures.current
+          ? Math.min(12_000, 1_000 * 2 ** (failures.current - 1))
+          : 12_000;
+        poll = setTimeout(tick, delay + Math.random() * 3_000);
+      }
+    };
+    poll = setTimeout(tick, 0);
+    const reconnect = () => {
+      if (document.visibilityState === "visible") void load("auto");
+    };
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", reconnect);
     const clock = setInterval(() => setNow(Date.now()), 1_000);
     return () => {
-      clearTimeout(initial);
-      clearInterval(poll);
+      disposed = true;
+      clearTimeout(poll);
       clearInterval(clock);
+      window.removeEventListener("online", reconnect);
+      document.removeEventListener("visibilitychange", reconnect);
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+      busyRef.current = false;
     };
   }, [load]);
 
   const state = data?.config.state ?? "NOT_STARTED";
-  const playback = data?.playback;
+  const playback =
+    data &&
+    now < data.accessExpiresAt &&
+    data?.config.state !== "ENDED" &&
+    (data?.playback?.provider !== "cloudflare" ||
+      Date.parse(data.playback.expiresAt) > now)
+      ? data?.playback
+      : null;
   const timeRemaining =
     data && now
       ? Math.max(

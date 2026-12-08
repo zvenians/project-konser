@@ -4,7 +4,6 @@ import { db } from "@/lib/db";
 import { createTicketDownloadToken } from "@/lib/download-tokens";
 import { createDonationReceiptToken, renderDonationReceipt, type DonationReceipt } from "@/lib/donation-receipts";
 import { productionProviders, ProviderSendError, realTransactionsEnabled } from "@/lib/providers";
-import { demoModeEnabled } from "@/lib/demo-config";
 import type { TransactionSql } from "postgres";
 import { reserveBrevoAttempt } from "@/lib/brevo-quota";
 
@@ -42,58 +41,96 @@ export async function enqueueDonationDelivery(tx: TransactionSql, donationId: st
     ON CONFLICT (donation_id,channel,kind,recipient) DO NOTHING`;
 }
 
-export async function retryDeliveryJob(id: string, actorId: string) {
-  if (demoModeEnabled()) return false;
+export async function retryDeliveryJob(id: string, actorId: string, reason = "", dispatchKey = "") {
+  if (!realTransactionsEnabled() || reason.trim().length < 10 || reason.length > 500 || !dispatchKey) return false;
   return db().begin(async tx => {
+    const [actor] = await tx`SELECT id FROM users WHERE id=${actorId} AND role IN ('ADMIN','FINANCE') AND is_demo=false FOR SHARE`;
+    if (!actor) return false;
+    const [previous] = await tx`SELECT * FROM delivery_jobs WHERE id=${id} AND dispatch_key=${dispatchKey}::uuid FOR UPDATE`;
+    if (!previous) return false;
     const [job] = await tx`UPDATE delivery_jobs j SET status='PENDING',attempts=0,last_error=NULL,
-      next_attempt_at=now(),updated_at=now(),dispatch_key=gen_random_uuid(),
+      failure_class=NULL,manual_retry_count=manual_retry_count+1,last_manual_retry_at=now(),
+      next_attempt_at=greatest(next_attempt_at,now()+interval '5 minutes'),updated_at=now(),dispatch_key=gen_random_uuid(),
       attempt_lease=NULL,submission_started_at=NULL,provider_reference=NULL,provider_name=NULL
-      WHERE j.id=${id} AND j.status IN ('FAILED','SENT','DELIVERED') AND right(j.kind,4)<>'_OTP'
+      WHERE j.id=${id} AND j.status='FAILED' AND j.failure_class IN ('TEMPORARY','PERMANENT')
+      AND j.manual_retry_count<3 AND right(j.kind,4)<>'_OTP'
+      AND (j.last_manual_retry_at IS NULL OR j.last_manual_retry_at<now()-interval '5 minutes')
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
-      RETURNING j.id,j.channel`;
+      RETURNING j.id,j.channel,j.dispatch_key,j.manual_retry_count`;
     if (!job) return false;
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
-      VALUES (${actorId},'RETRY_DELIVERY',${id},jsonb_build_object('channel',${job.channel}::text))`;
+      VALUES (${actorId},'RETRY_DELIVERY',${id},${tx.json({ channel: job.channel, reason: reason.trim(),
+        previousStatus: previous.status, failureClass: previous.failure_class, attempts: previous.attempts,
+        dispatchKey: previous.dispatch_key, nextDispatchKey: job.dispatch_key, manualRetryCount: job.manual_retry_count,
+        provider: previous.provider_name, providerReference: previous.provider_reference })})`;
     return true;
   });
 }
 
-export async function processDeliveryJobs(limit = 10, scope: DeliveryScope = {}, providers = productionProviders) {
+export async function processDeliveryJobs(limit = 40, scope: DeliveryScope = {}, providers = productionProviders) {
   if (!realTransactionsEnabled()) return { processed: 0, disabled: true };
+  const boundedLimit = Number.isFinite(limit) ? Math.max(1, Math.min(Math.floor(limit), 100)) : 40;
+  const deadline = Date.now() + 45_000;
+  let claimed = 0;
+  let processed = 0;
   const { orderId = null, donationId = null, jobId = null } = scope;
-  const jobs = await db().begin(async tx => {
-    await tx`UPDATE delivery_jobs j SET status=CASE WHEN submission_started_at IS NULL AND attempts<5 THEN 'PENDING'
+  await db().begin(async tx => {
+    await tx`WITH expired AS (
+      SELECT j.id FROM delivery_jobs j WHERE j.status='PROCESSING' AND j.updated_at<now()-interval '5 minutes'
+      AND (${orderId}::uuid IS NULL OR j.order_id=${orderId}) AND (${donationId}::uuid IS NULL OR j.donation_id=${donationId})
+      AND (${jobId}::uuid IS NULL OR j.id=${jobId})
+      AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.is_demo=false)
+        OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.is_demo=false))
+      ORDER BY j.updated_at,j.id LIMIT ${boundedLimit} FOR UPDATE OF j SKIP LOCKED
+    ) UPDATE delivery_jobs j SET status=CASE WHEN submission_started_at IS NULL AND attempts<5 THEN 'PENDING'
         WHEN submission_started_at IS NULL THEN 'FAILED' ELSE 'UNKNOWN' END,
+      failure_class=CASE WHEN submission_started_at IS NOT NULL THEN 'UNKNOWN'
+        WHEN attempts>=5 THEN 'PERMANENT' ELSE NULL END,
       next_attempt_at=now(),last_error=CASE WHEN submission_started_at IS NULL THEN 'Job expired before sending'
         ELSE 'Provider acceptance unknown; reconcile before resending' END,attempt_lease=NULL,updated_at=now()
-      WHERE j.status='PROCESSING' AND j.updated_at<now()-interval '5 minutes'
-      AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.is_demo=false)
-        OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.is_demo=false))`;
-    return tx<DeliveryJob[]>`WITH picked AS (
+      FROM expired WHERE j.id=expired.id`;
+  });
+  while (claimed < boundedLimit && Date.now() < deadline && realTransactionsEnabled()) {
+    const jobs = await db().begin(async tx => {
+      return tx<DeliveryJob[]>`WITH picked AS (
       SELECT j.id FROM delivery_jobs j
-      WHERE j.status IN ('PENDING','FAILED') AND j.next_attempt_at<=now() AND j.attempts<5
+      WHERE (j.status='PENDING' OR (j.status='FAILED' AND j.failure_class='TEMPORARY'))
+      AND j.next_attempt_at<=now() AND j.attempts<5
       AND (${orderId}::uuid IS NULL OR j.order_id=${orderId}) AND (${donationId}::uuid IS NULL OR j.donation_id=${donationId})
       AND (${jobId}::uuid IS NULL OR j.id=${jobId})
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
-      ORDER BY (right(j.kind,4)='_OTP') DESC,j.created_at,j.id LIMIT ${Math.max(1,Math.min(limit,20))} FOR UPDATE OF j SKIP LOCKED
+      ORDER BY (right(j.kind,4)='_OTP') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4,boundedLimit-claimed)} FOR UPDATE OF j SKIP LOCKED
     ) UPDATE delivery_jobs j SET status='PROCESSING',attempts=j.attempts+1,attempt_lease=gen_random_uuid(),
         dispatch_key=CASE WHEN j.status='FAILED' THEN gen_random_uuid() ELSE j.dispatch_key END,
-        submission_started_at=NULL,provider_name=NULL,provider_reference=NULL,updated_at=now()
+        failure_class=NULL,submission_started_at=NULL,provider_name=NULL,provider_reference=NULL,updated_at=now()
       FROM picked WHERE j.id=picked.id RETURNING j.*`;
-  });
-  const results = await Promise.all(jobs.map(job => processJob(job, providers)));
-  return { processed: results.filter(Boolean).length, disabled: false };
+    });
+    if (!jobs.length) break;
+    claimed += jobs.length;
+    const results = await Promise.all(jobs.map(job => processJob(job, providers, deadline)));
+    processed += results.filter(Boolean).length;
+  }
+  return { processed, claimed, disabled: false };
 }
 
-async function processJob(job: DeliveryJob, providers: typeof productionProviders) {
+export function classifyDeliveryFailure(error: unknown, submissionStarted: boolean, accepted = false) {
+  if (accepted || (error instanceof ProviderSendError && error.uncertain)) return "UNKNOWN";
+  if (error instanceof ProviderSendError) return /HTTP 429\b/.test(error.message) ? "TEMPORARY" : "PERMANENT";
+  if (error instanceof Error && /belum dikonfigurasi|belum diaktifkan|tidak dikenal|harus endpoint resmi/.test(error.message)) return "PERMANENT";
+  return submissionStarted ? "UNKNOWN" : "TEMPORARY";
+}
+
+async function processJob(job: DeliveryJob, providers: typeof productionProviders, deadline: number) {
   const isOtp = job.kind.endsWith("_OTP");
   let accepted = false;
+  let acceptedReference: string | null = null;
+  let submissionStarted = false;
   try {
     const expiresAt = Date.parse(job.payload.expiresAt || "") || job.created_at.getTime() + 300_000;
     if (isOtp && (!job.payload.code || !/^\d{6}$/.test(job.payload.code) || expiresAt<=Date.now())) {
-      await db()`UPDATE delivery_jobs SET status='FAILED',attempts=5,payload='{}',last_error='Kode OTP kedaluwarsa.',
+      await db()`UPDATE delivery_jobs SET status='FAILED',failure_class='PERMANENT',attempts=5,payload='{}',last_error='Kode OTP kedaluwarsa.',
         attempt_lease=NULL,updated_at=now() WHERE id=${job.id} AND attempt_lease=${job.attempt_lease}`;
       return false;
     }
@@ -104,11 +141,17 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
       const [leased] = await tx`SELECT id FROM delivery_jobs WHERE id=${job.id}
         AND status='PROCESSING' AND attempt_lease=${job.attempt_lease} FOR UPDATE`;
       if (!leased) return false;
+      if (Date.now() >= deadline || !realTransactionsEnabled()) {
+        await tx`UPDATE delivery_jobs SET status='PENDING',attempts=greatest(attempts-1,0),attempt_lease=NULL,updated_at=now()
+          WHERE id=${job.id}`;
+        return false;
+      }
       if (!whatsapp && provider === "brevo" && process.env.BREVO_API_KEY?.trim() && process.env.BREVO_SENDER_EMAIL?.trim()) {
         const retryAt = await reserveBrevoAttempt(tx, job.dispatch_key, isOtp);
         if (retryAt) {
           const expiresWhileWaiting = isOtp && expiresAt <= retryAt.getTime();
           await tx`UPDATE delivery_jobs SET status=${expiresWhileWaiting ? "FAILED" : "PENDING"},
+            failure_class=${expiresWhileWaiting ? "PERMANENT" : null},
             attempts=CASE WHEN ${expiresWhileWaiting} THEN 5 ELSE greatest(attempts-1,0) END,
             payload=CASE WHEN ${expiresWhileWaiting} THEN '{}'::jsonb ELSE payload END,
             last_error=${expiresWhileWaiting ? "Kuota Brevo habis sebelum kode OTP dapat dikirim." : "Menunggu kuota Brevo."},
@@ -121,21 +164,29 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
       return true;
     });
     if (!started) return false;
+    submissionStarted = true;
     const result = whatsapp
       ? await providers.notification.sendTemplate({ recipient: job.recipient, reference: job.dispatch_key, template: message.template, variables: message.variables })
       : await providers.email.send({ recipient: job.recipient, reference: job.dispatch_key, subject: message.subject, html: emailLayout(message.subject, message.html), attachments: message.attachments });
     accepted = true;
-    await db()`UPDATE delivery_jobs SET status='SENT',provider_reference=${result.reference},last_error=NULL,
+    acceptedReference = result.reference;
+    await db()`UPDATE delivery_jobs SET status=CASE WHEN status='PROCESSING' THEN 'SENT' ELSE status END,
+      provider_reference=coalesce(provider_reference,${result.reference}),
+      failure_class=CASE WHEN status='PROCESSING' THEN NULL ELSE failure_class END,
+      last_error=CASE WHEN status='PROCESSING' THEN NULL ELSE last_error END,
       payload=CASE WHEN ${isOtp} THEN '{}'::jsonb ELSE payload END,attempt_lease=NULL,updated_at=now()
-      WHERE id=${job.id} AND status='PROCESSING' AND attempt_lease=${job.attempt_lease}`;
+      WHERE id=${job.id} AND dispatch_key=${job.dispatch_key}::uuid
+      AND (status IN ('SENT','DELIVERED','UNKNOWN','FAILED') OR (status='PROCESSING' AND attempt_lease=${job.attempt_lease}))`;
     return true;
   } catch (error) {
-    const uncertain = accepted || (error instanceof ProviderSendError && error.uncertain);
+    const failureClass = classifyDeliveryFailure(error, submissionStarted, accepted);
+    const uncertain = failureClass === "UNKNOWN";
     const message = error instanceof Error ? error.message.slice(0,250) : "Pengiriman gagal.";
     // Don't persist SQL/blob diagnostics: they may include private storage URLs.
     const safeError = error instanceof ProviderSendError || /^([A-Z_]+ belum dikonfigurasi\.|.* belum diaktifkan oleh penyelenggara\.)$/.test(message)
       ? message : uncertain ? "Provider acceptance unknown; reconcile before resending" : "Persiapan pengiriman gagal.";
-    await db()`UPDATE delivery_jobs SET status=${uncertain ? "UNKNOWN" : "FAILED"},last_error=${safeError},
+    await db()`UPDATE delivery_jobs SET status=${uncertain ? "UNKNOWN" : "FAILED"},failure_class=${failureClass},last_error=${safeError},
+      provider_reference=coalesce(provider_reference,${acceptedReference}),
       next_attempt_at=now()+(least(attempts,5)*interval '5 minutes'),attempt_lease=NULL,updated_at=now()
       WHERE id=${job.id} AND status='PROCESSING' AND attempt_lease=${job.attempt_lease}`;
     return false;

@@ -13,6 +13,8 @@ import {
 } from "@/lib/event";
 import { getLocale, formatEventDate, translate } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
+import { expireReservations } from "@/lib/orders";
+import { productionReadiness } from "@/lib/production-readiness";
 
 export const dynamic = "force-dynamic";
 export const metadata = {
@@ -102,11 +104,13 @@ const messages = {
 
 export default async function EventPage() {
   const demo = demoModeEnabled();
+  await expireReservations();
+  const ready=demo?{VENUE:true,LIVESTREAM:true}:{VENUE:(await productionReadiness("VENUE")).ready,LIVESTREAM:(await productionReadiness("LIVESTREAM")).ready};
   const locale = await getLocale();
   const t = translate(locale, messages);
   const classes = await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.purchase_limit,c.sale_enabled,e.streaming_ready,
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS venue_available,
-      coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','CONFIRMED')),0) AS stream_reserved
+      coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')),0) AS stream_reserved
       FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id,e.streaming_ready ORDER BY c.price DESC`;
   const optionsFor = (
     mode: "VENUE" | "LIVESTREAM",
@@ -138,7 +142,7 @@ export default async function EventPage() {
         capacity,
         available,
         active:
-          Boolean(row?.sale_enabled) &&
+          ready[mode] && Boolean(row?.sale_enabled) &&
           available > 0 &&
           (mode === "VENUE" || Boolean(row?.streaming_ready)),
         soldOut: Boolean(row?.sale_enabled) && available === 0,

@@ -14,6 +14,7 @@ import {
   type TransactionSearch,
 } from "@/lib/qris-review";
 import { PaymentReviewActions } from "@/components/payment-review-actions";
+import { revokeGuestAccess } from "@/lib/order-token-actions";
 
 export default async function TransactionDetailPage({
   params,
@@ -137,6 +138,8 @@ export default async function TransactionDetailPage({
           reviewable={row.status === "REVIEW"}
         />
       )}
+      <Link href="/admin/reconciliation">{en?"Record a payment exception":"Catat kasus pembayaran"}</Link>
+      {user.role==="ADMIN"&&<details><summary>{en?"Revoke tracking link":"Cabut tautan pelacakan"}</summary><p>{en?"This revokes guest tracking access; verified email claims remain a separate recovery method.":"Tindakan ini mencabut akses pelacakan tamu; klaim email terverifikasi tetap menjadi jalur pemulihan terpisah."}</p><form action={revokeGuestAccess}><input type="hidden" name="id" value={row.id}/><input type="hidden" name="scope" value={row.source_type}/><label>{en?"Reason":"Alasan"}<textarea name="reason" minLength={8} maxLength={500} required/></label><button>{en?"Revoke link":"Cabut tautan"}</button></form></details>}
     </div>
   );
 }

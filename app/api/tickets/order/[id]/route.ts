@@ -4,7 +4,7 @@ import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { currentClaim, guestOrderTokenHash, tokenDigest } from "@/lib/guest";
-import { orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
+import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { verifyTicketDownloadToken } from "@/lib/download-tokens";
 import {
   downloadHeaders,
@@ -38,7 +38,8 @@ export async function GET(
   );
   const signedToken = orderAccessToken(url.searchParams.get("token"));
   const [order] =
-    await db()`SELECT id,user_id,buyer_phone,guest_token_hash FROM orders
+    await db()`SELECT id,user_id,buyer_phone,guest_token_hash,
+      (guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) AS guest_access_active FROM orders
     WHERE id=${id.data} AND is_demo=${demo} AND status='CONFIRMED'`;
   if (!order) return unavailable();
 
@@ -48,9 +49,8 @@ export async function GET(
     guestOrderTokenHash(),
   ]);
   const tracked =
-    order.guest_token_hash &&
-    (order.guest_token_hash === accessHash ||
-      order.guest_token_hash === cookieHash);
+    guestAccessMatches(order, accessHash) ||
+    guestAccessMatches(order, cookieHash);
   const claimed =
     claim &&
     order.buyer_phone &&

@@ -3,6 +3,8 @@ import { currentClaim } from "@/lib/guest";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 
+export const metadata = { robots: { index: false, follow: false } };
+
 export default async function ClaimTicketPage({
   searchParams,
 }: {

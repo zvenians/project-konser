@@ -14,7 +14,9 @@ const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeE
 export async function POST(request: Request) {
   if (process.env.PAYMENT_PROVIDER !== "midtrans" || !realTransactionsEnabled()) return NextResponse.json({ error: "disabled" }, { status: 503 });
   try {
-    const body = payloadSchema.parse(await request.json());
+    const text=await request.text();
+    if(text.length>32000)return NextResponse.json({error:"payload too large"},{status:413});
+    const body = payloadSchema.parse(JSON.parse(text));
     const serverKey = process.env.MIDTRANS_SERVER_KEY!;
     const expected = createHash("sha512").update(`${body.order_id}${body.status_code}${body.gross_amount}${serverKey}`).digest("hex");
     if (!safeEqual(expected, body.signature_key)) return NextResponse.json({ error: "invalid signature" }, { status: 401 });

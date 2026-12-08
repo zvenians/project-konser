@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { currentClaim, tokenDigest } from "@/lib/guest";
 import { guestOwnsTicket } from "@/lib/order-access";
-import { orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
+import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { verifyTicketDownloadToken } from "@/lib/download-tokens";
 import {
   downloadHeaders,
@@ -20,6 +20,7 @@ type Ticket = DownloadableTicket & {
   user_id: string | null;
   buyer_phone: string | null;
   guest_token_hash: string | null;
+  guest_access_active: boolean;
 };
 
 export async function GET(
@@ -37,7 +38,8 @@ export async function GET(
   const demo = demoModeEnabled();
   const [ticket] = await db()<
     Ticket[]
-  >`SELECT t.id,t.file_key,t.original_name,t.barcode,t.is_demo,c.name,o.id AS order_id,o.user_id,o.buyer_phone,o.guest_token_hash
+  >`SELECT t.id,t.file_key,t.original_name,t.barcode,t.is_demo,c.name,o.id AS order_id,o.user_id,o.buyer_phone,o.guest_token_hash,
+    (o.guest_access_expires_at>now() AND o.guest_access_revoked_at IS NULL) AS guest_access_active
     FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id
     JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id
     JOIN ticket_classes c ON c.id=i.class_id
@@ -57,7 +59,7 @@ export async function GET(
       ? verifyTicketDownloadToken(signedToken, ticket.order_id, id)
       : false,
   ]);
-  const tracked = accessHash && accessHash === ticket.guest_token_hash;
+  const tracked = guestAccessMatches(ticket, accessHash);
   const claimed =
     claim &&
     ticket.buyer_phone &&

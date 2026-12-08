@@ -20,3 +20,23 @@ Open `/admin/login` for staff access. Buyer checkout and ticket claims remain se
 ## Venue capacity reconciliation (PR #7)
 
 Migration 022 aligns the catalogue with the organizer-confirmed 985 printed tickets: VVIP 77, VIP 77, Gold 177, Silver 277 and Reguler 377. Version 018 remains the QRIS migration. The migration rejects excess real inventory and only retires unused synthetic demo stock. Original PDFs, identifiers and barcodes stay intact. Keep official ticket files and manifests outside Git and import the category batches through the private inventory workflow.
+
+## Production hardening, 8 December 2026
+
+Migrations 026–031 add readiness evidence, request fingerprints, payment exception records, persistent rate limits, delivery reconciliation, viewer indexes, expiring/revocable guest access and a PDF revision ledger. Apply them separately from application builds. A fresh PostgreSQL 18 backup was restored into an isolated PostgreSQL 17 database (only the unsupported `SET transaction_timeout` statement was omitted from the restore). All six migrations passed twice on the restored copy before production application. Transaction counts, ticket identity/stock fingerprints and allocations remained unchanged after production migration.
+
+Sales stay closed through `REAL_TRANSACTIONS_ENABLED=false` and per-mode readiness checks. Venue sales require verified QRIS, private PDF, email, WhatsApp, recovery and privacy evidence. Livestream additionally requires OTP access, capacity and actual three-hour playback. Evidence expires after seven days; staff must record genuine test evidence rather than mark untested providers ready. Payment exception records do not transfer money or issue tickets. Overdue payment reviews hold stock for Finance review.
+
+Guest checkout/donation requests retain a secret recovery token and request fingerprint. Concurrent identical requests create one transaction; changed requests cannot reuse another buyer's key. Login, claim, checkout and check-in have persistent database limits. Guest tracking expires after 30 days and can be revoked by an Administrator. Admission is restricted to the concert window; synthetic rehearsals cannot consume production tickets.
+
+### Replacement ticket ZIP
+
+The organizer supplied `Symphony_of_Faith_Tickets.zip`. All 985 individual PDFs passed category/serial matching, original QR comparison, unique payload/hash checks and full-page QR decoding at four resolutions. Category counts are 77/77/177/277/377. The supplied PDFs are about 147 KB each; no artwork or QR was recompressed to force a 100 KB target.
+
+Keep the archive, manifests, QR payloads, backup and checkpoint outside Git. Run `scripts/replace-ticket-pdfs.mjs` in dry-run mode against the validated private directory first. Applying requires the explicit confirmation flag, verified backup, existing production Administrator and closed venue sales. Files are uploaded privately and downloaded for SHA-256 verification before an atomic pointer update. The revision ledger preserves old file pointers, hashes and names for rollback; original objects are not deleted. An interrupted upload can resume from its private checkpoint. Ticket IDs, categories, QR values, stock and allocations must stay unchanged.
+
+### Verification evidence
+
+82 unit tests, lint, TypeScript and production build passed. Isolated browser/database runs covered staff creation/role/password changes, QRIS rejection/resubmission, merchant amount/time checks, concurrent duplicate approval, stock rollback, delivery outbox, original QR check-in, guest livestream OTP/session scope and refund revocation. Additional isolated tests covered checkout/donation retry/concurrency, delivery failure classification, quota locking, webhook races and audited reconciliation. Browser UI tests covered draft/cart retention, ID/EN changes and proof previews at 390 px. These tests do not prove live provider delivery.
+
+The production-mode viewer harness completed 4,800 successful requests across 100/500/1,000-viewer scenarios. At 1,000 viewers, p95 join/heartbeat/reconnect were 3.80/3.27/4.24 seconds on this test machine. This is application API capacity evidence, not proof of provider media capacity or three-hour playback. Streaming provider activation and actual long-duration playback remain required before livestream sales.

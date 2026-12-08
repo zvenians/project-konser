@@ -47,7 +47,11 @@ test("claim flow has persistent throttling, atomic verification and no public de
   const actions = await readFile(new URL("../lib/claim-actions.ts", import.meta.url), "utf8");
   const claim = await readFile(new URL("../app/claim-ticket/page.tsx", import.meta.url), "utf8");
   const livestream = await readFile(new URL("../app/livestream/page.tsx", import.meta.url), "utf8");
-  assert.match(actions, /claim_rate_limits/);
+  assert.match(actions, /consumeClaimLimits\("request", destination\)/);
+  assert.match(actions, /consumeClaimLimits\("verify", destination\)/);
+  assert.match(actions, /keys: \[ip\]/);
+  assert.match(actions, /keys: \[destination\]/);
+  assert.match(actions, /keys: \[\]/);
   assert.match(actions, /pg_advisory_xact_lock/);
   assert.match(actions, /FOR UPDATE/);
   assert.doesNotMatch(actions, /demoCode=/);

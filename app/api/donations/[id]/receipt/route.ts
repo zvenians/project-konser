@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { currentUser } from "@/lib/auth";
+import { orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { renderDonationReceipt, type DonationReceipt } from "@/lib/donation-receipts";
@@ -13,11 +15,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const access = query.get("access");
   const delivery = query.get("token");
   const valid = (value: string | null): value is string => Boolean(value && /^[A-Za-z0-9_-]{43}$/.test(value));
-  const guestHash = valid(access) ? tokenDigest(access) : delivery ? null : await guestDonationTokenHash();
+  const guestHash = orderAccessHash(orderAccessToken(access));
+  const [cookieHash, user] = await Promise.all([
+    delivery ? null : guestDonationTokenHash(), currentUser(),
+  ]);
   const deliveryHash = valid(delivery) ? tokenDigest(delivery) : null;
   const [donation] = await db()<DonationReceipt[]>`SELECT d.id,d.amount,d.verified_at FROM donations d
     WHERE d.id=${id.data} AND d.status='VERIFIED' AND d.verified_at IS NOT NULL AND d.is_demo=false
-    AND (d.guest_token_hash=${guestHash} OR EXISTS (
+    AND (((d.guest_token_hash=${guestHash} OR d.guest_token_hash=${cookieHash})
+      AND d.guest_access_expires_at>now() AND d.guest_access_revoked_at IS NULL)
+      OR d.user_id=${user?.id ?? null} OR EXISTS (
       SELECT 1 FROM donation_receipt_tokens t WHERE t.donation_id=d.id
       AND t.token_hash=${deliveryHash} AND t.expires_at>now()
     ))`;

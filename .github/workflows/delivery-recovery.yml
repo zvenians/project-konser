@@ -24,4 +24,4 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$CRON_SECRET"
-          printf 'Authorization: Bearer %s\n' "$CRON_SECRET" | curl --silent --show-error --fail --max-time 120 --output /dev/null --header @- https://symphonyoffaith.online/api/cron/delivery
+          printf 'Authorization: Bearer %s\n' "$CRON_SECRET" | curl --silent --show-error --fail --connect-timeout 10 --max-time 75 --header @- https://symphonyoffaith.online/api/cron/delivery

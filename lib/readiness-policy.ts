@@ -1,0 +1,20 @@
+export const readinessChecks = {
+  qris_workflow: ["Alur QRIS production", "Production QRIS workflow"],
+  venue_pdf_download: ["PDF privat dan QR asli", "Private PDFs and original QR"],
+  email_fulfillment: ["Pengiriman email pesanan nyata", "Real order email delivery"],
+  whatsapp_fulfillment: ["Lima template WhatsApp dan webhook", "Five WhatsApp templates and webhook"],
+  recovery: ["Recovery dan rekonsiliasi", "Recovery and reconciliation"],
+  privacy: ["Hak akses dan privasi", "Access control and privacy"],
+  livestream_access: ["OTP email dan entitlement", "Email OTP and entitlement"],
+  livestream_capacity: ["Beban 1.000 viewer", "1,000-viewer load"],
+  livestream_playback_3h: ["Playback nyata tiga jam", "Three-hour real playback"],
+} as const;
+export type SaleMode = "VENUE" | "LIVESTREAM" | "DONATION";
+export function requiredReadiness(mode: SaleMode) {
+  const common = ["qris_workflow", "email_fulfillment", "whatsapp_fulfillment", "recovery", "privacy"];
+  return mode === "LIVESTREAM" ? [...common,"livestream_access","livestream_capacity","livestream_playback_3h"]
+    : mode === "VENUE" ? [...common,"venue_pdf_download"] : common;
+}
+export function readinessMissing(mode: SaleMode, checks: Array<{key:string;verified:boolean;expires_at:Date|string|null}>, now=Date.now()) {
+  return requiredReadiness(mode).filter(key => !checks.some(item => item.key===key && item.verified && item.expires_at && new Date(item.expires_at).getTime()>now));
+}

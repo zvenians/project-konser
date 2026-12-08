@@ -7,5 +7,19 @@ export function orderAccessToken(value: unknown) {
 }
 
 export function orderAccessHash(token: string | undefined) {
-  return token ? createHash("sha256").update(token).digest("hex") : null;
+  const validToken = orderAccessToken(token);
+  return validToken
+    ? createHash("sha256").update(validToken).digest("hex")
+    : null;
+}
+
+export function guestAccessMatches(
+  record: { guest_token_hash?: unknown; guest_access_active?: unknown },
+  tokenHash: string | null,
+) {
+  return (
+    record.guest_access_active === true &&
+    Boolean(tokenHash) &&
+    record.guest_token_hash === tokenHash
+  );
 }

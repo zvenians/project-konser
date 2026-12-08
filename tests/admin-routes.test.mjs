@@ -14,10 +14,10 @@ test("staff sign-in only permits the four operational roles and routes each to t
 
 test("staff navigation follows the same capability rules as server operations", () => {
   const menus = (role) => visibleAdminSections(role).map(({ path }) => path);
-  assert.deepEqual(menus("FINANCE"), ["/admin/transactions", "/admin/donations", "/admin/deliveries", "/admin/reports"]);
+  assert.deepEqual(menus("FINANCE"), ["/admin/transactions", "/admin/reconciliation", "/admin/donations", "/admin/deliveries", "/admin/reports"]);
   assert.deepEqual(menus("CHECK_IN"), ["/admin/check-in"]);
   assert.deepEqual(menus("STREAM_OPERATOR"), ["/admin/livestream"]);
   assert.deepEqual(menus("CUSTOMER"), []);
-  assert.equal(menus("ADMIN").length, 10);
+  assert.equal(menus("ADMIN").length, 11);
   assert.equal(hasCapability("constructor", "finance"), false);
 });

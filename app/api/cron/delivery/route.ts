@@ -4,6 +4,8 @@ import { matchesWebhookSecret } from "@/lib/delivery-events";
 import { runEmailDiagnostic } from "@/lib/delivery-diagnostics";
 import { z } from "zod";
 
+export const maxDuration = 60;
+
 async function run(request: Request) {
   const secret = process.env.CRON_SECRET;
   if (!matchesWebhookSecret(secret,request.headers.get("authorization")?.replace(/^Bearer /,"") || null))
@@ -16,7 +18,7 @@ async function run(request: Request) {
     if (!parsed.success) return NextResponse.json({ error: "invalid diagnostic" }, { status: 400 });
     return runEmailDiagnostic(parsed.data);
   }
-  return NextResponse.json(await processDeliveryJobs());
+  return NextResponse.json(await processDeliveryJobs(60));
 }
 
 export const GET = run;

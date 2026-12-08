@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
 export async function GET(request: Request) {
+  if(process.env.NOTIFICATION_PROVIDER!=="meta")return NextResponse.json({error:"disabled"},{status:503});
   const url = new URL(request.url);
   const token = process.env.WHATSAPP_VERIFY_TOKEN;
   if (
@@ -18,10 +19,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  if(process.env.NOTIFICATION_PROVIDER!=="meta")return NextResponse.json({error:"disabled"},{status:503});
   const secret = process.env.WHATSAPP_APP_SECRET;
   if (!secret)
     return NextResponse.json({ error: "Not configured" }, { status: 503 });
   const body = Buffer.from(await request.arrayBuffer());
+  if(body.length>32000)return NextResponse.json({error:"payload too large"},{status:413});
   if (body.length > 1_000_000)
     return NextResponse.json({ error: "Too large" }, { status: 413 });
   const signature = request.headers.get("x-hub-signature-256") ?? "";

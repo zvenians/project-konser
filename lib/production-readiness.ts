@@ -1,0 +1,29 @@
+import "server-only";
+import { db } from "@/lib/db";
+import { realTransactionsEnabled } from "@/lib/providers";
+import { readinessMissing, type SaleMode } from "@/lib/readiness-policy";
+import { venueClasses } from "@/lib/event";
+
+export async function productionReadiness(mode: SaleMode) {
+  const sql=db();
+  const checks=await sql<{key:string;verified:boolean;expires_at:Date|null;evidence:string}[]>`SELECT key,verified,expires_at,evidence FROM production_readiness ORDER BY key`;
+  const missing=readinessMissing(mode,checks);
+  if (!realTransactionsEnabled()) missing.push("real_transactions_disabled");
+  if (process.env.PAYMENT_PROVIDER!=="static_qris") missing.push("static_qris");
+  if (!process.env.BREVO_API_KEY || !process.env.BREVO_SENDER_EMAIL) missing.push("email_configuration");
+  if (!process.env.DIKONTAK_API_TOKEN || !process.env.DIKONTAK_WEBHOOK_SECRET) missing.push("whatsapp_configuration");
+  if (mode === "VENUE") {
+    const rows=await sql`SELECT c.name,c.capacity,count(t.id) FILTER(WHERE t.is_demo=false AND t.status IN ('AVAILABLE','RESERVED','SOLD') AND t.file_hash ~ '^[a-f0-9]{64}$' AND t.barcode IS NOT NULL) AS count FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.id WHERE c.mode='VENUE' GROUP BY c.id`;
+    if (venueClasses.some(tier=>!rows.some(row=>row.name===tier.name && Number(row.capacity)===tier.capacity && Number(row.count)===tier.capacity))) missing.push("inventory_reconciliation");
+    if (!process.env.BLOB_STORE_ID && !process.env.BLOB_READ_WRITE_TOKEN) missing.push("private_storage");
+  }
+  if (mode === "LIVESTREAM") {
+    const [event]=await sql`SELECT streaming_ready FROM events ORDER BY starts_at LIMIT 1`;
+    if (!event?.streaming_ready) missing.push("streaming_configuration");
+  }
+  return {ready:missing.length===0,missing,checks};
+}
+
+export async function requireSalesReady(mode: SaleMode) {
+  if (!(await productionReadiness(mode)).ready) throw new Error("SALES_NOT_READY");
+}

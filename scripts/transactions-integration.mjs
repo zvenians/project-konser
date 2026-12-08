@@ -84,7 +84,7 @@ const query = new URLSearchParams({
   page: "1",
 });
 const detail = (t) => app.origin + list + "/" + t.id + "?" + query;
-const merchantTime = "2026-01-01T12:00";
+const merchantTime = new Date(Date.now()+7*60*60*1000).toISOString().slice(0,16);
 async function fillApproval(page, reference, amount = "150000") {
   await page.locator("input[name=receivedAmount]").fill(amount);
   await page.locator("input[name=qrisReference]").fill(reference);
@@ -189,7 +189,7 @@ try {
     await sql`SELECT merchant_paid_at,amount FROM bank_receipts WHERE source_id IN (${order.id},${donation.id})`;
   assert.equal(
     receipt.merchant_paid_at.toISOString(),
-    "2026-01-01T05:00:00.000Z",
+    new Date(merchantTime+":00+07:00").toISOString(),
   );
   assert.equal(Number(receipt.amount), 150000);
 

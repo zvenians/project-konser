@@ -150,5 +150,23 @@ export function viewerStreamConfig(
 }
 
 export const streamToken = () => randomBytes(32).toString("base64url");
+
+// The existing adapter accepts 60–900 seconds; keep renewal well below its cap.
+export function streamPlaybackTtl(
+  config: StreamConfig,
+  now = Date.now(),
+  rehearsal = false,
+) {
+  return rehearsal
+    ? 300
+    : Math.max(
+        60,
+        Math.min(
+          300,
+          Math.floor((Date.parse(config.scheduledEnd) - now) / 1000),
+        ),
+      );
+}
+
 export const streamTokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");

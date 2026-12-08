@@ -16,6 +16,7 @@ import {
 } from "@/lib/guest";
 import { processDeliveryJobs } from "@/lib/delivery-worker";
 import { realTransactionsEnabled } from "@/lib/providers";
+import { consumeRateLimit } from "@/lib/security-rate-limit";
 
 const claimRequest = z.object({
   channel: z.enum(["WHATSAPP", "EMAIL"]),
@@ -26,6 +27,14 @@ const verifyRequest = claimRequest.extend({
   code: z.string().regex(/^\d{6}$/),
 });
 type ClaimRequest = z.infer<typeof claimRequest>;
+
+async function consumeClaimLimits(action: "request" | "verify", destination: string) {
+  const ip = (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 128) || "unknown";
+  const windowSeconds = 900;
+  if (!(await consumeRateLimit({ scope: `claim-${action}-global`, keys: [], limit: 1000, windowSeconds }))) return false;
+  if (!(await consumeRateLimit({ scope: `claim-${action}-ip`, keys: [ip], limit: action === "request" ? 30 : 60, windowSeconds }))) return false;
+  return consumeRateLimit({ scope: `claim-${action}-destination`, keys: [destination], limit: action === "request" ? 10 : 20, windowSeconds });
+}
 
 function normalizedDestination(values: ClaimRequest) {
   if (values.scope === "LIVESTREAM" && values.channel !== "EMAIL")
@@ -60,24 +69,7 @@ export async function requestClaim(form: FormData) {
   const nextPage = needsOtp
     ? `${path}?otp=1&channel=${values.channel}&scope=${values.scope}`
     : `${path}?sent=1`;
-  const ip =
-    (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "unknown";
-  const limitKey = tokenDigest(
-    `${ip}:${destinationHash}:${values.channel}:${values.scope}`,
-  );
-  const [limit] =
-    await db()`INSERT INTO claim_rate_limits(key_hash,attempts,window_started_at,updated_at)
-    VALUES (${limitKey},1,now(),now()) ON CONFLICT(key_hash) DO UPDATE SET
-      attempts=CASE WHEN claim_rate_limits.window_started_at<now()-interval '15 minutes' THEN 1 ELSE claim_rate_limits.attempts+1 END,
-      window_started_at=CASE WHEN claim_rate_limits.window_started_at<now()-interval '15 minutes' THEN now() ELSE claim_rate_limits.window_started_at END,
-      blocked_until=CASE WHEN claim_rate_limits.attempts>=9 AND claim_rate_limits.window_started_at>=now()-interval '15 minutes' THEN now()+interval '15 minutes' ELSE claim_rate_limits.blocked_until END,
-      updated_at=now() RETURNING attempts,blocked_until`;
-  if (
-    (limit.blocked_until && new Date(limit.blocked_until) > new Date()) ||
-    Number(limit.attempts) > 10
-  )
-    redirect(nextPage);
+  if (!(await consumeClaimLimits("request", destination))) redirect(nextPage);
 
   const jobs = await db().begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${destinationHash}))`;
@@ -156,7 +148,12 @@ export async function requestClaim(form: FormData) {
 
 export async function verifyClaim(form: FormData) {
   const values = verifyRequest.parse(Object.fromEntries(form));
-  const destinationHash = tokenDigest(normalizedDestination(values));
+  const destination = normalizedDestination(values);
+  const destinationHash = tokenDigest(destination);
+  if (!(await consumeClaimLimits("verify", destination))) {
+    const path = values.scope === "LIVESTREAM" ? "/livestream" : "/claim-ticket";
+    redirect(`${path}?otp=1&channel=${values.channel}&scope=${values.scope}&invalid=1`);
+  }
   const token = newGuestToken();
   const maxAge = values.scope === "LIVESTREAM" ? 6 * 60 * 60 : 30 * 60;
   const verified = await db().begin(async (tx) => {

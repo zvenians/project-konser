@@ -72,6 +72,7 @@ type ReviewErrorCode =
   | "AMOUNT_MISMATCH"
   | "ALREADY_REVIEWED"
   | "DUPLICATE_REFERENCE"
+  | "LATE_PAYMENT"
   | "STOCK_CONFLICT";
 export class QrisReviewError extends Error {
   constructor(code: ReviewErrorCode) {

@@ -16,6 +16,10 @@ const messages: Record<string, [string, string]> = {
     "Masukkan tanggal dan jam transaksi merchant yang valid (WIB).",
     "Enter a valid merchant transaction date and time (WIB).",
   ],
+  LATE_PAYMENT: [
+    "Pembayaran melewati batas pesanan. Catat kasus pembayaran terlambat dan minta rekonsiliasi Finance.",
+    "Payment was made after the order deadline. Record a late-payment case for Finance reconciliation.",
+  ],
   UNCONFIRMED: [
     "Cocokkan transaksi dengan riwayat merchant terlebih dahulu.",
     "Match the payment against your merchant history first.",

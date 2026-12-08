@@ -5,8 +5,9 @@ import { demoModeEnabled } from "@/lib/demo-config";
 import { getLocale } from "@/lib/i18n";
 import { dateWib, pageNumber } from "@/lib/admin-view";
 import { deliveryStatus } from "@/lib/delivery-labels";
-import { resend } from "./actions";
-import { BREVO_DAILY_LIMIT, BREVO_OTP_RESERVE, brevoSendQuota } from "@/lib/brevo-quota";
+import { retryDelivery, reconcileDelivery } from "@/lib/delivery-admin-actions";
+import { BREVO_DAILY_LIMIT, BREVO_OTP_RESERVE, brevoQuotaSummary } from "@/lib/brevo-quota";
+import { realTransactionsEnabled } from "@/lib/providers";
 
 const kinds: Record<string, [string, string]> = {
   ORDER_FULFILLMENT: ["Pesanan tiket", "Ticket order"],
@@ -22,12 +23,21 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
   const [locale, params] = await Promise.all([getLocale(), searchParams]);
   const en = locale === "en";
   const demo = demoModeEnabled();
-  const quotaUsed = !demo && (process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo") === "brevo" ? await brevoSendQuota() : null;
+  const enabled = realTransactionsEnabled();
+  const quota = !demo && (process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo") === "brevo" ? await brevoQuotaSummary() : null;
+  const quotaUsed = quota?.used ?? null;
+  const [clock] = await db()`SELECT now() AS current_at`;
+  const now = new Date(clock.current_at).getTime();
+  const waiting = (date: Date) => {
+    const minutes = Math.max(0,Math.ceil((new Date(date).getTime()-now)/60_000));
+    return en ? `${minutes} min remaining` : `tersisa ${minutes} menit`;
+  };
   const q = (params.q ?? "").slice(0, 100).trim();
   const channel = params.channel === "WHATSAPP" || params.channel === "EMAIL" ? params.channel : "";
   const page = pageNumber(params.page);
   const rows = await db()`SELECT j.id, j.order_id, j.donation_id, j.channel, j.kind, j.status, j.attempts, j.updated_at, j.dispatch_key,
-      coalesce(u.name,o.buyer_name,d.donor_name) AS name
+      j.created_at,j.next_attempt_at,j.last_error,j.failure_class,j.provider_name,j.provider_reference,
+      j.manual_retry_count,j.last_manual_retry_at,coalesce(u.name,o.buyer_name,d.donor_name) AS name
     FROM delivery_jobs j LEFT JOIN orders o ON o.id=j.order_id LEFT JOIN users u ON u.id=o.user_id
     LEFT JOIN donations d ON d.id=j.donation_id
     WHERE coalesce(o.is_demo,d.is_demo)=${demo} AND (${!channel} OR j.channel=${channel})
@@ -36,6 +46,7 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
   const pageLink = (value: number) => "/admin/deliveries?" + new URLSearchParams({ q, channel, page: String(value) });
   return <main className="ops-page">
     <h1>{en ? "Deliveries" : "Pengiriman"}</h1>
+    {!enabled && <p className="ops-status-note">{en ? "Delivery actions are disabled by the production gates." : "Tindakan pengiriman dinonaktifkan oleh gerbang produksi."}</p>}
     {quotaUsed !== null && <p className="ops-status-note">
       {en ? "Brevo attempts in the last 24 hours" : "Percobaan Brevo dalam 24 jam terakhir"} <strong>{quotaUsed}/{BREVO_DAILY_LIMIT}</strong>.
       {" "}{en ? `${BREVO_OTP_RESERVE} slots reserved for OTP.` : `${BREVO_OTP_RESERVE} slot dicadangkan untuk OTP.`}
@@ -43,7 +54,10 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
         ? (en ? "Regular email waits for capacity." : "Email reguler menunggu kuota.")
         : (en ? "Email quota is nearly full." : "Kuota email hampir habis.")}</strong>}
     </p>}
-    {params.result === "queued" && <p role="status">{en ? "Queued for resend." : "Pengiriman ulang masuk antrean."}</p>}
+    {quota?.regular_retry_at && <p className="ops-status-note">{en ? "Regular email capacity returns" : "Kuota email reguler tersedia kembali"}: {dateWib(quota.regular_retry_at,locale)} ({waiting(quota.regular_retry_at)}).</p>}
+    {quota?.otp_retry_at && <p className="ops-status-note">{en ? "OTP capacity returns" : "Kuota OTP tersedia kembali"}: {dateWib(quota.otp_retry_at,locale)} ({waiting(quota.otp_retry_at)}).</p>}
+    {params.result === "queued" && <p role="status">{en ? "Retry queued with a minimum five-minute wait." : "Percobaan ulang masuk antrean dengan jeda minimal lima menit."}</p>}
+    {params.result === "reconciled" && <p role="status">{en ? "Reconciliation recorded. No message was sent." : "Rekonsiliasi tercatat. Tidak ada pesan yang dikirim."}</p>}
     {params.result === "unavailable" && <p role="status">{en ? "This job cannot be resent in its current state." : "Pesan ini belum bisa dikirim ulang."}</p>}
     <form className="order-filter" method="get">
       <label>{en ? "Name or reference" : "Nama atau referensi"}<input name="q" defaultValue={q} maxLength={100} /></label>
@@ -55,12 +69,36 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
       <tbody>{rows.slice(0, 25).map((row) => <tr key={row.id}>
         <th scope="row"><Link href={"/admin/transactions/" + (row.order_id ?? row.donation_id)}>{row.name ?? "—"} <small>#{String(row.order_id ?? row.donation_id).slice(0, 8).toUpperCase()}</small></Link></th>
         <td>{row.channel === "WHATSAPP" ? "WhatsApp" : "Email"}<br />{kinds[row.kind]?.[en ? 1 : 0] ?? row.kind}</td>
-        <td>{deliveryStatus(row.status, locale)}{row.status === "UNKNOWN" && <small className="ops-status-note">{en ? "Check the provider before retrying." : "Periksa status di penyedia sebelum mengirim lagi."}<br /><code>{row.dispatch_key}</code></small>}</td>
-        <td>{dateWib(row.updated_at, locale)}<br /><small>{row.attempts} {en ? "attempts" : "percobaan"}</small></td>
-        <td>{!demo && !String(row.kind).includes("OTP") && ["FAILED", "SENT", "DELIVERED"].includes(row.status) && <form action={resend}>
+        <td>{deliveryStatus(row.status, locale)}
+          {row.failure_class && <small className="ops-status-note">{row.failure_class === "PERMANENT" ? (en ? "Permanent failure; review required" : "Gagal permanen; perlu ditinjau") : row.failure_class === "TEMPORARY" ? (en ? "Temporary failure" : "Gangguan sementara") : (en ? "Check provider acceptance before retrying" : "Periksa penerimaan penyedia sebelum mencoba ulang")}</small>}
+          {row.last_error && <details><summary>{en ? "Failure / waiting detail" : "Rincian kegagalan / penantian"}</summary><p>{row.last_error}</p></details>}
+          <details><summary>{en ? "Provider reference" : "Referensi penyedia"}</summary>
+            <p>{row.provider_name ?? "-"}<br /><code style={{overflowWrap:"anywhere"}}>{row.provider_reference ?? "-"}</code></p>
+            <p>{en ? "Dispatch" : "Pengiriman"}: <code style={{overflowWrap:"anywhere"}}>{row.dispatch_key}</code></p>
+          </details>
+        </td>
+        <td>{dateWib(row.updated_at, locale)}<br /><small>{row.attempts}/5 {en ? "attempts" : "percobaan"}; {row.manual_retry_count}/3 {en ? "manual retries" : "percobaan manual"}</small>
+          <small className="ops-status-note">{en ? "Created" : "Dibuat"} {dateWib(row.created_at,locale)} ({Math.max(0,Math.floor((now-new Date(row.created_at).getTime())/60_000))} {en ? "min ago" : "menit lalu"})</small>
+          {(row.status === "PENDING" || (row.status === "FAILED" && row.failure_class === "TEMPORARY" && row.attempts<5)) && <small className="ops-status-note">{en ? "Next attempt" : "Percobaan berikutnya"}: {dateWib(row.next_attempt_at,locale)} ({waiting(row.next_attempt_at)})</small>}
+        </td>
+        <td>{enabled && !String(row.kind).endsWith("_OTP") && row.status === "FAILED" && row.manual_retry_count<3 && <form action={retryDelivery}>
           <input type="hidden" name="id" value={row.id} /><input type="hidden" name="q" value={q} /><input type="hidden" name="channel" value={channel} /><input type="hidden" name="page" value={page} />
-          <button className="secondary-button" type="submit">{en ? "Resend" : "Kirim ulang"}</button>
-        </form>}</td>
+          <input type="hidden" name="dispatchKey" value={row.dispatch_key} />
+          <label>{en ? "Correction / reason for retry" : "Perbaikan / alasan mencoba ulang"}<textarea name="reason" required minLength={10} maxLength={500} /></label>
+          <button className="secondary-button" type="submit">{en ? "Queue retry" : "Antrekan ulang"}</button>
+        </form>}
+        {enabled && row.status === "UNKNOWN" && <details><summary>{en ? "Reconcile with provider" : "Rekonsiliasi dengan penyedia"}</summary><form action={reconcileDelivery}>
+          <input type="hidden" name="id" value={row.id} /><input type="hidden" name="dispatchKey" value={row.dispatch_key} />
+          <input type="hidden" name="q" value={q} /><input type="hidden" name="channel" value={channel} /><input type="hidden" name="page" value={page} />
+          <label>{en ? "Confirmed provider outcome" : "Hasil terkonfirmasi dari penyedia"}<select name="outcome" required defaultValue="">
+            <option value="" disabled>{en ? "Choose outcome" : "Pilih hasil"}</option>
+            <option value="SENT">{en ? "Accepted" : "Diterima"}</option><option value="DELIVERED">{en ? "Delivered" : "Terkirim"}</option>
+            <option value="NOT_ACCEPTED">{en ? "Confirmed not accepted" : "Dipastikan tidak diterima"}</option>
+          </select></label>
+          <label>{en ? "Provider reference (required for accepted / delivered)" : "Referensi penyedia (wajib untuk diterima / terkirim)"}<input name="providerReference" maxLength={500} defaultValue={row.provider_reference ?? ""} /></label>
+          <label>{en ? "Evidence / reason (no personal data or secrets)" : "Bukti / alasan (tanpa data pribadi atau rahasia)"}<textarea name="reason" required minLength={10} maxLength={500} /></label>
+          <button className="secondary-button" type="submit">{en ? "Record reconciliation" : "Catat rekonsiliasi"}</button>
+        </form></details>}</td>
       </tr>)}</tbody>
     </table></div>}
     <nav className="pagination" aria-label={en ? "Pages" : "Halaman"}>

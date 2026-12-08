@@ -3,7 +3,7 @@
 import { compare } from "bcryptjs";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { createSession, endSession } from "@/lib/auth";
+import { createSession, endSession, consumeLoginRateLimits } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { staffHome } from "@/lib/admin-routes";
@@ -19,6 +19,7 @@ export async function staffLogin(form: FormData) {
   if (!input.success) redirect("/admin/login?status=invalid");
   const email = input.data.email.toLowerCase();
   if (demoModeEnabled()) redirect("/admin/login?status=invalid");
+  if (!(await consumeLoginRateLimits(email))) redirect("/admin/login?status=invalid");
   const user = await db().begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${"staff-login:" + email}, 0))`;
     const [attempt] = await tx`SELECT locked_until FROM login_attempts WHERE email=${email}`;

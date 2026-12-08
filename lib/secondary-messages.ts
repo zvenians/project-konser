@@ -426,3 +426,40 @@ export function secondaryStatus(locale: Locale, status: string) {
   const labels: Record<string, string> = secondaryMessages(locale).status;
   return labels[status] ?? status;
 }
+
+const customerErrors: Record<string, [string, string]> = {
+  INVALID_INPUT: [
+    "Periksa nama, WhatsApp, email, dan pilihan Anda.",
+    "Check your name, WhatsApp, email, and selection.",
+  ],
+  RATE_LIMITED: [
+    "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.",
+    "Too many attempts. Wait a moment and try again.",
+  ],
+  ACTIVE_RESERVATION_LIMIT: [
+    "Batas reservasi aktif tercapai. Selesaikan reservasi sebelumnya terlebih dahulu.",
+    "You have reached the active reservation limit. Complete an existing reservation first.",
+  ],
+  REQUEST_CONFLICT: [
+    "Data permintaan berubah. Periksa data lalu kirim kembali.",
+    "The request details changed. Check your details and submit again.",
+  ],
+  SALES_NOT_READY: [
+    "Pemesanan belum tersedia. Silakan coba lagi nanti.",
+    "Booking is not available yet. Please try again later.",
+  ],
+  STOCK_UNAVAILABLE: [
+    "Stok tiket berubah. Sesuaikan pilihan tiket Anda.",
+    "Ticket availability changed. Adjust your ticket selection.",
+  ],
+  REQUEST_FAILED: [
+    "Permintaan belum berhasil. Coba lagi dengan data yang sama untuk melanjutkan tanpa membuat pesanan ganda.",
+    "The request could not be completed. Retry with the same details to continue without creating a duplicate.",
+  ],
+};
+
+export function customerFeedback(locale: Locale, code: string) {
+  return (customerErrors[code] ?? customerErrors.REQUEST_FAILED)[
+    locale === "en" ? 1 : 0
+  ];
+}

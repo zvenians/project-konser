@@ -13,6 +13,8 @@ const require = createRequire(import.meta.url);
 const nextModules = Object.fromEntries(["next/headers","next/server"].map(name => [name,pathToFileURL(require.resolve(name)).href]));
 registerHooks({ resolve(specifier, context, nextResolve) {
   if (specifier === "server-only") return { url: "data:text/javascript,export {}", shortCircuit: true };
+  // Model an anonymous request for receipt routes outside Next's request runtime.
+  if (specifier === "next/headers") return { url: "data:text/javascript,export async function cookies(){return {get(){return undefined}}} export async function headers(){return new Headers()}", shortCircuit: true };
   if (specifier.startsWith("@/")) return nextResolve(new URL(`../${specifier.slice(2)}.ts`, import.meta.url).href, context);
   if (nextModules[specifier]) return nextResolve(nextModules[specifier], context);
   return nextResolve(specifier, context);
@@ -100,8 +102,11 @@ try {
   assert.equal((await requestReceipt(randomUUID(),token)).status,404);
   assert.equal((await requestReceipt(donationId,"invalid")).status,404);
 
-  assert.equal(await retryDeliveryJob(emailJob.id,staffId),true);
-  assert.equal(await retryDeliveryJob(emailJob.id,staffId),false);
+  assert.equal(await retryDeliveryJob(emailJob.id,staffId,"Confirmed retry requested",emailJob.dispatch_key),false);
+  await sql`UPDATE delivery_jobs SET status='FAILED',failure_class='PERMANENT' WHERE id=${emailJob.id}`;
+  assert.equal(await retryDeliveryJob(emailJob.id,staffId,"Provider rejection corrected",emailJob.dispatch_key),true);
+  assert.equal(await retryDeliveryJob(emailJob.id,staffId,"Provider rejection corrected",emailJob.dispatch_key),false);
+  await sql`UPDATE delivery_jobs SET next_attempt_at=now()-interval '1 minute' WHERE id=${emailJob.id}`;
   fail = true;
   await work(donationId);
   assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${emailJob.id}`)[0].status,"FAILED");

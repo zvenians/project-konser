@@ -4,6 +4,8 @@ import { demoLogin } from "@/app/actions";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { getLocale } from "@/lib/i18n";
 
+export const metadata = { robots: { index: false, follow: false } };
+
 export default async function LegacyLoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   if (!demoModeEnabled()) redirect("/admin/login");
   const [locale, params] = await Promise.all([getLocale(), searchParams]);

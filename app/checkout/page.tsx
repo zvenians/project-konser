@@ -4,14 +4,19 @@ import { CheckoutCart } from "@/components/checkout-cart";
 import { db } from "@/lib/db";
 import { getLocale } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
+import { expireReservations } from "@/lib/orders";
+import { productionReadiness } from "@/lib/production-readiness";
 
 export const dynamic = "force-dynamic";
+export const metadata = { robots: { index: false, follow: false } };
 export default async function CheckoutPage() {
   const demo = demoModeEnabled();
+  await expireReservations();
+  const ready=demo?{VENUE:true,LIVESTREAM:true}:{VENUE:(await productionReadiness("VENUE")).ready,LIVESTREAM:(await productionReadiness("LIVESTREAM")).ready};
   const locale = await getLocale();
   const classes = await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.purchase_limit,c.sale_enabled,e.streaming_ready,
       count(t.id) FILTER (WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS venue_available,
-      coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','CONFIRMED')),0) AS stream_reserved
+      coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')),0) AS stream_reserved
       FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id,e.streaming_ready`;
   const options = classes.map((row) => ({
     id: String(row.id),
@@ -22,7 +27,7 @@ export default async function CheckoutPage() {
       ? Number(row.venue_available)
       : row.purchase_limit === null ? 2147483647 : Math.max(0, Number(row.purchase_limit) - Number(row.stream_reserved)),
     active:
-      Boolean(row.sale_enabled) &&
+      ready[row.mode as "VENUE"|"LIVESTREAM"] && Boolean(row.sale_enabled) &&
       (row.mode === "VENUE"
         ? Number(row.venue_available) > 0
         : Boolean(row.streaming_ready) && (row.purchase_limit === null || Number(row.purchase_limit) > Number(row.stream_reserved))),

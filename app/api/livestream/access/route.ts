@@ -9,6 +9,7 @@ import {
   playbackAllowed,
   streamToken,
   streamTokenHash,
+  streamPlaybackTtl,
   viewerStreamConfig,
 } from "@/lib/streaming";
 import { settingValue } from "@/lib/settings";
@@ -28,7 +29,12 @@ const bodySchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))
+  if (
+    !request.headers
+      .get("content-type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  )
     return denied("INVALID_SESSION_REQUEST", 415);
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return denied("INVALID_SESSION_REQUEST", 400);
@@ -42,8 +48,9 @@ export async function POST(request: NextRequest) {
   const claimDigest = claim?.destination_hash ?? null;
 
   const result = await db().begin(async (tx) => {
-    // Serialize session changes for the same verified buyer, even across multiple orders.
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stream:${demo}:${claimDigest ?? demoUserId}`},0))`;
+    // Heartbeats lock only their session; creation/takeover still serialize by buyer.
+    if (!session || takeover)
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stream:${demo}:${claimDigest ?? demoUserId}`},0))`;
     const [setting] =
       await tx`SELECT value FROM site_settings WHERE key='stream'`;
     const config = normalizeStreamConfig(settingValue(setting?.value));
@@ -54,7 +61,7 @@ export async function POST(request: NextRequest) {
           OR (${claimDigest}::text IS NOT NULL AND encode(sha256(convert_to(lower(o.buyer_email),'UTF8')),'hex')=${claimDigest}))
         AND EXISTS (SELECT 1 FROM order_items i JOIN ticket_classes c ON c.id=i.class_id
           WHERE i.order_id=o.id AND c.mode='LIVESTREAM' AND c.event_id=e.event_id)
-      ORDER BY o.created_at ASC,e.id ASC FOR UPDATE OF e`;
+      ORDER BY o.created_at ASC,e.id ASC ${session && !takeover ? tx`` : tx`FOR UPDATE OF e`}`;
 
     const entitlements = await eligible;
     if (!entitlements.length)
@@ -64,14 +71,20 @@ export async function POST(request: NextRequest) {
       .filter((entry) => entry.event_id === current.event_id)
       .map((entry) => entry.id);
     if (session && !takeover) {
-      const [renewed] =
-        await tx`UPDATE stream_viewer_sessions s SET last_heartbeat=now()
+      const [renewed] = await tx`WITH candidate AS MATERIALIZED (
+        SELECT s.id,s.last_heartbeat FROM stream_viewer_sessions s
         WHERE s.entitlement_id=ANY(${ids}::uuid[]) AND s.event_id=${current.event_id}
           AND s.token_hash=${streamTokenHash(session)} AND s.active=true
           AND s.last_heartbeat>now()-interval '45 seconds'
           AND ((${claimId}::uuid IS NOT NULL AND s.claim_session_id=${claimId})
             OR (${demoUserId}::uuid IS NOT NULL AND s.user_id=${demoUserId}))
-        RETURNING s.id`;
+        FOR UPDATE OF s
+        ), renewed AS (
+          UPDATE stream_viewer_sessions s SET last_heartbeat=now()
+          FROM candidate c WHERE s.id=c.id
+            AND c.last_heartbeat<=now()-interval '15 seconds'
+          RETURNING s.id
+        ) SELECT id FROM candidate`;
       return renewed
         ? { session, config, isNew: false }
         : ({ error: "SESSION_ENDED", status: 409 } as const);
@@ -122,7 +135,10 @@ export async function POST(request: NextRequest) {
                 process.env.STREAM_SIMULATION_URL || config.sampleUrl,
             }
           : process.env,
-      ).createViewerAccess({ videoId: config.videoId, expiresInSeconds: 120 });
+      ).createViewerAccess({
+        videoId: config.videoId,
+        expiresInSeconds: streamPlaybackTtl(config, now, demo),
+      });
     } catch {
       playbackError = true;
     }
@@ -134,6 +150,10 @@ export async function POST(request: NextRequest) {
       playback: playback ?? null,
       retainPlayback,
       playbackError,
+      accessExpiresAt: Math.min(
+        now + 30_000,
+        demo ? Infinity : Date.parse(config.scheduledEnd),
+      ),
     },
     { headers },
   );

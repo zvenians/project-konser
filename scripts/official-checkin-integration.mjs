@@ -18,7 +18,10 @@ const tokenHash = createHash("sha256").update(token).digest("hex");
 let fixture;
 try {
   fixture = await sql.begin(async tx => {
-    const [tier] = await tx`SELECT id,price FROM ticket_classes WHERE mode='VENUE' AND name='VVIP'`;
+    const [event] = await tx`INSERT INTO events(title,starts_at,ends_at,timezone,venue,instagram)
+      VALUES ('Isolated QR check-in',now()-interval '1 hour',now()+interval '3 hours','Asia/Jakarta','Test only','https://example.test') RETURNING id`;
+    const [tier] = await tx`INSERT INTO ticket_classes(event_id,name,mode,price,capacity)
+      VALUES (${event.id},'VVIP','VENUE',2000000,77) RETURNING id,price`;
     const [staff] = await tx`INSERT INTO users(name,email,password_hash,role)
       VALUES ('Official QR integration',${token+'@example.test'},'unused','CHECK_IN') RETURNING id`;
     await tx`INSERT INTO sessions VALUES (${tokenHash},${staff.id},now()+interval '1 hour')`;
@@ -29,7 +32,7 @@ try {
     const [ticket] = await tx`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status)
       VALUES (${tier.id},${'test-only/'+token},${official.sha256},${official.barcode},'SOLD') RETURNING id`;
     await tx`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
-    return { staff: staff.id, order: order.id, item: item.id, ticket: ticket.id };
+    return { staff: staff.id, order: order.id, item: item.id, ticket: ticket.id, classId:tier.id,eventId:event.id };
   });
   const scan = () => fetch(new URL("/api/admin/check-in",app), {
     method: "POST",
@@ -49,6 +52,8 @@ try {
     await tx`DELETE FROM orders WHERE id=${fixture.order}`;
     await tx`DELETE FROM sessions WHERE token_hash=${tokenHash}`;
     await tx`DELETE FROM users WHERE id=${fixture.staff}`;
+    await tx`DELETE FROM ticket_classes WHERE id=${fixture.classId}`;
+    await tx`DELETE FROM events WHERE id=${fixture.eventId}`;
   });
   await sql.end();
 }

@@ -9,6 +9,8 @@ import { CartClearer } from "@/components/cart-clearer";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { ReservationCountdown } from "@/components/reservation-countdown";
 
+export const metadata = { robots: { index: false, follow: false } };
+
 export default async function AccountPage({
   searchParams,
 }: {

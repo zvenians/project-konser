@@ -8,6 +8,7 @@ export const adminSections: ReadonlyArray<{
 }> = [
   { path: "/admin", id: "Ringkasan", en: "Overview" },
   { path: "/admin/transactions", id: "Transaksi", en: "Transactions", capability: "finance" },
+  { path: "/admin/reconciliation", id: "Rekonsiliasi", en: "Reconciliation", capability: "finance" },
   { path: "/admin/inventory", id: "Inventaris", en: "Inventory", capability: "inventory" },
   { path: "/admin/donations", id: "Donasi", en: "Donations", capability: "finance" },
   { path: "/admin/deliveries", id: "Pengiriman", en: "Deliveries", capability: "finance" },

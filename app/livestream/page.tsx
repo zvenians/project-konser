@@ -7,6 +7,7 @@ import { getLocale } from "@/lib/i18n";
 import { StreamViewingRoom } from "@/components/stream-viewing-room";
 
 export const dynamic = "force-dynamic";
+export const metadata = { robots: { index: false, follow: false } };
 
 export default async function LivestreamPage({
   searchParams,

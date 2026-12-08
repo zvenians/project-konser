@@ -17,7 +17,7 @@ export default async function Inventory() {
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo}) AS available,
       count(t.id) FILTER(WHERE t.status='RESERVED' AND t.is_demo=${demo}) AS reserved,
       count(t.id) FILTER(WHERE t.status='SOLD' AND t.is_demo=${demo}) AS sold,
-      COALESCE((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW')),0) AS stream_reserved,
+      COALESCE((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED')),0) AS stream_reserved,
       COALESCE((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status='CONFIRMED'),0) AS stream_sold
       FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id ORDER BY c.mode,c.price DESC`,
     db()`SELECT t.id,c.name,t.barcode,t.original_name FROM ticket_inventory t JOIN ticket_classes c ON c.id=t.class_id WHERE t.status='NEEDS_REVIEW' AND t.is_demo=${demo} ORDER BY t.id LIMIT 50`,
@@ -50,7 +50,7 @@ export default async function Inventory() {
                   <td>{row.capacity ?? "ΓÇö"}</td>
                   <td>{row.sales_target ?? "ΓÇö"}</td>
                   <td>{row.purchase_limit ?? "ΓÇö"}</td>
-                  <td>{row.mode === "VENUE" ? row.available : Math.max(0, Number(row.capacity) - Number(row.stream_reserved) - Number(row.stream_sold))}</td>
+                  <td>{row.mode === "VENUE" ? row.available : row.purchase_limit===null ? "∞" : Math.max(0, Number(row.purchase_limit) - Number(row.stream_reserved) - Number(row.stream_sold))}</td>
                   <td>{row.mode === "VENUE" ? row.reserved : row.stream_reserved}</td>
                   <td>{row.mode === "VENUE" ? row.sold : row.stream_sold}</td>
                   <td>
