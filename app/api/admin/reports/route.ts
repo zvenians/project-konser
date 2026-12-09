@@ -48,11 +48,12 @@ export async function GET(request: Request) {
         FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN users u ON u.id=o.user_id JOIN ticket_classes c ON c.id=i.class_id
         WHERE o.is_demo=${demo} AND c.mode=${mode} ORDER BY o.created_at DESC`;
     } else if (kind === "venue-capacity") {
-      headers = ["category", "capacity", "available", "reserved", "sold"];
+      headers = ["category", "capacity", "available", "reserved", "sold", "voided"];
       rows = await db()`SELECT c.name AS category,c.capacity,
         count(t.id) FILTER (WHERE t.status='AVAILABLE') AS available,
         count(t.id) FILTER (WHERE t.status='RESERVED') AS reserved,
-        count(t.id) FILTER (WHERE t.status='SOLD') AS sold
+        count(t.id) FILTER (WHERE t.status='SOLD') AS sold,
+        count(t.id) FILTER (WHERE t.status='VOIDED') AS voided
         FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.id AND t.is_demo=${demo}
         WHERE c.mode='VENUE' GROUP BY c.id ORDER BY c.price DESC`;
     } else if (kind === "donations" || kind === "contributions") {

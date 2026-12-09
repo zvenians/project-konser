@@ -6,6 +6,7 @@ import postgres from "postgres";
 
 const app = new URL(process.env.APP_URL);
 const database = new URL(process.env.DATABASE_URL);
+assert.equal(app.protocol, "http:");
 assert.ok(["localhost", "127.0.0.1"].includes(app.hostname));
 assert.equal(database.hostname, "127.0.0.1");
 assert.equal(database.pathname, "/sof_operations_test");
@@ -19,7 +20,10 @@ let fixture;
 try {
   fixture = await sql.begin(async tx => {
     const [event] = await tx`INSERT INTO events(title,starts_at,ends_at,timezone,venue,instagram)
-      VALUES ('Isolated QR check-in',now()-interval '1 hour',now()+interval '3 hours','Asia/Jakarta','Test only','https://example.test') RETURNING id`;
+      VALUES ('Isolated QR check-in',now()-interval '1 hour',now()+interval '3 hours','Asia/Jakarta','Test only','https://example.test')
+      RETURNING id,starts_at,ends_at,checkin_opens_at,checkin_closes_at`;
+    assert.equal(+event.checkin_opens_at, +event.starts_at, "Insert seeds the old opening policy once");
+    assert.equal(+event.checkin_closes_at, +event.ends_at, "Insert seeds the old closing policy once");
     const [tier] = await tx`INSERT INTO ticket_classes(event_id,name,mode,price,capacity)
       VALUES (${event.id},'VVIP','VENUE',2000000,77) RETURNING id,price`;
     const [staff] = await tx`INSERT INTO users(name,email,password_hash,role)
@@ -34,14 +38,47 @@ try {
     await tx`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
     return { staff: staff.id, order: order.id, item: item.id, ticket: ticket.id, classId:tier.id,eventId:event.id };
   });
-  const scan = () => fetch(new URL("/api/admin/check-in",app), {
+  const scan = (barcode = official.barcode, authenticated = true) => fetch(new URL("/api/admin/check-in",app), {
     method: "POST",
-    headers: { "content-type": "application/json", cookie: `sof_session=${token}` },
-    body: JSON.stringify({ barcode: official.barcode }),
+    headers: { "content-type": "application/json", ...(authenticated ? { cookie: `sof_session=${token}` } : {}) },
+    body: JSON.stringify({ barcode }),
   });
+  assert.equal((await scan(official.barcode, false)).status, 403);
+  const invalid = await scan("invalid-isolated-" + token);
+  assert.equal(invalid.status, 404);
+  assert.equal((await invalid.json()).code, "INVALID");
+  const assertUnused = async () => {
+    const [row] = await sql`SELECT count(*)::int AS total FROM ticket_checkins WHERE ticket_id=${fixture.ticket}`;
+    assert.equal(row.total, 0);
+  };
+  for (const window of ["future", "past"]) {
+    if (window === "future")
+      await sql`UPDATE events SET checkin_opens_at=now()+interval '1 hour',checkin_closes_at=now()+interval '2 hours' WHERE id=${fixture.eventId}`;
+    else
+      await sql`UPDATE events SET checkin_opens_at=now()-interval '2 hours',checkin_closes_at=now()-interval '1 hour' WHERE id=${fixture.eventId}`;
+    const closed = await scan();
+    assert.equal(closed.status, 403, window);
+    assert.equal((await closed.json()).code, "CHECK_IN_CLOSED", window);
+    await assertUnused();
+  }
+  await assert.rejects(sql`UPDATE events SET checkin_closes_at=checkin_opens_at WHERE id=${fixture.eventId}`, { code: "23514" });
+  await sql`UPDATE events SET checkin_opens_at=now()-interval '1 hour',checkin_closes_at=now()+interval '1 hour' WHERE id=${fixture.eventId}`;
+  const [before] = await sql`SELECT checkin_opens_at,checkin_closes_at FROM events WHERE id=${fixture.eventId}`;
+  await sql`UPDATE events SET starts_at=now()+interval '1 day',ends_at=now()+interval '2 days' WHERE id=${fixture.eventId}`;
+  const [after] = await sql`SELECT checkin_opens_at,checkin_closes_at FROM events WHERE id=${fixture.eventId}`;
+  assert.equal(+after.checkin_opens_at, +before.checkin_opens_at, "Concert edits preserve check-in opening");
+  assert.equal(+after.checkin_closes_at, +before.checkin_closes_at, "Concert edits preserve check-in closing");
   const outcomes = await Promise.all([scan(), scan()]);
   assert.deepEqual(outcomes.map(response => response.status).sort(), [200, 409]);
-  console.log("Official QR accepted once; simultaneous duplicate returned 409.");
+  const payloads = await Promise.all(outcomes.map((response) => response.json()));
+  assert.deepEqual(payloads.map((result) => result.code).sort(), ["ALREADY_USED", "SUCCESS"]);
+  await sql`UPDATE events SET checkin_opens_at=now()-interval '2 hours',checkin_closes_at=now()-interval '1 hour' WHERE id=${fixture.eventId}`;
+  assert.equal((await (await scan()).json()).code, "ALREADY_USED", "Used ticket stays used even outside the window");
+  await sql`DELETE FROM ticket_checkins WHERE ticket_id=${fixture.ticket}`;
+  await sql`UPDATE events SET starts_at=now()-interval '2 days',ends_at=now()-interval '1 day',
+    checkin_opens_at=now()-interval '1 hour',checkin_closes_at=now()+interval '1 hour' WHERE id=${fixture.eventId}`;
+  assert.equal((await (await scan()).json()).code, "SUCCESS", "Independent check-in also works after concert end");
+  console.log("Official QR: independent before/after-concert admission, closed/invalid/duplicate outcomes, role authorization, one-time defaults and concurrent redemption passed.");
 } finally {
   if (fixture) await sql.begin(async tx => {
     await tx`DELETE FROM audit_logs WHERE actor_id=${fixture.staff}`;

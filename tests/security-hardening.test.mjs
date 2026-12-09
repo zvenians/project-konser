@@ -148,14 +148,14 @@ test("check-in bounds actual bytes even without content length, rejects invalid 
   assert.equal((await (await checkIn({ allowed: false })).POST(request({ barcode: "valid" }))).status, 429);
 });
 
-test("check-in gates admission by event time and keeps duplicate admission blocked", async () => {
+test("check-in gates admission by independent window and keeps duplicate admission blocked", async () => {
   const closed = await checkIn({ open: false });
   const response = await closed.POST(request({ barcode: "valid" }));
-  assert.equal((await response.json()).code, "EVENT_CLOSED");
+  assert.equal((await response.json()).code, "CHECK_IN_CLOSED");
   assert.ok(closed.queries.every((query) => !query.includes("INSERT INTO ticket_checkins")));
   const live = await checkIn();
   assert.equal((await live.POST(request({ barcode: "valid" }))).status, 200);
-  assert.ok(live.queries.some((query) => query.includes("now()>=e.starts_at AND now()<e.ends_at")));
+  assert.ok(live.queries.some((query) => query.includes("now()>=e.checkin_opens_at AND now()<e.checkin_closes_at")));
   assert.ok(live.queries.some((query) => query.includes("INSERT INTO ticket_checkins")));
   const duplicate = await checkIn({ existing: true });
   assert.equal((await duplicate.POST(request({ barcode: "valid" }))).status, 409);

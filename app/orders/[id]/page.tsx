@@ -5,6 +5,8 @@ import { StatusRefresh } from "@/components/status-refresh";
 import { OrganizerSupport } from "@/components/organizer-support";
 import { PaymentSuccess, type BuyerTicket } from "@/components/payment-success";
 import { QrisPayment } from "@/components/qris-payment";
+import { isUatMode } from "@/lib/uat-policy";
+import { reconcileUatDeliveries } from "@/lib/uat-delivery-reconciliation";
 import { simulateDemoPayment, submitPaymentProofWithFeedback } from "@/app/actions";
 import { paymentProofError } from "@/lib/buyer-access";
 import { currentUser } from "@/lib/auth";
@@ -51,6 +53,7 @@ export default async function OrderPage({
       AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL)
       OR user_id=${user?.id ?? null})`;
   if (!order) notFound();
+  if (isUatMode()) await reconcileUatDeliveries().catch(() => undefined);
 
   const trackedToken =
     guestAccessMatches(order, accessHash)
@@ -135,6 +138,7 @@ export default async function OrderPage({
   return (
     <main className="order-confirmation event-container">
       {(reviewing || confirmed) && <StatusRefresh
+        locale={locale}
         key={`${id}:${order.status}:${watchDelivery}`}
         settled={confirmed && !watchDelivery}
       />}
@@ -275,7 +279,7 @@ export default async function OrderPage({
         </div>
       ) : (
         <>
-          <QrisPayment amount={Number(order.total)} locale={locale} />
+          <QrisPayment amount={Number(order.total)} locale={locale} testMode={isUatMode()} />
           <section className="proof-upload-panel">
             {rejected && submission?.rejection_reason && (
               <p className="payment-status rejected" role="alert">

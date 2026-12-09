@@ -10,6 +10,18 @@ export const readinessChecks = {
   livestream_playback_3h: ["Playback nyata tiga jam", "Three-hour real playback"],
 } as const;
 export type SaleMode = "VENUE" | "LIVESTREAM" | "DONATION";
+export const READINESS_WARNING_DAYS = 7;
+export function readinessValidityDays(value: unknown = process.env.READINESS_VALID_DAYS) {
+  const days = value === undefined || value === "" ? 30 : Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error("Readiness validity must be 1–90 days");
+  return days;
+}
+export function readinessReviewState(check: { verified: boolean; expires_at: Date|string|null }, now = Date.now()) {
+  const expires = check.expires_at ? new Date(check.expires_at).getTime() : NaN;
+  if (!check.verified || !Number.isFinite(expires)) return "pending";
+  if (expires <= now) return "expired";
+  return expires - now <= READINESS_WARNING_DAYS * 86_400_000 ? "expiring" : "verified";
+}
 export function requiredReadiness(mode: SaleMode) {
   const common = ["qris_workflow", "email_fulfillment", "whatsapp_fulfillment", "recovery", "privacy"];
   return mode === "LIVESTREAM" ? [...common,"livestream_access","livestream_capacity","livestream_playback_3h"]

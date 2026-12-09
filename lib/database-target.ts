@@ -1,3 +1,4 @@
+import { isUatMode } from "./uat-policy.ts";
 function demoDatabaseEnabled(env: NodeJS.ProcessEnv) {
   if (env.DEMO_MODE !== "true") return false;
   if (env.VERCEL_ENV === "production") return env.DEMO_PRODUCTION === "true";
@@ -7,6 +8,7 @@ function demoDatabaseEnabled(env: NodeJS.ProcessEnv) {
 }
 
 export function resolveDatabaseUrl(env: NodeJS.ProcessEnv) {
+  if (env.UAT_MODE === "true") isUatMode(env);
   if (demoDatabaseEnabled(env)) {
     const demoUrl = env.DEMO_DATABASE_URL || env.DEMO_DATABASE_DATABASE_URL;
     if (!demoUrl)

@@ -1,9 +1,9 @@
 import "server-only";
 import type { TransactionSql } from "postgres";
 import { db } from "@/lib/db";
+import { brevoQuotaConfiguration } from "./brevo-quota-policy.ts";
 
-export const BREVO_DAILY_LIMIT = 300;
-export const BREVO_OTP_RESERVE = 30;
+export const { dailyLimit: BREVO_DAILY_LIMIT, otpReserve: BREVO_OTP_RESERVE } = brevoQuotaConfiguration();
 
 export async function brevoSendQuota() {
   const [row] = await db()<[{ used: number }]>`

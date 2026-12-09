@@ -5,6 +5,8 @@ import { z } from "zod";
 import { submitDonationProofWithFeedback } from "@/app/actions";
 import { paymentProofError } from "@/lib/buyer-access";
 import { QrisPayment } from "@/components/qris-payment";
+import { isUatMode } from "@/lib/uat-policy";
+import { reconcileUatDeliveries } from "@/lib/uat-delivery-reconciliation";
 import { currentUser } from "@/lib/auth";
 import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { db } from "@/lib/db";
@@ -30,6 +32,7 @@ export default async function DonationStatus({ params, searchParams }: { params:
         AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL)
         OR user_id=${user?.id ?? null})`;
   if (!donation) notFound();
+  if (isUatMode()) await reconcileUatDeliveries().catch(() => undefined);
   const trackedToken = guestAccessMatches(donation, tokenHash) ? accessToken : undefined;
   const [submission] = demo ? [] : await db()`SELECT status,rejection_reason,submitted_at FROM payment_submissions WHERE source_type='DONATION' AND source_id=${parsed.data} ORDER BY submitted_at DESC LIMIT 1`;
   const locale = await getLocale();
@@ -47,6 +50,7 @@ export default async function DonationStatus({ params, searchParams }: { params:
   if (!awaiting && donation.status !== "VERIFIED" && donation.expired) return <main className="wrap section"><h1>{en ? "Donation expired" : "Donasi kedaluwarsa"}</h1><Link href="/donate">Donasi</Link></main>;
   return <main className="wrap section donation-payment-page">
     {!demo && (awaiting || donation.status === "VERIFIED") && <StatusRefresh
+      locale={locale}
       key={`${donation.id}:${donation.status}:${watchDelivery}`}
       settled={donation.status === "VERIFIED" && !watchDelivery}
     />}
@@ -55,7 +59,7 @@ export default async function DonationStatus({ params, searchParams }: { params:
     <h1>{donation.status === "VERIFIED" ? (en ? "Donation verified" : "Donasi terverifikasi") : awaiting ? (en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia") : (en ? "Complete your donation" : "Selesaikan donasi Anda")}</h1>
     <section className="order-sheet"><div><span>{en ? "Donation number" : "Nomor donasi"}</span><strong>{String(donation.id).slice(0, 8).toUpperCase()}</strong></div><div className="order-total"><span>Total</span><strong>Rp{Number(donation.amount).toLocaleString("id-ID")}</strong></div></section>
     {donation.is_demo ? <div className="payment-status waiting"><strong>SIMULATED DEMONSTRATION DATA</strong></div> : donation.status === "VERIFIED" ? <div className="payment-status success"><a href={`/api/donations/${donation.id}/receipt${trackedToken ? `?access=${encodeURIComponent(trackedToken)}` : ""}`}>{en ? "Download donation receipt (PDF)" : "Unduh bukti donasi (PDF)"}</a><strong>{en ? "Thank you. The committee has verified this donation." : "Terima kasih. Panitia telah memverifikasi donasi ini."}</strong></div> : awaiting ? <div className="payment-status waiting" role="status"><strong>{en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia"}</strong><p>{en ? "The proof is being matched against the merchant transaction history." : "Bukti sedang dicocokkan dengan riwayat transaksi merchant."}</p></div> : <>
-      <QrisPayment amount={Number(donation.amount)} locale={locale}/>
+      <QrisPayment amount={Number(donation.amount)} locale={locale} testMode={isUatMode()}/>
       <section className="proof-upload-panel">
         {rejected && <div className="payment-status rejected" role="alert"><strong>{en ? "Proof rejected" : "Bukti ditolak"}</strong><p>{submission?.rejection_reason}</p></div>}
         <h2>{rejected ? (en ? "Upload a new proof" : "Unggah ulang bukti") : (en ? "Submit payment proof" : "Ajukan bukti pembayaran")}</h2>

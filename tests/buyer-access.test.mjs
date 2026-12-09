@@ -43,6 +43,7 @@ function pageFixture(kind, supplied = wrong, active = true) {
     "@/lib/guest": { guestOrderTokenHash: async () => buyer.orderAccessHash(token), guestDonationTokenHash: async () => buyer.orderAccessHash(token) },
     "@/lib/i18n": { getLocale: async () => "en" },
     "@/lib/demo-config": { demoModeEnabled: () => false },
+    "@/lib/uat-policy": { isUatMode: () => false },
     "@/lib/locale-format": { formatRupiah: (value) => String(value) },
   });
   return { metadata: page.metadata, render: () => page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({ access: supplied }) }) };

@@ -14,7 +14,7 @@ function nodes(node) {
   if (!node || typeof node !== "object") return [];
   return [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)];
 }
-async function render(kind, status, deliveries = [], tickets = [], submission, expired = false) {
+async function render(kind, status, deliveries = [], tickets = [], submission, expired = false, locale = "en") {
   const queries = [];
   const imports = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -28,8 +28,9 @@ async function render(kind, status, deliveries = [], tickets = [], submission, e
     "@/lib/buyer-access": { paymentProofError: () => undefined },
     "@/lib/auth": { currentUser: async () => ({ id }) },
     "@/lib/guest": { guestOrderTokenHash: async () => null, guestDonationTokenHash: async () => null },
-    "@/lib/i18n": { getLocale: async () => "en" },
+    "@/lib/i18n": { getLocale: async () => locale },
     "@/lib/demo-config": { demoModeEnabled: () => false },
+    "@/lib/uat-policy": { isUatMode: () => false },
     "@/lib/locale-format": { formatRupiah: String },
     "@/lib/delivery-labels": { deliveryStatus: String },
     "@/lib/db": { db: () => async (strings) => {
@@ -67,6 +68,12 @@ for (const kind of ["orders", "donations"]) {
     const review = await render(kind, "PAYMENT_REVIEW", [], [], { status: "SUBMITTED" });
     assert.notEqual(f.tree.find(n => n.type === StatusRefresh).key, review.tree.find(n => n.type === StatusRefresh).key);
   });
+  test(`${kind}: forwards the page locale to status refresh`, async () => {
+    for (const locale of ["id", "en"]) {
+      const f = await render(kind, approved, [], [], undefined, false, locale);
+      assert.equal(f.tree.find(n => n.type === StatusRefresh).props.locale, locale);
+    }
+  });
   test(`${kind}: confirmation/downloads survive failed delivery; SENT still polls, terminal delivery backs off`, async () => {
     for (const status of ["PENDING", "PROCESSING", "SENT", "FAILED", "UNKNOWN", "DELIVERED", "READ"]) {
       const f = await render(kind, approved, [{ channel: "EMAIL", status }], [{ id, name: "Gold" }]);
@@ -93,4 +100,73 @@ test("donation delivery query selects latest job per channel and verification ov
   assert.match(f.queries.find(sql => sql.includes("FROM delivery_jobs")), /DISTINCT ON \(channel\).*created_at DESC,id DESC/);
   assert.ok(f.tree.some(n => n.type === StatusRefresh));
   assert.ok(f.tree.some(n => n.type === "a" && n.props.href.includes("/receipt")));
+});
+
+function refreshFixture({ pending = false, online = true, forms = [], locale } = {}) {
+  let refreshes = 0, feedback = null;
+  const listeners = new Map();
+  const document = { forms, visibilityState: "visible", activeElement: null,
+    addEventListener: (name, listener) => listeners.set(name, listener), removeEventListener() {} };
+  const imports = {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "next/navigation": { useRouter: () => ({ refresh: () => { refreshes++; } }) },
+    react: {
+      useRef: value => ({ current: value }), useCallback: callback => callback,
+      useState: () => [feedback, value => { feedback = value; }],
+      useTransition: () => [pending, callback => callback()],
+      useEffect: callback => { callback(); },
+    },
+  };
+  const code = ts.transpileModule(readFileSync(new URL("../components/status-refresh.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const loaded = { exports: {} };
+  class Form {}
+  new Function("require", "module", "exports", "document", "navigator", "window", "HTMLFormElement", "Element", "setTimeout", "clearTimeout", code)(
+    name => imports[name], loaded, loaded.exports, document, { onLine: online },
+    { addEventListener() {}, removeEventListener() {} }, Form, class {}, () => 0, () => {},
+  );
+  const render = () => nodes(loaded.exports.StatusRefresh({ locale }));
+  const tree = render();
+  return { button: tree.find(n => n.type === "button"), status: tree.find(n => n.props.role === "status"),
+    refreshes: () => refreshes, feedback: () => render().find(n => n.props.role === "status").props.children,
+    submit: () => listeners.get("submit")({ target: forms[0], type: "submit" }), Form, document };
+}
+
+test("manual refresh defaults to Indonesian, uses one language and prevents overlapping requests", () => {
+  for (const [locale, label, pending] of [[undefined, "Perbarui Status", "Memperbarui status…"], ["id", "Perbarui Status", "Memperbarui status…"], ["en", "Refresh status", "Refreshing status…"]]) {
+    const idle = refreshFixture({ locale });
+    assert.equal(idle.button.props.type, "button");
+    assert.equal(idle.button.props.children, label);
+    idle.button.props.onClick();
+    idle.button.props.onClick();
+    assert.equal(idle.refreshes(), 1, "same-tick clicks cannot overlap");
+    const busy = refreshFixture({ pending: true, locale });
+    assert.equal(busy.button.props.disabled, true);
+    assert.equal(busy.button.props["aria-busy"], true);
+    assert.equal(busy.status.props.children, pending);
+    assert.equal(busy.button.props.children, pending);
+    busy.button.props.onClick();
+    assert.equal(busy.refreshes(), 0);
+  }
+});
+
+test("manual refresh refuses offline, focused, file and submitted forms with useful feedback", () => {
+  const offline = refreshFixture({ online: false, locale: "en" });
+  offline.button.props.onClick();
+  assert.equal(offline.refreshes(), 0);
+  assert.match(offline.feedback(), /reconnect/);
+  for (const protection of ["focus", "file", "submit"]) {
+    const forms = [];
+    const f = refreshFixture({ forms, locale: "en" });
+    const form = Object.assign(new f.Form(), {
+      contains: () => protection === "focus",
+      querySelectorAll: () => protection === "file" ? [{ files: [{}] }] : [],
+    });
+    forms.push(form);
+    if (protection === "submit") f.submit();
+    f.button.props.onClick();
+    assert.equal(f.refreshes(), 0, protection);
+    assert.match(f.feedback(), /drafts, files and submissions/);
+  }
 });

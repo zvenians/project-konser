@@ -3,6 +3,7 @@ import { processDeliveryJobs } from "@/lib/delivery-worker";
 import { matchesWebhookSecret } from "@/lib/delivery-events";
 import { runEmailDiagnostic } from "@/lib/delivery-diagnostics";
 import { diagnosticInput } from "@/lib/diagnostic-policy";
+import { reconcileUatDeliveries } from "@/lib/uat-delivery-reconciliation";
 
 export const maxDuration = 60;
 
@@ -18,7 +19,9 @@ async function run(request: Request) {
     if (!parsed.success) return NextResponse.json({ error: "invalid diagnostic" }, { status: 400 });
     return runEmailDiagnostic(parsed.data);
   }
-  return NextResponse.json(await processDeliveryJobs(60));
+  const result=await processDeliveryJobs(60);
+  await reconcileUatDeliveries();
+  return NextResponse.json(result);
 }
 
 export const GET = run;

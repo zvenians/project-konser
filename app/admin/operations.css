@@ -59,6 +59,9 @@
 }
 
 .ops-status-note { display: block; max-width: 18rem; }
+.readiness-alert { padding: 1rem; margin-bottom: 1.5rem; border: 1px solid var(--gold); border-left-width: 4px; color: var(--ink); background: var(--surface); }
+.readiness-alert ul { padding-left: 1.25rem; margin-block: .5rem; }
+.readiness-alert p { margin-block: .5rem; }
 .ops-page .metric-grid a { display: grid; gap: .45rem; text-decoration: none; }
 
 .ops-content .table-scroll {

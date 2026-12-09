@@ -58,7 +58,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ code: "FORBIDDEN", message: "Akses ditolak." }, { status: 403 });
     const result = await db().begin(async (tx) => {
       const [ticket] = await tx`SELECT t.id,t.status,o.status AS order_status,
-        c.mode,(now()>=e.starts_at AND now()<e.ends_at) AS admission_open
+        c.mode,(now()>=e.checkin_opens_at AND now()<e.checkin_closes_at) AS admission_open
         FROM ticket_inventory t
         JOIN ticket_classes c ON c.id=t.class_id
         JOIN events e ON e.id=c.event_id
@@ -66,7 +66,7 @@ export async function POST(request: Request) {
         LEFT JOIN order_items i ON i.id=a.item_id
         LEFT JOIN orders o ON o.id=i.order_id AND o.is_demo=${demo}
         WHERE t.barcode=${input.barcode} AND t.is_demo=${demo}
-        FOR UPDATE OF t`;
+        FOR UPDATE OF t FOR SHARE OF e`;
       if (!ticket)
         return { status: 404, code: "INVALID", message: "Kode tiket tidak dikenal." };
       const [existing] =
@@ -81,7 +81,7 @@ export async function POST(request: Request) {
         return { status: 200, code: "REHEARSAL", message: "Validasi latihan berhasil. Tiket belum digunakan." };
       }
       if (!ticket.admission_open)
-        return { status: 403, code: "EVENT_CLOSED", message: "Check-in hanya tersedia saat acara berlangsung." };
+        return { status: 403, code: "CHECK_IN_CLOSED", message: "Di luar jadwal check-in. Periksa waktu buka dan tutup dalam WIB." };
       await tx`INSERT INTO ticket_checkins(ticket_id,checked_in_by) VALUES (${ticket.id},${staff.id})`;
       await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
         VALUES (${staff.id},${demo ? "DEMO_CHECK_IN" : "CHECK_IN"},${ticket.id},${tx.json({ simulated: demo })})`;

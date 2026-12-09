@@ -4,6 +4,7 @@ import { applyDeliveryEvent, matchesWebhookSecret } from "@/lib/delivery-events"
 import { realTransactionsEnabled } from "@/lib/providers";
 import { applyDiagnosticEmailEvent } from "@/lib/delivery-diagnostics";
 import { db } from "@/lib/db";
+import { applyUatRelayStatus } from "@/lib/uat-delivery-relay";
 
 const payloadSchema = z.object({
   id: z.union([z.string().min(1).max(250),z.number().int().positive()]).transform(String),
@@ -31,5 +32,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ sec
     provider: "dikontak", channel: "WHATSAPP", status, reference: payload.id,
     dispatchKey: z.uuid().safeParse(payload.reference_id).data,
   });
+  await applyUatRelayStatus(payload.id,status,z.uuid().safeParse(payload.reference_id).data);
   return NextResponse.json({ ok: true });
 }

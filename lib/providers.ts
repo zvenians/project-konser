@@ -1,4 +1,6 @@
 import "server-only";
+import { isUatMode } from "./uat-policy.ts";
+import { uatProviderRegistry } from "./uat-provider-client.ts";
 
 export type ProviderMode = "disabled" | "simulation" | "production";
 export type StreamingProviderName = "simulation" | "youtube" | "cloudflare";
@@ -13,7 +15,7 @@ export interface StreamingProvider { name: StreamingProviderName; connectionStat
 
 type ProviderEnvironment = Record<string, string | undefined>;
 export function realTransactionsEnabled(env: ProviderEnvironment = process.env) {
-  return env.REAL_TRANSACTIONS_ENABLED === "true" && env.VERCEL_ENV === "production" && env.DEMO_MODE !== "true";
+  return isUatMode(env) || (env.REAL_TRANSACTIONS_ENABLED === "true" && env.VERCEL_ENV === "production" && env.DEMO_MODE !== "true");
 }
 const disabled = (name: string): never => { throw new Error(`${name} belum diaktifkan oleh penyelenggara.`); };
 function required(env: ProviderEnvironment, key: string) { const value = env[key]?.trim(); if (!value) throw new Error(`${key} belum dikonfigurasi.`); return value; }
@@ -80,6 +82,7 @@ export function createStreamingProvider(name: StreamingProviderName, env: Provid
 }
 
 export function createProviderRegistry(env: ProviderEnvironment = process.env, transport: typeof fetch = fetch) {
+  if (isUatMode(env)) return uatProviderRegistry(env, transport);
   const enabled = realTransactionsEnabled(env);
   const notificationProvider = env.NOTIFICATION_PROVIDER?.trim().toLowerCase() || "disabled";
   const emailProvider = env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo";

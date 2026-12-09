@@ -16,6 +16,7 @@ function finish(form: FormData, result: string): never {
   redirect("/admin/deliveries?" + new URLSearchParams({
     q: String(form.get("q") ?? "").slice(0,100),
     channel: ["EMAIL","WHATSAPP"].includes(String(form.get("channel"))) ? String(form.get("channel")) : "",
+    status: ["PENDING","PROCESSING","SENT","DELIVERED","READ","FAILED","UNKNOWN","SIMULATED"].includes(String(form.get("status"))) ? String(form.get("status")) : "",
     page: String(pageNumber(String(form.get("page")))), result,
   }));
 }

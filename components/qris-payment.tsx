@@ -7,9 +7,11 @@ import { Download, Copy, Check } from "lucide-react";
 export function QrisPayment({
   amount,
   locale,
+  testMode = false,
 }: {
   amount: number;
   locale: "id" | "en";
+  testMode?: boolean;
 }) {
   const root = useRef<HTMLElement>(null);
   const [copied, setCopied] = useState<"amount" | "reference" | "">("");
@@ -74,6 +76,14 @@ export function QrisPayment({
       setCopyError(true);
     }
   }
+  if (testMode) return <section ref={root} className="qris-payment-card" aria-label="UAT payment">
+    <h2>{locale === "id" ? "Pembayaran pengujian — jangan transfer" : "Test payment — do not transfer"}</h2>
+    <strong>{formatted}</strong>
+    <p>{locale === "id" ? "Unggah gambar bukti simulasi, lalu gunakan akun Finance UAT untuk menolak atau menyetujui. QRIS merchant asli tidak ditampilkan di lingkungan ini." : "Upload a simulated proof image, then reject or approve using the UAT Finance account. The real merchant QRIS is not shown in this environment."}</p>
+    <button type="button" onClick={()=>copy("amount")}>{locale === "id" ? "Salin nominal uji" : "Copy test amount"}</button>
+    {copied && <p role="status">{locale === "id" ? "Nominal disalin" : "Amount copied"}</p>}
+    {copyError && <p role="alert">{locale === "id" ? "Salin nominal secara manual." : "Copy the amount manually."}</p>}
+  </section>;
   return (
     <section
       ref={root}

@@ -25,3 +25,19 @@ jobs:
           set -euo pipefail
           test -n "$CRON_SECRET"
           printf 'Authorization: Bearer %s\n' "$CRON_SECRET" | curl --silent --show-error --fail --connect-timeout 10 --max-time 75 --header @- https://symphonyoffaith.online/api/cron/delivery
+
+  recover-uat:
+    if: github.ref == 'refs/heads/main' && vars.UAT_RECOVERY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      CRON_SECRET: ${{ secrets.UAT_RECOVERY_CRON_SECRET }}
+      PREVIEW_BYPASS: ${{ secrets.UAT_PREVIEW_AUTOMATION_BYPASS }}
+    steps:
+      - name: Recover isolated UAT delivery and reconcile provider receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CRON_SECRET"
+          test -n "$PREVIEW_BYPASS"
+          printf 'Authorization: Bearer %s\nx-vercel-protection-bypass: %s\n' "$CRON_SECRET" "$PREVIEW_BYPASS" | curl --silent --show-error --fail --connect-timeout 10 --max-time 75 --header @- https://symphonyoffaith-uat-simatupangkevin9-5900s-projects.vercel.app/api/cron/delivery

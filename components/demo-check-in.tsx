@@ -4,10 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Camera, ScanLine } from "lucide-react";
 import type { Locale } from "@/lib/i18n";
-
-type Detector = {
-  detect(source: HTMLVideoElement): Promise<Array<{ rawValue: string }>>;
-};
+import { createCameraQrReader } from "@/lib/qr-camera";
 
 const results: Record<string, [string, string]> = {
   SUCCESS: ["Check-in berhasil. Tiket diterima.", "Check-in complete. Ticket accepted."],
@@ -15,6 +12,10 @@ const results: Record<string, [string, string]> = {
   ALREADY_USED: ["Tiket sudah digunakan untuk masuk.", "This ticket has already been used."],
   DENIED: ["Tiket tidak memiliki pesanan aktif.", "This ticket has no active order."],
   FORBIDDEN: ["Akses ditolak.", "Access denied."],
+  CHECK_IN_CLOSED: ["Di luar jadwal check-in. Periksa waktu buka dan tutup dalam WIB.", "Outside the check-in window. Check the opening and closing times in WIB."],
+  INVALID_INPUT: ["Kode tiket tidak valid. Masukkan 3–512 karakter.", "Invalid ticket code. Enter 3–512 characters."],
+  PAYLOAD_TOO_LARGE: ["Permintaan terlalu besar. Masukkan kode tiket saja.", "Request too large. Enter only the ticket code."],
+  RATE_LIMITED: ["Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.", "Too many requests. Wait briefly and try again."],
 };
 
 export function DemoCheckIn({ locale, demo = true }: { locale: Locale; demo?: boolean }) {
@@ -34,7 +35,11 @@ export function DemoCheckIn({ locale, demo = true }: { locale: Locale; demo?: bo
   }, []);
 
   const validate = useCallback(async (value: string) => {
-    if (submitting.current || value.trim().length < 3) return;
+    if (submitting.current) return;
+    if (value.trim().length < 3 || value.trim().length > 512) {
+      setMessage(results.INVALID_INPUT[en ? 1 : 0]);
+      return;
+    }
     submitting.current = true;
     setPending(true);
     setMessage(en ? "Validating." : "Memvalidasi.");
@@ -59,7 +64,7 @@ export function DemoCheckIn({ locale, demo = true }: { locale: Locale; demo?: bo
   }, [en, router]);
 
   async function startCamera() {
-    if (!("BarcodeDetector" in window) || !navigator.mediaDevices?.getUserMedia) {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setMessage(en ? "Camera scanning is not supported in this browser. Use manual entry." : "Browser ini tidak mendukung pemindaian kamera. Masukkan kode secara manual.");
       return;
     }
@@ -74,24 +79,29 @@ export function DemoCheckIn({ locale, demo = true }: { locale: Locale; demo?: bo
   useEffect(() => {
     if (!camera || !video.current || !stream.current) return;
     video.current.srcObject = stream.current;
-    const DetectorClass = (window as unknown as { BarcodeDetector: new (options: { formats: string[] }) => Detector }).BarcodeDetector;
-    const detector = new DetectorClass({ formats: ["qr_code"] });
+    const reader = createCameraQrReader();
     let active = true;
     let detecting = false;
+    void reader.catch(() => {
+      if (active) {
+        setMessage(en ? "Camera reader unavailable. Enter the code manually." : "Pembaca kamera tidak tersedia. Masukkan kode secara manual.");
+        stopCamera();
+      }
+    });
     const timer = window.setInterval(async () => {
       if (!active || detecting || !video.current) return;
       detecting = true;
-      const [found] = await detector.detect(video.current).catch(() => []);
+      const found = await reader.then(read=>read(video.current!)).catch(() => null);
       detecting = false;
-      if (active && found?.rawValue) {
+      if (active && found) {
         active = false;
-        setBarcode(found.rawValue);
+        setBarcode(found);
         stopCamera();
-        await validate(found.rawValue);
+        await validate(found);
       }
     }, 500);
     return () => { active = false; window.clearInterval(timer); };
-  }, [camera, stopCamera, validate]);
+  }, [camera, stopCamera, validate, en]);
 
   useEffect(() => () => stream.current?.getTracks().forEach((track) => track.stop()), []);
 

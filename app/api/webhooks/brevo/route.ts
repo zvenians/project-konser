@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { applyUatRelayStatus } from "@/lib/uat-delivery-relay";
 import { applyDeliveryEvent, matchesWebhookSecret } from "@/lib/delivery-events";
 import { realTransactionsEnabled } from "@/lib/providers";
 import { applyDiagnosticEmailEvent } from "@/lib/delivery-diagnostics";
@@ -27,5 +28,6 @@ export async function POST(request: Request) {
     provider: "brevo", channel: "EMAIL", status, reference: event["message-id"], permanent: status==="FAILED",
     dispatchKey: z.uuid().safeParse(dispatchKey).data,
   });
+  if (status) await applyUatRelayStatus(event["message-id"],status,z.uuid().safeParse(dispatchKey).data);
   return Response.json({ ok: true });
 }
