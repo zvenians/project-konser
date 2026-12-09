@@ -335,3 +335,34 @@
     flex: 1 1 140px;
   }
 }
+
+.ops-shell .qris-facts-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 15px;
+  min-height: 28px;
+  list-style-position: inside;
+}
+.ops-shell .qris-facts-panel[open] summary {
+  margin-bottom: 16px;
+}
+@media (min-width: 951px) {
+  .ops-shell .qris-proof-column {
+    position: sticky;
+    top: 88px;
+  }
+  .ops-shell .qris-proof-preview {
+    max-height: min(55dvh, 520px);
+  }
+}
+@media (max-width: 600px) {
+  .ops-shell .qris-proof-preview {
+    max-height: 280px;
+  }
+  .ops-shell .qris-review-panel {
+    gap: 16px;
+  }
+  .ops-shell .qris-review-sticky-actions {
+    padding: 10px;
+  }
+}

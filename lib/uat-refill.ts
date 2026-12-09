@@ -19,7 +19,7 @@ export type UatRefillProgress = {
   reserve: number;
   ready: boolean;
 };
-const chunkSize = 5;
+const chunkSize = 20;
 const digest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 
@@ -112,9 +112,13 @@ async function verifyUpload(
   id: string,
   bytes: Buffer,
   hash: string,
+  requestDeadline: AbortSignal,
 ) {
   const key = `uat/${id}.pdf`;
-  const deadline = AbortSignal.timeout(20_000);
+  const deadline = AbortSignal.any([
+    requestDeadline,
+    AbortSignal.timeout(20_000),
+  ]);
   const download = async () => {
     try {
       const object = await storage.client.send(
@@ -126,9 +130,23 @@ async function verifyUpload(
         object.ContentType !== "application/pdf" ||
         !object.ContentLength ||
         object.ContentLength > 1024 * 1024
-      )
+      ) {
+        (object.Body as { destroy?: () => void } | undefined)?.destroy?.();
         throw new Error("UAT_PRIVATE_PDF_INVALID");
-      const remote = await object.Body.transformToByteArray();
+      }
+      const body = object.Body;
+      const remote = await new Promise<Uint8Array>((resolve, reject) => {
+        const abort = () => {
+          (body as typeof body & { destroy?: () => void }).destroy?.();
+          reject(new Error("UAT_STORAGE_TIMEOUT"));
+        };
+        if (deadline.aborted) return abort();
+        deadline.addEventListener("abort", abort, { once: true });
+        body
+          .transformToByteArray()
+          .then(resolve, reject)
+          .finally(() => deadline.removeEventListener("abort", abort));
+      });
       if (remote.length > 1024 * 1024 || digest(remote) !== hash)
         throw new Error("UAT_REMOTE_HASH_MISMATCH_NO_OVERWRITE");
       return true;
@@ -174,6 +192,7 @@ export async function refillUatReserveChunk(): Promise<UatRefillProgress> {
   const actor = await requireUatAdmin();
   const storage = privateUatStorage();
   const lease = randomUUID();
+  const deadline = AbortSignal.timeout(45_000);
   const work = await db().begin(async (tx) => {
     await lockStock(tx, actor.id);
     const classes = await catalog(tx);
@@ -197,7 +216,7 @@ export async function refillUatReserveChunk(): Promise<UatRefillProgress> {
     ) SELECT i.*,c.name,c.price FROM leased i JOIN ticket_classes c ON c.id=i.class_id`;
   });
 
-  const results = await Promise.allSettled(
+  const prepared = await Promise.all(
     work.map(async (item) => {
       const bytes = await createUatPdf({
         id: item.id,
@@ -208,25 +227,52 @@ export async function refillUatReserveChunk(): Promise<UatRefillProgress> {
       const hash = digest(bytes);
       if (item.file_hash && item.file_hash !== hash)
         throw new Error("UAT_LOCAL_HASH_MISMATCH");
-      // Commit the hash before any R2 write; a retry must verify the same immutable object.
-      const claimed = await db().begin(async (tx) => {
-        await assertUatDatabase(tx, actor.id);
-        return tx`UPDATE uat_refill_items SET file_hash=${hash} WHERE id=${item.id}::uuid
-        AND lease_id=${lease}::uuid AND lease_until>now() AND verified_at IS NULL
-        AND (file_hash IS NULL OR file_hash=${hash}) RETURNING id`;
-      });
-      if (!claimed.length) throw new Error("UAT_REFILL_LEASE_LOST");
-      await verifyUpload(storage, item.id, bytes, hash);
-      await db().begin(async (tx) => {
-        await assertUatDatabase(tx, actor.id);
-        await tx`UPDATE uat_refill_items SET verified_at=now(),lease_id=NULL,lease_until=NULL
-        WHERE id=${item.id}::uuid AND lease_id=${lease}::uuid AND lease_until>now() AND file_hash=${hash}`;
-      });
+      return { id: String(item.id), bytes, hash };
+    }),
+  );
+  if (prepared.length)
+    await db().begin(async (tx) => {
+      await assertUatDatabase(tx, actor.id);
+      const manifest = prepared.map(({ id, hash }) => ({ id, hash }));
+      const claimed = await tx`UPDATE uat_refill_items i SET file_hash=p.hash
+      FROM jsonb_to_recordset(${tx.json(manifest)}::jsonb) AS p(id uuid,hash text)
+      WHERE i.id=p.id AND i.lease_id=${lease}::uuid AND i.lease_until>now() AND i.verified_at IS NULL
+      AND (i.file_hash IS NULL OR i.file_hash=p.hash) RETURNING i.id`;
+      if (claimed.length !== prepared.length)
+        throw new Error("UAT_REFILL_LEASE_LOST");
+    });
+  // Checkpoints are durable before R2 writes. Four workers bound network pressure on every request.
+  const verified: { id: string; hash: string }[] = [];
+  let cursor = 0,
+    failed = false;
+  await Promise.all(
+    Array.from({ length: Math.min(4, prepared.length) }, async () => {
+      while (cursor < prepared.length) {
+        const item = prepared[cursor++];
+        if (deadline.aborted) {
+          failed = true;
+          break;
+        }
+        try {
+          await verifyUpload(storage, item.id, item.bytes, item.hash, deadline);
+          verified.push({ id: item.id, hash: item.hash });
+        } catch {
+          failed = true;
+        }
+      }
     }),
   );
 
   const progress = await db().begin(async (tx) => {
     await lockStock(tx, actor.id);
+    if (verified.length) {
+      const saved =
+        await tx`UPDATE uat_refill_items i SET verified_at=now(),lease_id=NULL,lease_until=NULL
+        FROM jsonb_to_recordset(${tx.json(verified)}::jsonb) AS p(id uuid,hash text)
+        WHERE i.id=p.id AND i.lease_id=${lease}::uuid AND i.lease_until>now() AND i.file_hash=p.hash RETURNING i.id`;
+      if (saved.length !== verified.length)
+        throw new Error("UAT_REFILL_LEASE_LOST");
+    }
     await tx`UPDATE uat_refill_items SET lease_id=NULL,lease_until=NULL WHERE lease_id=${lease}::uuid`;
     const [run] =
       await tx`SELECT r.id FROM uat_refill_runs r WHERE r.status='PREPARING'
@@ -244,8 +290,7 @@ export async function refillUatReserveChunk(): Promise<UatRefillProgress> {
     }
     return readUatRefillProgress(tx);
   });
-  if (results.some((result) => result.status === "rejected"))
-    throw new Error("UAT_REFILL_CHUNK_FAILED");
+  if (failed) throw new Error("UAT_REFILL_CHUNK_FAILED");
   if (!work.length && !progress.ready && progress.runId)
     throw new Error("UAT_REFILL_BUSY");
   return progress;

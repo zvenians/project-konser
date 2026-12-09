@@ -20,6 +20,7 @@ import {
 import { PaymentReviewActions } from "@/components/payment-review-actions";
 import { revokeGuestAccess } from "@/lib/order-token-actions";
 import { db } from "@/lib/db";
+import { AdminActionFeedback } from "@/components/admin-action-feedback";
 import { StatusRefresh } from "@/components/status-refresh";
 import { deliveryStatus } from "@/lib/delivery-labels";
 
@@ -162,6 +163,18 @@ export default async function TransactionDetailPage({
           {labels[row.status]}
         </span>
       </div>
+      {row.name && (
+        <p className="ops-page-description">
+          {row.name}
+          {row.category ? ` · ${row.category}` : ""}
+        </p>
+      )}
+      {result && (
+        <AdminActionFeedback
+          id={`review-${row.id}-${row.status}`}
+          message={result}
+        />
+      )}
       {result && (
         <p role="status" className="qris-review-success">
           {result}{" "}

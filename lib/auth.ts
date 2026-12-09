@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { hasCapability } from "@/lib/permissions";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
+import { retryDatabaseRead } from "@/lib/database-read-retry";
 
 /** Call before looking up credentials or comparing passwords, including unknown accounts. */
 export async function consumeLoginRateLimits(destination: string): Promise<boolean> {
@@ -23,7 +24,7 @@ export async function currentUser() {
   if (!token) return null;
   const demo = demoModeEnabled();
   const [user] =
-    await db()`SELECT u.id,u.name,u.email,u.role,u.is_demo FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=${digest(token)} AND s.expires_at>now() AND u.is_demo=${demo}`;
+    await retryDatabaseRead(() => db()`SELECT u.id,u.name,u.email,u.role,u.is_demo FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=${digest(token)} AND s.expires_at>now() AND u.is_demo=${demo}`);
   return user ?? null;
 }
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "sonner";
 import { useRef, useState, useTransition } from "react";
 import { resetUatDataAction, type UatResetState } from "@/lib/uat-actions";
 import type { Locale } from "@/lib/i18n";
@@ -71,6 +72,12 @@ export function UatReset({ locale = "en" }: { locale?: Locale }) {
                     form,
                   );
                   setState(next);
+                  if (next.ok)
+                    toast.success(next.message, {
+                      id: `uat-reset-${requestId}`,
+                    });
+                  else if (!next.preparing)
+                    toast(next.message, { id: `uat-reset-${requestId}` });
                   if (next.ok) {
                     try {
                       sessionStorage.removeItem("sof-uat-reset-request");

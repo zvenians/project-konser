@@ -137,16 +137,17 @@ test("manual and camera scans show distinct localized closed, invalid and duplic
         "next/navigation": { useRouter: () => ({ refresh() {} }) },
         "@/lib/qr-camera": { createCameraQrReader: async () => async () => "official-original-qr" },
         "lucide-react": { Camera: () => null, ScanLine: () => null },
+        sonner: { toast: { success() {}, error() {} } },
       });
       const tree = DemoCheckIn({ locale, demo: false });
       if (camera) { effects[0](); await timer(); }
       else { tree.props.onSubmit({ preventDefault() {} }); await new Promise((resolve) => setImmediate(resolve)); }
       assert.deepEqual(scanned, ["official-original-qr"]);
       assert.match(messages.at(-1), locale === "en" ? /Outside the check-in window/ : /Di luar jadwal check-in/);
-      for (const code of ["INVALID", "ALREADY_USED"]) {
+      for (const code of ["INVALID", "ALREADY_USED", "SERVICE_UNAVAILABLE"]) {
         resultCode = code;
         await callbacks[1]("official-original-qr");
-        assert.match(messages.at(-1), code === "INVALID" ? (locale === "en" ? /not found/ : /tidak dikenal/) : (locale === "en" ? /already been used/ : /sudah digunakan/));
+        assert.match(messages.at(-1), code === "SERVICE_UNAVAILABLE" ? (locale === "en" ? /Check the history/ : /Periksa riwayat/) : code === "INVALID" ? (locale === "en" ? /not found/ : /tidak dikenal/) : (locale === "en" ? /already been used/ : /sudah digunakan/));
       }
     }
   } finally {

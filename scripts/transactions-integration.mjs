@@ -108,7 +108,7 @@ const approve = async (page) => {
     .click();
 };
 async function outcome(page, message) {
-  await page.getByText(message).waitFor({ timeout: 20000 });
+  await page.locator("main").getByText(message).waitFor({ timeout: 20000 });
 }
 
 try {
@@ -193,6 +193,7 @@ try {
   await Promise.all([approve(finance), approve(secondFinance)]);
   for (const page of [finance, secondFinance])
     await page
+      .locator("main")
       .getByText(/Pembayaran terverifikasi\.|Referensi QRIS sudah digunakan/)
       .waitFor({ timeout: 20000 });
   assert.equal(
@@ -265,6 +266,7 @@ try {
   await Promise.all([approve(finance), approve(secondFinance)]);
   for (const page of [finance, secondFinance])
     await page
+      .locator("main")
       .getByText(/Pembayaran terverifikasi\.|Status atau bukti telah berubah/)
       .waitFor({ timeout: 20000 });
   assert.equal(

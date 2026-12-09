@@ -74,7 +74,7 @@ Brevo uses rolling 24-hour attempt accounting with an atomic reservation. `BREVO
 
 UAT requires Preview, database `sof_uat_dec9`, and the separate private Preview bucket. It never contains official ticket PDFs/QRs. Simulated proof/Finance approval use the same order workflow; no real merchant QR is displayed. Real notifications are restricted server-side to the authorized test contacts. The provider relay stores only dispatch metadata and a keyed payload hash, not OTPs, message bodies or attachment contents. Uncertain acceptance is not retried. Verified provider callbacks are reconciled back into UAT. The existing Finance manual reconciliation remains available.
 
-UAT reset requires ADMIN and typed confirmation, preserves history, revokes guest/download access and marks all previous test QRs VOIDED. A prepared private PDF reserve supplies fresh QR identities. If reserve stock is insufficient, reset fails without partial changes. Run `node scripts/seed-uat.mjs --seed` using the private local UAT configuration to replenish the reserve; never target production.
+UAT reset requires ADMIN and typed confirmation, preserves history, revokes guest/download access and marks all previous test QRs VOIDED. A prepared private PDF reserve supplies fresh QR identities. If reserve stock is insufficient, reset fails without partial changes. Use Prepare / resume reserve in Testing Center, or the confirmed reset action, to prepare missing private PDFs. The seed CLI remains optional for recovery; never target production.
 
 ## Shared stock and operations UI release (039–042)
 
@@ -83,3 +83,10 @@ The official 985 PDF identities are the shared admission-document pool. Venue pa
 The monochrome staff workspace applies to every role. Payment details separate private proof preview from the merchant verification form, require confirmation, preserve filters, and show actual issuance and channel delivery states. Payment, PDF issuance and delivery are independent states. A failed delivery does not revoke an issued ticket. Role-aware notifications are created by database triggers and have per-user persisted read state. Duplicate status updates do not create another notification. SENT means provider acceptance; only provider receipts establish DELIVERED/READ.
 
 Rehearse migrations against a restored private backup before applying them to production. Migrations preserve all ticket identities, barcodes, hashes, prices, allocations and financial records. Production sales switches are not changed by these migrations. Testing Center and reset remain strictly UAT-only; production resets are refused. Current check-in metrics exclude voided tickets, while check-in history remains stored.
+
+
+## Database connection recovery
+
+The production CONNECT_TIMEOUT observed on 9 December occurred during connection startup, before a query could run. Neon already uses its pooled endpoint. Startup now has a bounded 30-second budget (formerly 10), a two-connection Vercel pool and direct TLS negotiation on Neon only. Postgres.js diagnostics hold Fluid Compute with Vercel waitUntil until the driver's five-second idle cleanup can close sockets. Active transactions are never forcibly closed. This addresses the observed startup limit and suspension risk; ongoing runtime logs are still needed to establish the frequency of provider/network outages.
+
+DB_POOL_MAX and DB_*_TIMEOUT_SECONDS are bounded server-side settings. Only the read-only session lookup retries a connection-start/closed failure once. Writes, payments, provider submissions, query timeouts and unknown commit results are never replayed. A check-in database outage returns 503 and asks staff to inspect admission history before rescanning. Sanitized connect diagnostics contain an error code, elapsed time and environment, never credentials, SQL or customer data.

@@ -8,6 +8,8 @@ import { recordReadiness } from "@/lib/readiness-actions";
 import { isUatMode } from "@/lib/uat-policy";
 import { UatReset } from "@/components/uat-reset";
 
+export const maxDuration = 60;
+
 export default async function Settings({ searchParams }: { searchParams: Promise<{ demoReset?: string }> }) {
   await staffPage("settings");
   const [locale, params] = await Promise.all([getLocale(), searchParams]);

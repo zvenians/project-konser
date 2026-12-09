@@ -4,10 +4,12 @@ import {
   useActionState,
   useRef,
   useState,
+  useEffect,
   type FormEvent,
   type ReactNode,
 } from "react";
 import { reviewQrisPayment } from "@/app/actions";
+import { toast } from "sonner";
 
 const messages: Record<string, [string, string]> = {
   INVALID_AMOUNT: [
@@ -104,6 +106,10 @@ export function PaymentReviewActions({
   const error = state
     ? (messages[state] ?? messages.INVALID_REVIEW)[en ? 1 : 0]
     : null;
+  useEffect(() => {
+    if (error)
+      toast.error(error, { id: `payment-review-${sourceId}-${state}` });
+  }, [error, sourceId, state]);
   const expected = new Intl.NumberFormat(en ? "en-ID" : "id-ID", {
     style: "currency",
     currency: "IDR",
@@ -199,10 +205,12 @@ export function PaymentReviewActions({
           </a>
         </div>
         {transactionFacts && (
-          <section className="panel">
-            <h2>{en ? "Transaction details" : "Rincian transaksi"}</h2>
+          <details className="panel qris-facts-panel">
+            <summary>
+              {en ? "Transaction details" : "Rincian transaksi"}
+            </summary>
             {transactionFacts}
-          </section>
+          </details>
         )}
       </div>
       <div className="qris-review-side">

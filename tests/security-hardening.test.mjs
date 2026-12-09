@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
+import { isDatabaseUnavailable } from "../lib/database-policy.ts";
 import ts from "typescript";
 import { z } from "zod";
 
@@ -195,11 +196,16 @@ async function checkIn({
   allowed = true,
   open = true,
   existing = false,
+  databaseFailure,
 } = {}) {
   const queries = [];
   const tx = async (sql) => {
     const query = sql.join("?");
     queries.push(query);
+    if (databaseFailure)
+      throw Object.assign(new Error("database unavailable"), {
+        code: databaseFailure,
+      });
     if (query.includes("SELECT t.id"))
       return [
         {
@@ -217,6 +223,7 @@ async function checkIn({
   };
   tx.json = (value) => value;
   const route = await load("../app/api/admin/check-in/route.ts", {
+    isDatabaseUnavailable,
     randomUUID,
     NextResponse: Response,
     z,
@@ -381,5 +388,20 @@ test("production headers retain Next/Motion and stream embeds while blocking fra
           ),
       ),
     );
+  }
+});
+
+test("check-in database outage returns 503 without retrying an ambiguous transaction", async () => {
+  for (const code of [
+    "CONNECT_TIMEOUT",
+    "QUERY_TIMEOUT",
+    "CONNECTION_CLOSED",
+  ]) {
+    const route = await checkIn({ databaseFailure: code });
+    const response = await route.POST(request({ barcode: "valid" }));
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("Retry-After"), "5");
+    assert.equal((await response.json()).code, "SERVICE_UNAVAILABLE");
+    assert.equal(route.queries.length, 1);
   }
 });

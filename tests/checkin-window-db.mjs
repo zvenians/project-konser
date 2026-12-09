@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import postgres from "postgres";
+import { isDatabaseUnavailable } from "../lib/database-policy.ts";
 import ts from "typescript";
 import { z } from "zod";
 
@@ -104,7 +105,7 @@ try {
         },
       }).outputText;
       const imports = {
-        "node:crypto": { randomUUID },
+        "@/lib/database-policy":{isDatabaseUnavailable}, "node:crypto": { randomUUID },
         "next/server": { NextResponse: Response },
         zod: { z },
         "@/lib/auth": {

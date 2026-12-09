@@ -12,6 +12,8 @@ export const metadata = {
   robots: { index: false, follow: false },
 };
 
+export const maxDuration = 60;
+
 export default async function TestingPage() {
   if (!isUatMode()) notFound();
   const actor = await staffPage("settings");

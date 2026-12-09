@@ -111,8 +111,8 @@ export function PublicNavigation({ locale = "id" }: { locale?: Locale }) {
                 {link.label}
               </Link>
             ))}
-            <Link href="/claim-ticket">
-              Claim Ticket
+            <Link href="/claim-ticket" onClick={() => setOpen(false)}>
+              {locale === "id" ? "Klaim tiket" : "Claim tickets"}
             </Link>
             <LanguageSwitcher locale={locale} />
           </motion.nav>

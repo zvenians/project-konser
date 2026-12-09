@@ -16,6 +16,7 @@ export const onRequestError: Instrumentation.onRequestError = async (
       event: "request_error",
       service: "symphony-of-faith",
       errorType: error instanceof Error ? error.name : "UnknownError",
+      errorCode: typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : undefined,
       digest,
       method: request.method,
       route: context.routePath,

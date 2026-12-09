@@ -5,6 +5,7 @@ import { requireCheckIn } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
+import { isDatabaseUnavailable } from "@/lib/database-policy";
 
 const inputSchema = z
   .object({
@@ -150,7 +151,16 @@ export async function POST(request: Request) {
       };
     });
     return NextResponse.json(result, { status: result.status });
-  } catch {
+  } catch (error) {
+    if (isDatabaseUnavailable(error))
+      return NextResponse.json(
+        {
+          code: "SERVICE_UNAVAILABLE",
+          message:
+            "Koneksi data sementara terganggu. Periksa riwayat sebelum memindai ulang.",
+        },
+        { status: 503, headers: { "Retry-After": "5" } },
+      );
     return NextResponse.json(
       { code: "FORBIDDEN", message: "Akses ditolak." },
       { status: 403 },

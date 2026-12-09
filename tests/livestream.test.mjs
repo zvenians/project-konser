@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { databasePoolOptions } from "../lib/database-policy.ts";
 import { localAdminUrl } from "../scripts/livestream-load.mjs";
 import {
   normalizeStreamConfig,
@@ -336,13 +337,17 @@ test("pool survives module reloads, limits serverless connections and rejects ta
             calls.push({ url, options });
             return { pool: true };
           }
-        : { resolveDatabaseUrl: (value) => value.DATABASE_URL },
+        : name === "@/lib/database-policy"
+          ? { databasePoolOptions }
+          : name === "@/lib/database-lifecycle"
+            ? { registerDatabaseLifecycle() {} }
+            : { resolveDatabaseUrl: (value) => value.DATABASE_URL },
   };
   runInNewContext(`(() => { ${output} })()`, context);
   const first = context.exports.db();
   assert.equal(calls[0].options.max, 2);
   assert.equal(calls[0].options.prepare, false);
-  assert.equal(calls[0].options.idle_timeout, 20);
+  assert.equal(calls[0].options.idle_timeout, 5);
   context.exports = {};
   runInNewContext(`(() => { ${output} })()`, context);
   assert.equal(context.exports.db(), first);
@@ -354,7 +359,7 @@ test("pool survives module reloads, limits serverless connections and rejects ta
       ...context,
       streamDatabasePool: undefined,
       exports: {},
-      process: { env: { DB_POOL_MAX: max } },
+      process: { env: { DB_POOL_MAX: max, DATABASE_URL: "postgres://localhost/test" } },
     };
     runInNewContext(`(() => { ${output} })()`, invalid);
     assert.throws(() => invalid.exports.db(), /DB_POOL_MAX/);

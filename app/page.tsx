@@ -57,7 +57,7 @@ const messages = {
       "Informasi aksesibilitas masih menunggu konfirmasi resmi panitia.",
     donate: "Donasi",
     donateAction: "Pilih kontribusi",
-    account: "Claim Ticket",
+    account: "Klaim tiket",
     discover: "Jelajahi acara",
   },
   en: {

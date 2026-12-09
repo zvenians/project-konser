@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { Camera, ScanLine } from "lucide-react";
 import type { Locale } from "@/lib/i18n";
@@ -11,6 +12,7 @@ const results: Record<string, [string, string]> = {
   INVALID: ["Kode tiket tidak dikenal.", "Ticket code not found."],
   ALREADY_USED: ["Tiket sudah digunakan untuk masuk.", "This ticket has already been used."],
   DENIED: ["Tiket tidak memiliki pesanan aktif.", "This ticket has no active order."],
+  SERVICE_UNAVAILABLE: ["Koneksi data sementara terganggu. Periksa riwayat sebelum memindai ulang.", "The data connection is temporarily unavailable. Check the history before scanning again."],
   FORBIDDEN: ["Akses ditolak.", "Access denied."],
   CHECK_IN_CLOSED: ["Di luar jadwal check-in. Periksa waktu buka dan tutup dalam WIB.", "Outside the check-in window. Check the opening and closing times in WIB."],
   INVALID_INPUT: ["Kode tiket tidak valid. Masukkan 3–512 karakter.", "Invalid ticket code. Enter 3–512 characters."],
@@ -50,7 +52,11 @@ export function DemoCheckIn({ locale, demo = true }: { locale: Locale; demo?: bo
         body: JSON.stringify({ barcode: value }),
       });
       const result = await response.json();
-      setMessage(results[result.code]?.[en ? 1 : 0] ?? (en ? "Could not validate this ticket." : "Tiket tidak berhasil diperiksa."));
+      const feedback = results[result.code]?.[en ? 1 : 0] ?? (en ? "Could not validate this ticket." : "Tiket tidak berhasil diperiksa.");
+      setMessage(feedback);
+      if (response.ok && result.code === "SUCCESS") toast.success(feedback, { id: "checkin-result" });
+      else toast.error(feedback, { id: "checkin-result" });
+      if (response.status === 503) stopCamera();
       if (response.ok && result.code === "SUCCESS") {
         setBarcode("");
         router.refresh();
@@ -61,7 +67,7 @@ export function DemoCheckIn({ locale, demo = true }: { locale: Locale; demo?: bo
       setPending(false);
       submitting.current = false;
     }
-  }, [en, router]);
+  }, [en, router, stopCamera]);
 
   async function startCamera() {
     if (!navigator.mediaDevices?.getUserMedia) {
