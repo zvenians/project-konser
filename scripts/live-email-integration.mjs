@@ -15,6 +15,13 @@ assert.equal(app.hostname, "127.0.0.1");
 assert.equal(process.env.CONFIRM_LIVE_EMAIL_TEST, "AUTHORIZED_TEST_RECIPIENT");
 const recipient = process.env.LIVE_TEST_EMAIL;
 assert.equal(recipient, "kevinoloann@gmail.com");
+if (process.env.LIVE_TEST_PDF_SOURCE === "r2") {
+  assert.equal(process.env.VERCEL_ENV, "preview", "Real test PDFs require the isolated Preview storage configuration");
+  const previewBucket = process.env.R2_PREVIEW_BUCKET_NAME;
+  assert.ok(previewBucket && previewBucket !== process.env.R2_BUCKET_NAME, "Preview and production buckets must differ");
+  // The manual worker enables real email below; keep its storage on Preview.
+  process.env.R2_BUCKET_NAME = previewBucket;
+}
 const key = (await readFile(process.env.BREVO_TEST_KEY_FILE, "utf8")).trim();
 assert.ok(key.startsWith("xkeysib-"));
 const require = createRequire(import.meta.url);

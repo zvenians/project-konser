@@ -141,6 +141,12 @@ try {
 
   const accepted=await job({status:"UNKNOWN",failure_class:"UNKNOWN",provider_name:"brevo"});
   await action(reconcileDelivery,form(accepted,{outcome:"SENT",providerReference:"manual-confirmed-reference"}),"reconciled");
+  const acceptedState=await state(accepted.id);
+  await action(reconcileDelivery,form(acceptedState,{outcome:"NOT_ACCEPTED",providerReference:"manual-confirmed-reference"}),"unavailable");
+  await action(reconcileDelivery,form(acceptedState,{outcome:"DELIVERED",providerReference:"another-message"}),"unavailable");
+  await action(reconcileDelivery,form(acceptedState,{outcome:"DELIVERED",providerReference:"manual-confirmed-reference"}),"reconciled");
+  assert.equal((await state(accepted.id)).status,"DELIVERED");
+  await action(reconcileDelivery,form(acceptedState,{outcome:"DELIVERED",providerReference:"manual-confirmed-reference"}),"unavailable");
   assert.equal((await state(accepted.id)).provider_reference,"manual-confirmed-reference");
   await action(retryDelivery,form(accepted),"unavailable");
 

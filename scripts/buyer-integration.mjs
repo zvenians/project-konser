@@ -13,6 +13,8 @@ import postgres from "postgres";
 import { browserLaunchOptions } from "./browser-launch.mjs";
 
 const { app, database: db, endpoint } = assertIntegrationEnvironment();
+const liveWhatsApp = process.env.CONFIRM_LIVE_WHATSAPP_TEST === "AUTHORIZED_TEST_RECIPIENT";
+if (liveWhatsApp) assert.equal(db.pathname, "/sof_operations_test");
 await assertTestStorage(endpoint);
 const { putPrivateObject, openPrivateObject, deletePrivateObject } =
   await import("../lib/private-storage.ts");
@@ -34,7 +36,7 @@ const original = [];
 const ticketIds = [];
 const sql = postgres(db.href);
 let browser;
-const qr = "081" + String(randomBytes(4).readUInt32BE() % 1_000_000_000).padStart(9, "0");
+const qr = liveWhatsApp ? "087810933977" : "081" + String(randomBytes(4).readUInt32BE() % 1_000_000_000).padStart(9, "0");
 
 try {
   browser = await chromium.launch(browserLaunchOptions());
@@ -225,12 +227,22 @@ try {
     .click();
   await claimant.waitForURL("**/claim-ticket?otp=1**");
   const [queuedOtp] =
-    await sql`SELECT payload,status,attempts FROM delivery_jobs WHERE order_id=${orderId} AND kind='TICKET_OTP' ORDER BY created_at DESC LIMIT 1`;
+    await sql`SELECT id,dispatch_key,channel,kind,recipient,payload,status,attempts FROM delivery_jobs WHERE order_id=${orderId} AND kind='TICKET_OTP' ORDER BY created_at DESC LIMIT 1`;
   assert.ok(queuedOtp);
   assert.equal(queuedOtp.status, "PENDING");
   assert.equal(queuedOtp.attempts, 0);
   const otp = queuedOtp.payload.code;
   assert.match(otp, /^\d{6}$/);
+  if (liveWhatsApp) {
+    const { processLiveWhatsAppClaim } = await import("./live-whatsapp-transport.mjs");
+    await processLiveWhatsAppClaim(queuedOtp);
+    assert.equal(process.env.REAL_TRANSACTIONS_ENABLED, "false");
+    assert.notEqual(process.env.VERCEL_ENV, "production");
+    const [sentOtp] = await sql`SELECT status,provider_reference,payload FROM delivery_jobs WHERE id=${queuedOtp.id}`;
+    assert.ok(["SENT", "DELIVERED"].includes(sentOtp.status));
+    assert.ok(typeof sentOtp.provider_reference === "string" && sentOtp.provider_reference.trim());
+    assert.deepEqual(sentOtp.payload, {}, "The worker must erase the accepted OTP payload");
+  }
   await claimant.locator('input[name="destination"]').fill(qr);
   await claimant
     .locator('input[name="code"]')
@@ -258,7 +270,9 @@ try {
   await claimant.getByRole("heading",{name:"Verified tickets",exact:true}).waitFor();
   assert.equal(await claimant.locator(".claimed-tickets a").count(),2);
   console.log(
-    "Ticket claim passed: WhatsApp OTP queued without sending, wrong code denied, correct code claims only owned PDFs with exact bytes.",
+    liveWhatsApp
+      ? "Ticket claim passed: authorized WhatsApp OTP accepted by provider, wrong code denied, actual queued code claims only owned PDFs with exact bytes."
+      : "Ticket claim passed: WhatsApp OTP queued without sending, wrong code denied, correct code claims only owned PDFs with exact bytes.",
   );
   console.log(
     "Buyer browser test passed: responsive modal, Escape, bilingual delivery status, byte-identical PDFs in ZIP, and private access boundaries.",

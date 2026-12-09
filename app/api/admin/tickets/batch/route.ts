@@ -6,6 +6,7 @@ import { z } from "zod";
 import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
+import { cleanupUnreferencedTicketImports } from "@/lib/ticket-import-cleanup";
 
 const rowSchema = z.object({
   filename: z.string().min(1).max(180),
@@ -16,6 +17,7 @@ class ImportError extends Error {}
 
 export async function POST(request: Request) {
   let uploaded: string[] = [];
+  let cleanupClassId: string | undefined;
   try {
     if (demoModeEnabled())
       return NextResponse.json(
@@ -27,6 +29,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Akses ditolak." }, { status: 403 });
     const data = await request.formData();
     const classId = z.uuid().parse(data.get("classId"));
+    cleanupClassId = classId;
     const manifest = data.get("manifest");
     const files = data.getAll("files");
     if (
@@ -104,7 +107,9 @@ export async function POST(request: Request) {
     }
     const batch = await sql.begin(async (tx) => {
       const [locked] =
-        await tx`SELECT capacity FROM ticket_classes WHERE id=${classId} FOR UPDATE`;
+        await tx`SELECT capacity FROM ticket_classes WHERE id=${classId} AND mode='VENUE' FOR UPDATE`;
+      if (!locked || !Number.isInteger(locked.capacity) || locked.capacity <= 0)
+        throw new ImportError("Kapasitas resmi tidak tersedia.");
       const [counts] =
         await tx`SELECT count(*)::integer AS total FROM ticket_inventory WHERE class_id=${classId} AND is_demo=false AND status<>'VOIDED'`;
       if (counts.total + entries.length > locked.capacity)
@@ -122,9 +127,7 @@ export async function POST(request: Request) {
       { status: 201 },
     );
   } catch (error) {
-    await Promise.all(
-      uploaded.map((key) => deletePrivateObject(key).catch(() => {})),
-    );
+    if (cleanupClassId) await cleanupUnreferencedTicketImports(db, cleanupClassId, uploaded, deletePrivateObject);
     return NextResponse.json(
       {
         error:

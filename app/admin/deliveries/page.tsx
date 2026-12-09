@@ -70,6 +70,7 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
         <th scope="row"><Link href={"/admin/transactions/" + (row.order_id ?? row.donation_id)}>{row.name ?? "—"} <small>#{String(row.order_id ?? row.donation_id).slice(0, 8).toUpperCase()}</small></Link></th>
         <td>{row.channel === "WHATSAPP" ? "WhatsApp" : "Email"}<br />{kinds[row.kind]?.[en ? 1 : 0] ?? row.kind}</td>
         <td>{deliveryStatus(row.status, locale)}
+          {row.status === "SENT" && now-new Date(row.updated_at).getTime()>15*60_000 && <small className="ops-status-note">{en ? "Delivery confirmation is overdue. Check the provider receipt and reconcile; do not resend an accepted message." : "Konfirmasi delivery belum diterima. Periksa receipt provider dan rekonsiliasi; jangan kirim ulang pesan yang sudah diterima provider."}</small>}
           {row.failure_class && <small className="ops-status-note">{row.failure_class === "PERMANENT" ? (en ? "Permanent failure; review required" : "Gagal permanen; perlu ditinjau") : row.failure_class === "TEMPORARY" ? (en ? "Temporary failure" : "Gangguan sementara") : (en ? "Check provider acceptance before retrying" : "Periksa penerimaan penyedia sebelum mencoba ulang")}</small>}
           {row.last_error && <details><summary>{en ? "Failure / waiting detail" : "Rincian kegagalan / penantian"}</summary><p>{row.last_error}</p></details>}
           <details><summary>{en ? "Provider reference" : "Referensi penyedia"}</summary>
@@ -87,13 +88,13 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
           <label>{en ? "Correction / reason for retry" : "Perbaikan / alasan mencoba ulang"}<textarea name="reason" required minLength={10} maxLength={500} /></label>
           <button className="secondary-button" type="submit">{en ? "Queue retry" : "Antrekan ulang"}</button>
         </form>}
-        {enabled && row.status === "UNKNOWN" && <details><summary>{en ? "Reconcile with provider" : "Rekonsiliasi dengan penyedia"}</summary><form action={reconcileDelivery}>
+        {enabled && (row.status === "UNKNOWN" || row.status === "SENT") && <details><summary>{en ? "Reconcile with provider" : "Rekonsiliasi dengan penyedia"}</summary><form action={reconcileDelivery}>
           <input type="hidden" name="id" value={row.id} /><input type="hidden" name="dispatchKey" value={row.dispatch_key} />
           <input type="hidden" name="q" value={q} /><input type="hidden" name="channel" value={channel} /><input type="hidden" name="page" value={page} />
           <label>{en ? "Confirmed provider outcome" : "Hasil terkonfirmasi dari penyedia"}<select name="outcome" required defaultValue="">
             <option value="" disabled>{en ? "Choose outcome" : "Pilih hasil"}</option>
-            <option value="SENT">{en ? "Accepted" : "Diterima"}</option><option value="DELIVERED">{en ? "Delivered" : "Terkirim"}</option>
-            <option value="NOT_ACCEPTED">{en ? "Confirmed not accepted" : "Dipastikan tidak diterima"}</option>
+            {row.status === "UNKNOWN" && <option value="SENT">{en ? "Accepted" : "Diterima"}</option>}<option value="DELIVERED">{en ? "Delivered" : "Terkirim"}</option>
+            {row.status === "UNKNOWN" && <option value="NOT_ACCEPTED">{en ? "Confirmed not accepted" : "Dipastikan tidak diterima"}</option>}
           </select></label>
           <label>{en ? "Provider reference (required for accepted / delivered)" : "Referensi penyedia (wajib untuk diterima / terkirim)"}<input name="providerReference" maxLength={500} defaultValue={row.provider_reference ?? ""} /></label>
           <label>{en ? "Evidence / reason (no personal data or secrets)" : "Bukti / alasan (tanpa data pribadi atau rahasia)"}<textarea name="reason" required minLength={10} maxLength={500} /></label>

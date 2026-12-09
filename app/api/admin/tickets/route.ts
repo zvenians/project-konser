@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
+import { cleanupUnreferencedTicketImports } from "@/lib/ticket-import-cleanup";
 
 export async function POST(request: Request) {
   try {
@@ -53,12 +54,20 @@ export async function POST(request: Request) {
     });
     try {
       await sql.begin(async (tx) => {
+        const [locked] =
+          await tx`SELECT capacity FROM ticket_classes WHERE id=${classId} AND mode='VENUE' FOR UPDATE`;
+        if (!locked || !Number.isInteger(locked.capacity) || locked.capacity <= 0)
+          throw new Error("Kapasitas resmi tidak tersedia.");
+        const [counts] =
+          await tx`SELECT count(*)::integer AS total FROM ticket_inventory WHERE class_id=${classId} AND is_demo=false AND status<>'VOIDED'`;
+        if (counts.total + 1 > locked.capacity)
+          throw new Error("Impor melebihi kapasitas resmi.");
         const [batch] =
           await tx`INSERT INTO ticket_import_batches(user_id) VALUES (${admin.id}) RETURNING id`;
         await tx`INSERT INTO ticket_inventory(class_id,batch_id,file_key,file_hash,barcode,original_name) VALUES (${classId},${batch.id},${object.key},${hash},${barcode},${file.name.slice(0, 180)})`;
       });
     } catch (error) {
-      await deletePrivateObject(object.key).catch(() => {});
+      await cleanupUnreferencedTicketImports(db, classId, [object.key], deletePrivateObject);
       throw error;
     }
     return NextResponse.json({ status: "NEEDS_REVIEW" }, { status: 201 });

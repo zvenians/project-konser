@@ -42,7 +42,7 @@ export async function reconcileDelivery(form: FormData) {
     const [actor] = await tx`SELECT id FROM users WHERE id=${staff.id} AND role IN ('ADMIN','FINANCE') AND is_demo=false FOR SHARE`;
     if (!actor) return false;
     const [job] = await tx`SELECT j.* FROM delivery_jobs j WHERE j.id=${id} AND j.dispatch_key=${dispatchKey}::uuid
-      AND j.status='UNKNOWN'
+      AND (j.status='UNKNOWN' OR (j.status='SENT' AND ${outcome}='DELIVERED'))
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.is_demo=false)) FOR UPDATE`;
     if (!job) return false;
