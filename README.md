@@ -1,6 +1,6 @@
 # Symphony of Faith
 
-Platform tiket dan donasi Symphony of Faith. Branch `codex/full-stack-platform` digunakan untuk Vercel Preview; jangan promosikan ke production sebelum konfigurasi pembayaran, aset tiket, dan integrasi pesan diverifikasi.
+Platform tiket dan donasi Symphony of Faith. Uji konfigurasi pembayaran, aset tiket, dan integrasi pesan di Vercel Preview sebelum rilis ke produksi.
 
 ## Menjalankan lokal
 
