@@ -3,6 +3,7 @@ const statuses: Record<string, readonly [string, string]> = {
   PROCESSING: ["Sedang diproses", "Processing"],
   SENT: ["Diterima penyedia", "Accepted by provider"],
   DELIVERED: ["Terkirim", "Delivered"],
+  READ: ["Dibaca", "Read"],
   FAILED: ["Gagal", "Failed"],
   UNKNOWN: ["Perlu rekonsiliasi", "Needs reconciliation"],
   SIMULATED: ["Simulasi", "Simulated"],

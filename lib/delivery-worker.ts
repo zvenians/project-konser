@@ -183,7 +183,7 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
       last_error=CASE WHEN status='PROCESSING' THEN NULL ELSE last_error END,
       payload=CASE WHEN ${isOtp} THEN '{}'::jsonb ELSE payload END,attempt_lease=NULL,updated_at=now()
       WHERE id=${job.id} AND dispatch_key=${job.dispatch_key}::uuid
-      AND (status IN ('SENT','DELIVERED','UNKNOWN','FAILED') OR (status='PROCESSING' AND attempt_lease=${job.attempt_lease}))
+      AND (status IN ('SENT','DELIVERED','READ','UNKNOWN','FAILED') OR (status='PROCESSING' AND attempt_lease=${job.attempt_lease}))
       RETURNING provider_reference`;
     if (acknowledged && (provider === "dikontak" || provider === "brevo" || provider === "meta")) {
       await replayDeliveryEvents(provider, job.channel, acknowledged.provider_reference);

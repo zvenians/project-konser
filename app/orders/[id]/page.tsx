@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
-import { ReviewRefresh } from "@/components/review-refresh";
+import { StatusRefresh } from "@/components/status-refresh";
+import { OrganizerSupport } from "@/components/organizer-support";
 import { PaymentSuccess, type BuyerTicket } from "@/components/payment-success";
 import { QrisPayment } from "@/components/qris-payment";
 import { simulateDemoPayment, submitPaymentProofWithFeedback } from "@/app/actions";
@@ -79,9 +80,12 @@ export default async function OrderPage({
   const livestream = items.some((item) => item.mode === "LIVESTREAM");
   const watchDelivery =
     confirmed &&
-    deliveries.some((entry) =>
-      ["PENDING", "PROCESSING", "SENT"].includes(entry.status),
-    );
+    (deliveries.length === 0 ||
+      tickets.length < items.filter((item) => item.mode === "VENUE")
+        .reduce((sum, item) => sum + Number(item.quantity), 0) ||
+      deliveries.some((entry) =>
+        ["PENDING", "PROCESSING", "SENT"].includes(entry.status),
+      ));
   const reference = id.slice(0, 8).toUpperCase();
   const buyerTickets: BuyerTicket[] = tickets.map((ticket) => ({
     id: String(ticket.id),
@@ -130,6 +134,10 @@ export default async function OrderPage({
 
   return (
     <main className="order-confirmation event-container">
+      {(reviewing || confirmed) && <StatusRefresh
+        key={`${id}:${order.status}:${watchDelivery}`}
+        settled={confirmed && !watchDelivery}
+      />}
       <Link className="back-link" href="/">
         {en ? "Home" : "Beranda"}
       </Link>
@@ -145,10 +153,8 @@ export default async function OrderPage({
                 ? "The committee is matching your proof against the QRIS record. Your tickets remain reserved."
                 : "Panitia sedang mencocokkan bukti dengan riwayat QRIS. Tiket tetap direservasi."}
             </p>
-            <ReviewRefresh locale={locale} manual />
           </>
         )}
-        {watchDelivery && <ReviewRefresh maxChecks={8} />}
         {!confirmed && !closed && !reviewing && (
           <p>
             {en ? "Payment deadline" : "Batas pembayaran"}:{" "}
@@ -312,6 +318,7 @@ export default async function OrderPage({
           </section>
         </>
       )}
+      <OrganizerSupport locale={locale} />
       <p>
         {en
           ? "Save this private order link to check your status later. Do not share it."

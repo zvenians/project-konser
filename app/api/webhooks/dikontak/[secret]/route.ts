@@ -25,7 +25,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ sec
       ${db().json({ deviceId: payload.deviceId, status: payload.status })})`;
     return NextResponse.json({ error: "invalid device", receivedDeviceId: payload.deviceId }, { status: 403 });
   }
-  const status = payload.status === "failed" ? "FAILED" : payload.status === "sent" ? "SENT" : "DELIVERED";
+  const status = payload.status === "failed" ? "FAILED" : payload.status === "sent" ? "SENT" : payload.status === "read" ? "READ" : "DELIVERED";
   if (status !== "SENT") await applyDiagnosticEmailEvent(payload.id,z.uuid().safeParse(payload.reference_id).data,status,"WHATSAPP");
   if (realTransactionsEnabled()) await applyDeliveryEvent({
     provider: "dikontak", channel: "WHATSAPP", status, reference: payload.id,

@@ -60,7 +60,7 @@ export async function runEmailDiagnostic(input: Omit<DiagnosticInput, "diagnosti
       page.drawText(input.id, { x: 40,y: 140,size: 12 });
       attachments.push({ name: "Symphony-of-Faith-Delivery-Test.pdf", content: Buffer.from(await pdf.save()).toString("base64") });
     }
-    const providers = createProviderRegistry({ ...process.env, REAL_TRANSACTIONS_ENABLED: "true", EMAIL_PROVIDER: "brevo" });
+    const providers = createProviderRegistry({ ...process.env, REAL_TRANSACTIONS_ENABLED: "true", EMAIL_PROVIDER: "brevo", ...(input.kind === "CALLBACK" ? { DIKONTAK_API_MODE: "structured" } : {}) });
     const result = channel === "WHATSAPP"
       ? await providers.notification.sendTemplate({
         recipient: process.env.DELIVERY_TEST_WHATSAPP!, reference: input.id,
@@ -84,9 +84,9 @@ export async function runEmailDiagnostic(input: Omit<DiagnosticInput, "diagnosti
   return Response.json(row);
 }
 
-export async function applyDiagnosticEmailEvent(reference: string, dispatchKey: string | undefined, status: "DELIVERED" | "FAILED", channel: "EMAIL" | "WHATSAPP" = "EMAIL") {
+export async function applyDiagnosticEmailEvent(reference: string, dispatchKey: string | undefined, status: "DELIVERED" | "READ" | "FAILED", channel: "EMAIL" | "WHATSAPP" = "EMAIL") {
   await recordDeliveryEvent({provider: channel === "EMAIL" ? "brevo" : "dikontak",channel,status,reference,dispatchKey});
   await db()`UPDATE delivery_diagnostics SET status=${status},provider_reference=coalesce(provider_reference,${reference}),updated_at=now()
     WHERE channel=${channel} AND (provider_reference=${reference} OR (provider_reference IS NULL AND id=${dispatchKey || null}::uuid))
-      AND status IN ('PROCESSING','SENT','UNKNOWN')`;
+      AND (status IN ('PROCESSING','SENT','UNKNOWN') OR (status='FAILED' AND ${status} IN ('DELIVERED','READ')) OR (status='DELIVERED' AND ${status}='READ'))`;
 }

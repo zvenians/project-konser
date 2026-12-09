@@ -6,12 +6,13 @@ The GitHub Actions delivery recovery workflow can call the protected production 
 
 - **Accepted by provider (SENT):** the provider returned a message ID. It does not prove delivery.
 - **Delivered (DELIVERED):** confirmed by a matched provider event.
+- **Read (READ):** a matched read receipt, or an explicitly audited Finance reconciliation using provider evidence. READ is terminal: duplicate receipts and late SENT, DELIVERED or FAILED events must not downgrade it. DELIVERED and FAILED can advance to READ when a matching receipt arrives.
 - **Failed:** a provider rejection or a local preparation error. Non-OTP messages can be requeued independently by Finance or Admin.
 - **Reconcile (UNKNOWN):** the worker may have contacted the provider, but did not obtain a reliable answer. Do not resend automatically. Look up the dispatch ID and message in the provider dashboard. An authenticated matching event can still resolve the status.
 
 ## Production configuration
 
-Apply the database migrations through `025-whatsapp-diagnostics.sql` before deploying the worker, callback handler, and Deliveries dashboard. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
+Apply the database migrations through `035-read-delivery-status.sql` before deploying the READ-aware worker, callback handler, diagnostics and Deliveries dashboard. Migration 035 permits READ in jobs, diagnostics and the event inbox, and CALLBACK diagnostics; it does not verify live callback transport. Rehearse migrations on a restored isolated database before production application. Use HTTPS for `NEXT_PUBLIC_APP_URL`, leave real transactions disabled in previews and local environments, and never add credentials to source control.
 
 ### Dikontak WABA Shared
 
@@ -40,6 +41,8 @@ Resend remains supported for sending. Until its receipt callback is configured i
 For an explicitly authorized production recipient, set `DELIVERY_TEST_EMAIL` and temporarily set `DELIVERY_TEST_ENABLED=true`. POST JSON `{"diagnostic":"EMAIL","id":"<new UUID>","kind":"OTP"}` or `"kind":"PDF"` to the existing protected `/api/cron/delivery` endpoint using its bearer secret. This sends a connectivity code or a visibly invalid sample PDF through Brevo while sales remain closed. The code grants no access. The server supplies the recipient and message, limits tests to four per rolling 24 hours, and records submissions separately in `delivery_diagnostics`. Repeating the UUID returns its state without sending again. A matched authenticated Brevo callback confirms delivery. Disable the test flag after testing. Customer OTP, private ticket download, and entitlement tests still require their actual order workflows.
 
 Migrate an isolated loopback PostgreSQL database named `sof_delivery_test`. Run `node scripts/delivery-integration.mjs` with Node 24 or later; the integration uses injected transport fixtures and dummy addresses.
+
+Run `node scripts/delivery-hardening-integration.mjs --bootstrap` against a fresh disposable loopback database (all migrations are applied in explicit transactions). For an existing database, apply the normal migration runner through 035 first and run hardening without `--bootstrap`. These checks cover migration 035, duplicate/out-of-order READ, callback-before-ack replay, diagnostic monotonicity and audited manual reconciliation assertions. The script refuses other hosts/database names and forbids real network transport. Passing these fixtures does not verify automatic production callbacks. CALLBACK diagnostic sends require separate explicit recipient authorization and activation; do not run a live diagnostic as part of this local test.
 
 ### Verified release checks, 7 December 2026
 
@@ -140,3 +143,19 @@ The opt-in live WhatsApp claim test runs only against a loopback `sof_operations
 Recovery is active: the authenticated production endpoint returned `processed:0, claimed:0, disabled:false` with no customer jobs present, and GitHub run 48202223934 succeeded. The schedule requests ten-minute execution; GitHub does not guarantee exact timing. Isolated fault-injection tests cover lease expiry, temporary retry, unknown acceptance, independent channels, callback races and audited reconciliation. Finance can reconcile a SENT message to DELIVERED only using the matching provider reference and evidence, without resending or downgrading an accepted message. Missing confirmation after fifteen minutes is shown in the dashboard.
 
 The owner confirmed QRIS receipt; no transfer was repeated. The existing Rp750,000 review order was identified as testing and remains unapproved. Readiness evidence distinguishes that owner confirmation from isolated Finance approval/stock tests. WhatsApp automatic callback verification remains incomplete, so its readiness check stays false and sales remain closed. Livestream also requires actual sustained playback and an email capacity plan above Brevo Free's 300-per-day ceiling.
+
+## Current manual support policy, 9 December 2026
+
+## Refunds and ticket changes
+
+All refund and ticket-change requests go directly to the Symphony of Faith organizer via official WhatsApp [0823-7921-9493 (+6282379219493)](https://wa.me/6282379219493). The organizer decides each request; submission does not guarantee approval. The website does not promise an automatic refund, request form or payment reversal. Existing internal refund and access-revocation controls remain available for authorized staff after the organizer's decision.
+
+Semua permintaan pengembalian dana (refund) dan perubahan tiket ditangani langsung oleh panitia melalui WhatsApp resmi tersebut. Keputusan ada pada panitia; pengajuan tidak menjamin persetujuan. Informasi aksesibilitas masih menunggu konfirmasi resmi panitia.
+
+## Authorized Finance reconciliation fallback
+
+The user has explicitly authorized manual Finance reconciliation as an operational fallback while automatic Dikontak outbound callbacks remain unverified. This authorization does not establish that callbacks work or mark the WhatsApp readiness check verified.
+
+Finance or Admin must inspect provider history for the exact message reference and current dispatch, record a specific evidence-backed reason in Deliveries, and select only the outcome supported by that evidence. Provider acceptance supports SENT; provider delivery history supports DELIVERED; provider read history supports READ. Recipient confirmation or the provider's synthetic tracking test alone does not establish an automatic callback. An authenticated matching real outbound event remains the required evidence for callback verification.
+
+The existing action is role-checked, transaction-gated and audited as `RECONCILE_DELIVERY`; do not bypass its gate or write statuses directly with SQL. UNKNOWN can be resolved to an evidenced outcome or NOT_ACCEPTED. SENT can advance to DELIVERED or READ, and DELIVERED can advance to READ using the same provider reference. READ cannot regress or be resent. Confirmed non-acceptance requires a separate controlled manual retry; do not resend an uncertain submission. This fallback does not approve payments, allocate tickets, transfer funds or open sales.

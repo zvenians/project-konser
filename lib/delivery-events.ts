@@ -10,7 +10,7 @@ export function matchesWebhookSecret(expected: string | undefined, supplied: str
 export type DeliveryEvent = {
   provider: "dikontak" | "brevo" | "meta";
   channel: "WHATSAPP" | "EMAIL";
-  status: "SENT" | "DELIVERED" | "FAILED";
+  status: "SENT" | "DELIVERED" | "READ" | "FAILED";
   reference: string;
   dispatchKey?: string;
   permanent?: boolean;
@@ -66,7 +66,7 @@ async function updateDeliveryJob(event: SavedDeliveryEvent) {
     AND (${dispatchKey}::uuid IS NULL OR j.dispatch_key=${dispatchKey}::uuid)
     AND (j.provider_reference=${reference} OR (j.provider_reference IS NULL AND j.dispatch_key=${dispatchKey}::uuid))
     AND (j.status IN ('SENT','UNKNOWN') OR (j.status='PROCESSING' AND j.submission_started_at IS NOT NULL)
-      OR (j.status='FAILED' AND ${status}='DELIVERED'))
+      OR (j.status='FAILED' AND ${status} IN ('DELIVERED','READ')) OR (j.status='DELIVERED' AND ${status}='READ'))
     AND NOT (j.status='UNKNOWN' AND ${status}='FAILED' AND NOT ${permanent})
     AND j.status<>${status}
     AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.is_demo=false)

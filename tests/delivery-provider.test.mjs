@@ -85,5 +85,5 @@ test("provider acceptance preserves early authenticated webhook delivery status"
   assert.equal(await loaded.processJob({ id: "job", kind: "TICKET_OTP", channel: "EMAIL", payload: { code: "123456", expiresAt: new Date(clock.now + 60_000).toISOString() }, created_at: new Date(clock.now), dispatch_key: "dispatch", attempt_lease: "lease" }, providers, clock.now + 45_000), true);
   const accepted = calls.find(({ query }) => query.includes("provider_reference=coalesce(provider_reference"));
   assert.match(accepted.query, /status=CASE WHEN status='PROCESSING' THEN 'SENT' ELSE status END/);
-  assert.match(accepted.query, /status IN \('SENT','DELIVERED','UNKNOWN','FAILED'\)/);
+  assert.match(accepted.query, /status IN \('SENT','DELIVERED','READ','UNKNOWN','FAILED'\)/);
 });

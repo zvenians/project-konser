@@ -106,9 +106,10 @@ try {
   const payload = { id: waJob.provider_reference, deviceId: process.env.DIKONTAK_DEVICE_ID, status: "delivered", reference_id: waJob.dispatch_key };
   assert.equal((await dikontak(post("/api/webhooks/dikontak",payload),params("wrong"))).status,401);
   assert.equal((await dikontak(post("/api/webhooks/dikontak",{...payload,deviceId:"other"}),params(process.env.DIKONTAK_WEBHOOK_SECRET))).status,403);
-  for (const status of ["delivered","failed","read","sent"])
+  for (const [status, expected] of [["delivered","DELIVERED"],["failed","DELIVERED"],["read","READ"],["read","READ"],["sent","READ"],["delivered","READ"],["failed","READ"]]) {
     assert.equal((await dikontak(post("/api/webhooks/dikontak",{...payload,status}),params(process.env.DIKONTAK_WEBHOOK_SECRET))).status,200);
-  assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${waJob.id}`)[0].status,"DELIVERED");
+    assert.equal((await sql`SELECT status FROM delivery_jobs WHERE id=${waJob.id}`)[0].status,expected,"Authenticated "+status+" maps to a monotonic delivery status");
+  }
   const emailEvent = {event:"delivered","message-id":emailJob.provider_reference,tags:email.body.tags};
   assert.equal((await brevo(post("/api/webhooks/brevo",emailEvent))).status,401);
   assert.equal((await brevo(post("/api/webhooks/brevo",emailEvent,{"x-sof-webhook-token":process.env.BREVO_WEBHOOK_SECRET}))).status,200);
@@ -230,11 +231,12 @@ try {
   await sql`TRUNCATE brevo_send_attempts`;
   const originalFetch = globalThis.fetch;
   const diagnosticRequests = [];
+  const diagnosticReference = "diagnostic-" + randomUUID();
   try {
     globalThis.fetch = async (url, init) => {
       assert.equal(String(url),"https://api.brevo.com/v3/smtp/email");
       diagnosticRequests.push(JSON.parse(init.body));
-      return Response.json({messageId:"diagnostic-"+diagnosticRequests.length});
+      return Response.json({messageId:diagnosticReference+"-"+diagnosticRequests.length});
     };
     const diagnostic = {id:randomUUID(),kind:"PDF"};
     assert.equal((await runEmailDiagnostic(diagnostic)).status,403);
@@ -247,7 +249,7 @@ try {
     assert.equal(diagnosticRequests.length,2);
     assert.equal(diagnosticRequests[1].attachment,undefined);
     assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${diagnostic.id}`)[0].status,"SENT");
-    const event={event:"delivered","message-id":"diagnostic-1",tags:["sof-"+diagnostic.id]};
+    const event={event:"delivered","message-id":diagnosticReference+"-1",tags:["sof-"+diagnostic.id]};
     assert.equal((await brevo(post("/api/webhooks/brevo",event,{"x-sof-webhook-token":process.env.BREVO_WEBHOOK_SECRET}))).status,200);
     assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${diagnostic.id}`)[0].status,"DELIVERED");
     await brevo(post("/api/webhooks/brevo",{...event,event:"blocked"},{"x-sof-webhook-token":process.env.BREVO_WEBHOOK_SECRET}));
@@ -271,19 +273,37 @@ try {
       assert.deepEqual(request.template,{name:"symphony_otp",language:"id"});
       assert.equal(request.body,undefined);
       assert.match(request.buttons[0].code,/^\d{6}$/);
-      return Response.json({status:true,data:{message_id:"wa-diagnostic"}});
+      return Response.json({status:true,data:{message_id:"wa-diagnostic-"+waDiagnostic.id}});
     };
     const waBefore=await brevoSendQuota();
     assert.equal((await runEmailDiagnostic(waDiagnostic)).status,200);
     assert.equal(await brevoSendQuota(),waBefore);
-    const waEvent={id:"wa-diagnostic",deviceId:process.env.DIKONTAK_DEVICE_ID,status:"delivered",reference_id:waDiagnostic.id};
+    const waEvent={id:"wa-diagnostic-"+waDiagnostic.id,deviceId:process.env.DIKONTAK_DEVICE_ID,status:"delivered",reference_id:waDiagnostic.id};
     assert.equal((await dikontak(post("/api/webhooks/dikontak",waEvent),params(process.env.DIKONTAK_WEBHOOK_SECRET))).status,200);
     assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${waDiagnostic.id}`)[0].status,"DELIVERED");
+    for (const status of ["read","read","delivered","failed","sent"]) {
+      assert.equal((await dikontak(post("/api/webhooks/dikontak",{...waEvent,status}),params(process.env.DIKONTAK_WEBHOOK_SECRET))).status,200);
+      assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${waDiagnostic.id}`)[0].status,"READ","Diagnostic webhook keeps READ after "+status);
+    }
+    const callbackDiagnostic={id:randomUUID(),kind:"CALLBACK",diagnostic:"WHATSAPP"};
+    process.env.DIKONTAK_API_MODE="shared";
+    globalThis.fetch=async(url,init)=>{
+      assert.equal(String(url),"https://dikontak.com/api/v3/waba/template","CALLBACK explicitly tests structured transport");
+      const request=JSON.parse(init.body);
+      assert.equal(request.reference_id,callbackDiagnostic.id);
+      assert.deepEqual(request.body.variables,[`PENGUJIAN-${callbackDiagnostic.id}`,"https://test.example.test/claim-ticket","https://test.example.test/livestream"]);
+      return Response.json({status:true,data:{message_id:"callback-diagnostic-"+callbackDiagnostic.id}});
+    };
+    const callbackResponse=await runEmailDiagnostic(callbackDiagnostic);
+    assert.equal(callbackResponse.status,200);
+    assert.equal((await callbackResponse.json()).status,"SENT","Acceptance alone does not verify a callback");
+    assert.equal((await runEmailDiagnostic({...callbackDiagnostic,id:randomUUID()})).status,429,"CALLBACK has a separate one-per-day quota");
     assert.equal((await runEmailDiagnostic({...waDiagnostic,id:randomUUID(),kind:"PDF"})).status,400);
   } finally {
     globalThis.fetch=previousFetch;
     delete process.env.DELIVERY_TEST_WHATSAPP;
     delete process.env.DELIVERY_TEST_ENABLED;
+    delete process.env.DIKONTAK_API_MODE;
     process.env.REAL_TRANSACTIONS_ENABLED="true";
   }
   console.log("Delivery integration passed with mocked transports, including OTP priority, quotas, and closed-sales WhatsApp diagnostics.");

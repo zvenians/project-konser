@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { ReviewRefresh } from "@/components/review-refresh";
+import { StatusRefresh } from "@/components/status-refresh";
 import Link from "next/link";
 import { z } from "zod";
 import { submitDonationProofWithFeedback } from "@/app/actions";
@@ -35,15 +35,21 @@ export default async function DonationStatus({ params, searchParams }: { params:
   const locale = await getLocale();
   const en = locale === "en";
   const proofError = paymentProofError((await searchParams).proofError, en);
-  const awaiting = submission?.status === "SUBMITTED";
+  const awaiting = donation.status !== "VERIFIED" && submission?.status === "SUBMITTED";
   const rejected = donation.status === "REJECTED" || submission?.status === "REJECTED";
   const deliveries = !demo && donation.status === "VERIFIED"
-    ? await db()`SELECT channel,status FROM delivery_jobs WHERE donation_id=${donation.id} ORDER BY channel`
+    ? await db()`SELECT DISTINCT ON (channel) channel,status FROM delivery_jobs WHERE donation_id=${donation.id} ORDER BY channel,created_at DESC,id DESC`
     : [];
+  const watchDelivery = donation.status === "VERIFIED" &&
+    (deliveries.length === 0 || deliveries.some((entry) =>
+      ["PENDING", "PROCESSING", "SENT"].includes(entry.status)));
 
   if (!awaiting && donation.status !== "VERIFIED" && donation.expired) return <main className="wrap section"><h1>{en ? "Donation expired" : "Donasi kedaluwarsa"}</h1><Link href="/donate">Donasi</Link></main>;
   return <main className="wrap section donation-payment-page">
-    {awaiting && <ReviewRefresh/>}
+    {!demo && (awaiting || donation.status === "VERIFIED") && <StatusRefresh
+      key={`${donation.id}:${donation.status}:${watchDelivery}`}
+      settled={donation.status === "VERIFIED" && !watchDelivery}
+    />}
     <Link className="back-link" href="/">← {en ? "Home" : "Beranda"}</Link>
     <p className="eyebrow">SYMPHONY OF FAITH / DONATION</p>
     <h1>{donation.status === "VERIFIED" ? (en ? "Donation verified" : "Donasi terverifikasi") : awaiting ? (en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia") : (en ? "Complete your donation" : "Selesaikan donasi Anda")}</h1>

@@ -4,6 +4,8 @@ import { CalendarDays, MapPin, Clock3, ArrowUpRight } from "lucide-react";
 import { TicketPicker, type TicketOption } from "@/components/ticket-picker";
 import { ShareButton } from "@/components/share-button";
 import { EventMotion } from "@/components/event-motion";
+import { OrganizerSupport } from "@/components/organizer-support";
+import { organizerSupport } from "@/lib/organizer-support";
 import { db } from "@/lib/db";
 import {
   contributionTiers,
@@ -28,6 +30,9 @@ const messages = {
     time: "Waktu",
     venue: "Lokasi",
     tickets: "Lihat tiket",
+    ticketsUnavailable: "Tiket venue belum tersedia",
+    ticketsSoldOut: "Tiket venue habis",
+    donationsUnavailable: "Kontribusi belum dibuka",
     venueTickets: "Tiket venue",
     venueTicketsText:
       "Pilih kategori tiket dan nikmati konsernya langsung di Tiara Convention Hall.",
@@ -52,7 +57,7 @@ const messages = {
     socialHint: "Ikuti kabar terbaru atau ngobrol langsung dengan panitia.",
     policies: "Kebijakan",
     policyText:
-      "Detail soal pengembalian dana, pemindahan tiket, dan aksesibilitas akan diumumkan panitia sebelum acara.",
+      "Informasi aksesibilitas masih menunggu konfirmasi resmi panitia.",
     donate: "Donasi",
     donateText:
       "Kontribusi diproses terpisah dari tiket agar semuanya tetap jelas dan mudah dilacak.",
@@ -67,6 +72,9 @@ const messages = {
     time: "Time",
     venue: "Venue",
     tickets: "View tickets",
+    ticketsUnavailable: "Venue tickets not available yet",
+    ticketsSoldOut: "Venue tickets sold out",
+    donationsUnavailable: "Contributions are not open yet",
     venueTickets: "Venue tickets",
     venueTicketsText:
       "Choose your seat for an in-person experience at Tiara Convention Hall.",
@@ -91,7 +99,7 @@ const messages = {
     socialHint: "Follow the latest updates or contact the committee.",
     policies: "Policies",
     policyText:
-      "Refund, ticket transfer, and accessibility terms are awaiting official organizer confirmation.",
+      "Accessibility information is awaiting official organizer confirmation.",
     donate: "Donations",
     donateText:
       "Donations are recorded separately from ticket purchases and verified before recognition.",
@@ -105,10 +113,17 @@ const messages = {
 export default async function EventPage() {
   const demo = demoModeEnabled();
   await expireReservations();
-  const ready=demo?{VENUE:true,LIVESTREAM:true}:{VENUE:(await productionReadiness("VENUE")).ready,LIVESTREAM:(await productionReadiness("LIVESTREAM")).ready};
+  const ready = demo
+    ? { VENUE: true, LIVESTREAM: true, DONATION: true }
+    : {
+        VENUE: (await productionReadiness("VENUE")).ready,
+        LIVESTREAM: (await productionReadiness("LIVESTREAM")).ready,
+        DONATION: (await productionReadiness("DONATION")).ready,
+      };
   const locale = await getLocale();
   const t = translate(locale, messages);
-  const classes = await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.purchase_limit,c.sale_enabled,e.streaming_ready,
+  const classes =
+    await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.purchase_limit,c.sale_enabled,e.streaming_ready,
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS venue_available,
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')),0) AS stream_reserved
       FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id,e.streaming_ready ORDER BY c.price DESC`;
@@ -142,7 +157,8 @@ export default async function EventPage() {
         capacity,
         available,
         active:
-          ready[mode] && Boolean(row?.sale_enabled) &&
+          ready[mode] &&
+          Boolean(row?.sale_enabled) &&
           available > 0 &&
           (mode === "VENUE" || Boolean(row?.streaming_ready)),
         soldOut: Boolean(row?.sale_enabled) && available === 0,
@@ -150,6 +166,10 @@ export default async function EventPage() {
     });
   const venueOptions = optionsFor("VENUE", venueClasses);
   const streamOptions = optionsFor("LIVESTREAM", livestreamPackages);
+  const venueOpen = venueOptions.some((option) => option.active);
+  const venueClosedLabel = venueOptions.every((option) => option.soldOut)
+    ? t.ticketsSoldOut
+    : t.ticketsUnavailable;
   return (
     <>
       <EventMotion />
@@ -195,9 +215,15 @@ export default async function EventPage() {
                 </a>
               </p>
               <div className="event-actions">
-                <a className="event-cta" href="#tickets">
-                  {t.tickets}
-                </a>
+                {venueOpen ? (
+                  <a className="event-cta" href="#tickets">
+                    {t.tickets}
+                  </a>
+                ) : (
+                  <button className="event-cta" type="button" disabled>
+                    {venueClosedLabel}
+                  </button>
+                )}
                 <ShareButton locale={locale} />
               </div>
             </div>
@@ -261,27 +287,55 @@ export default async function EventPage() {
             <div className="product-section-intro">
               <p className="eyebrow">03 / {t.donate}</p>
               <h2>{t.contributionProgram}</h2>
-              <p>{t.contributionProgramText}</p>
+              <p>
+                {ready.DONATION
+                  ? t.contributionProgramText
+                  : t.donationsUnavailable}
+              </p>
             </div>
             <div className="contribution-tier-grid">
-              {contributionTiers.map((tier, index) => (
-                <Link
-                  href={`/donate?tier=${encodeURIComponent(tier.name)}`}
-                  className="contribution-tier"
-                  key={tier.name}
-                >
-                  <small>{String(index + 1).padStart(2, "0")}</small>
-                  <span>
-                    <b>{tier.name}</b>
-                    <strong>Rp{tier.price.toLocaleString("id-ID")}</strong>
-                  </span>
-                  <ArrowUpRight aria-hidden="true" size={20} />
-                </Link>
-              ))}
+              {contributionTiers.map((tier, index) => {
+                const content = (
+                  <>
+                    <small>{String(index + 1).padStart(2, "0")}</small>
+                    <span>
+                      <b>{tier.name}</b>
+                      <strong>Rp{tier.price.toLocaleString("id-ID")}</strong>
+                    </span>
+                    {ready.DONATION && (
+                      <ArrowUpRight aria-hidden="true" size={20} />
+                    )}
+                  </>
+                );
+                return ready.DONATION ? (
+                  <Link
+                    href={`/donate?tier=${encodeURIComponent(tier.name)}`}
+                    className="contribution-tier"
+                    key={tier.name}
+                  >
+                    {content}
+                  </Link>
+                ) : (
+                  <button
+                    className="contribution-tier"
+                    type="button"
+                    disabled
+                    key={tier.name}
+                  >
+                    {content}
+                  </button>
+                );
+              })}
             </div>
-            <Link href="/donate" className="event-cta">
-              {t.donateAction}
-            </Link>
+            {ready.DONATION ? (
+              <Link href="/donate" className="event-cta">
+                {t.donateAction}
+              </Link>
+            ) : (
+              <button className="event-cta" type="button" disabled>
+                {t.donationsUnavailable}
+              </button>
+            )}
           </section>
           <div className="event-lower">
             <section id="information" className="event-info">
@@ -290,6 +344,7 @@ export default async function EventPage() {
               <h3>{t.details}</h3>
               <p>{t.ticketInfo}</p>
               <h3>{t.policies}</h3>
+              <OrganizerSupport locale={locale} />
               <p>{t.policyText}</p>
             </section>
             <aside className="event-side-info">
@@ -316,8 +371,8 @@ export default async function EventPage() {
                     { code: "TT", label: "TikTok", href: event.tiktok },
                     {
                       code: "WA",
-                      label: "+62 823-7921-9493",
-                      href: event.whatsapp,
+                      label: organizerSupport.whatsappDisplay,
+                      href: organizerSupport.whatsappUrl,
                     },
                   ].map((social) => (
                     <a
@@ -337,9 +392,13 @@ export default async function EventPage() {
               <section>
                 <h2>{t.donate}</h2>
                 <p>{t.donateText}</p>
-                <a href="/donate">
-                  {t.donateAction} <ArrowUpRight size={15} />
-                </a>
+                {ready.DONATION ? (
+                  <a href="/donate">
+                    {t.donateAction} <ArrowUpRight size={15} />
+                  </a>
+                ) : (
+                  <p>{t.donationsUnavailable}</p>
+                )}
               </section>
             </aside>
           </div>

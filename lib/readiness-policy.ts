@@ -2,7 +2,7 @@ export const readinessChecks = {
   qris_workflow: ["Alur QRIS production", "Production QRIS workflow"],
   venue_pdf_download: ["PDF privat dan QR asli", "Private PDFs and original QR"],
   email_fulfillment: ["Pengiriman email pesanan nyata", "Real order email delivery"],
-  whatsapp_fulfillment: ["Lima template WhatsApp dan webhook", "Five WhatsApp templates and webhook"],
+  whatsapp_fulfillment: ["Pengiriman WhatsApp dan rekonsiliasi status", "WhatsApp delivery and status reconciliation"],
   recovery: ["Recovery dan rekonsiliasi", "Recovery and reconciliation"],
   privacy: ["Hak akses dan privasi", "Access control and privacy"],
   livestream_access: ["OTP email dan entitlement", "Email OTP and entitlement"],

@@ -11,8 +11,10 @@ assert.equal(target.pathname,"/sof_delivery_test");
 const sql = postgres(target.href,{max:10,onnotice:()=>{}});
 if (process.argv.includes("--bootstrap")) {
   for (const name of (await readdir(new URL("../db/migrations/",import.meta.url))).sort()) {
-    if (!/^\d+.*\.sql$/.test(name) || (Number(name.slice(0,3))>25 && !name.startsWith("028-") && !name.startsWith("033-"))) continue;
-    await sql.unsafe(await readFile(new URL("../db/migrations/"+name,import.meta.url),"utf8"));
+    if (!/^\d+.*\.sql$/.test(name)) continue;
+    const body = (await readFile(new URL("../db/migrations/"+name,import.meta.url),"utf8")).trim()
+      .replace(/^BEGIN;\s*/i, "").replace(/\s*COMMIT;$/i, "");
+    await sql.begin(tx => tx.unsafe(body));
   }
 }
 const require = createRequire(import.meta.url);
@@ -39,9 +41,12 @@ const inboxReferences = new Set();
 const applyDeliveryEvent = async event => {inboxReferences.add(event.reference);await applyEvent(event);};
 const recordDeliveryEvent = async event => {inboxReferences.add(event.reference);await recordEvent(event);};
 const {reconcileDelivery,retryDelivery} = await import("../lib/delivery-admin-actions.ts");
+const {applyDiagnosticEmailEvent} = await import("../lib/delivery-diagnostics.ts");
 const {brevoQuotaSummary,reserveBrevoAttempt} = await import("../lib/brevo-quota.ts");
 const migration = await readFile(new URL("../db/migrations/028-delivery-reconciliation.sql",import.meta.url),"utf8");
 const inboxMigration = await readFile(new URL("../db/migrations/033-delivery-event-inbox.sql",import.meta.url),"utf8");
+const readMigration = await readFile(new URL("../db/migrations/035-read-delivery-status.sql",import.meta.url),"utf8");
+const diagnosticIds = [];
 let orderId,staffId,customerId;
 let mode = "ok", active = 0, peak = 0;
 const sends = [];
@@ -181,6 +186,53 @@ try {
   await replayDeliveryEvents("dikontak","WHATSAPP",sharedReference);
   assert.equal((await state(shared.id)).status,"DELIVERED","Replay cannot regress delivery");
 
+  // READ is terminal even when earlier statuses arrive later or are replayed.
+  for (const initialStatus of ["DELIVERED", "FAILED"]) {
+    const reference = "read-" + randomUUID();
+    const row = await job({channel:"WHATSAPP",provider_name:"dikontak",provider_reference:reference,status:initialStatus,
+      failure_class:initialStatus === "FAILED" ? "PERMANENT" : null});
+    const event = {provider:"dikontak",channel:"WHATSAPP",reference,status:"READ",dispatchKey:row.dispatch_key};
+    await Promise.all([applyDeliveryEvent(event),applyDeliveryEvent(event)]);
+    assert.equal((await state(row.id)).status,"READ",initialStatus+" advances to READ");
+    assert.equal((await state(row.id)).failure_class,null);
+    assert.equal((await readDeliveryEvents("dikontak","WHATSAPP",reference)).filter(e=>e.status==="READ").length,1,"Duplicate READ is stored once");
+    for (const status of ["SENT","DELIVERED","FAILED"]) {
+      await applyDeliveryEvent({...event,status,permanent:true});
+      assert.equal((await state(row.id)).status,"READ","Late "+status+" cannot regress READ");
+    }
+    await replayDeliveryEvents("dikontak","WHATSAPP",reference);
+    await action(reconcileDelivery,form(await state(row.id),{outcome:"DELIVERED",providerReference:reference}),"unavailable");
+    await action(retryDelivery,form(await state(row.id)),"unavailable");
+    assert.equal((await state(row.id)).status,"READ","Replay and staff actions preserve READ");
+  }
+
+  // A READ receipt before provider acknowledgement must survive inbox replay.
+  const earlyRead = await job({channel:"WHATSAPP",recipient:"6281234567891"});
+  const earlyReference = "early-read-" + earlyRead.id;
+  const earlyProviders = createProviderRegistry({...process.env,DIKONTAK_API_BASE_URL:"https://dikontak.com/api/v3",DIKONTAK_API_TOKEN:"dummy",DIKONTAK_API_MODE:"shared",DIKONTAK_TEMPLATE_LIVESTREAM:"12345"},async ()=>{
+    await applyDeliveryEvent({provider:"dikontak",channel:"WHATSAPP",reference:earlyReference,status:"READ"});
+    return Response.json({status:true,message_id:earlyReference});
+  });
+  await processDeliveryJobs(1,{jobId:earlyRead.id},earlyProviders);
+  assert.equal((await state(earlyRead.id)).status,"READ","Acknowledgement cannot downgrade early READ");
+
+  for (const initialStatus of ["DELIVERED","FAILED"]) {
+    const id = randomUUID(), reference = "diagnostic-read-" + id;
+    diagnosticIds.push(id);
+    inboxReferences.add(reference);
+    await sql`INSERT INTO delivery_diagnostics(id,channel,kind,status,provider_reference) VALUES (${id},'WHATSAPP','CALLBACK',${initialStatus},${reference})`;
+    await Promise.all([applyDiagnosticEmailEvent(reference,id,"READ","WHATSAPP"),applyDiagnosticEmailEvent(reference,id,"READ","WHATSAPP")]);
+    for (const status of ["DELIVERED","FAILED","READ"]) await applyDiagnosticEmailEvent(reference,id,status,"WHATSAPP");
+    assert.equal((await sql`SELECT status FROM delivery_diagnostics WHERE id=${id}`)[0].status,"READ","Diagnostic READ never regresses");
+  }
+  await sql.unsafe(readMigration);await sql.unsafe(readMigration);
+  assert.equal((await state(earlyRead.id)).status,"READ","Migration reruns retain READ");
+
+  const manualRead = await job({status:"DELIVERED",provider_name:"dikontak",channel:"WHATSAPP",provider_reference:"manual-read-"+randomUUID()});
+  await action(reconcileDelivery,form(manualRead,{outcome:"READ",providerReference:manualRead.provider_reference}),"reconciled");
+  assert.equal((await state(manualRead.id)).status,"READ");
+  assert.equal((await sql`SELECT count(*)::int AS n FROM audit_logs WHERE resource_id=${manualRead.id} AND action='RECONCILE_DELIVERY' AND details->>'outcome'='READ'`)[0].n,1);
+
   const afterAck=await job();await work(afterAck.id);
   await applyDeliveryEvent({provider:"brevo",channel:"EMAIL",reference:(await state(afterAck.id)).provider_reference,status:"DELIVERED"});
   assert.equal((await state(afterAck.id)).status,"DELIVERED");
@@ -245,8 +297,9 @@ try {
   process.env.REAL_TRANSACTIONS_ENABLED="false";
   const paused=sends.length;assert.equal((await work(quotaJob.id)).disabled,true);assert.equal(sends.length,paused);
   await action(reconcileDelivery,form(unknown,{outcome:"NOT_ACCEPTED",providerReference:""}),"unavailable");
-  console.log("Delivery hardening integration passed: migration reruns/backfill, classification, bounded concurrent claims, durable Shared callback-before-ack replay, duplicate receipts, monotonic delivery, attempt correlation, demo isolation, quota locking, gated authorized audited reconciliation and controlled retries.");
+  console.log("Delivery hardening integration passed: migration reruns/backfill, classification, bounded concurrent claims, durable Shared callback-before-ack replay, duplicate receipts, monotonic READ for jobs and diagnostics, attempt correlation, demo isolation, quota locking, gated authorized audited reconciliation and controlled retries.");
 } finally {
+  if(diagnosticIds.length)await sql`DELETE FROM delivery_diagnostics WHERE id IN ${sql(diagnosticIds)}`;
   if(inboxReferences.size)await sql`DELETE FROM delivery_event_inbox WHERE reference IN ${sql([...inboxReferences])}`;
   await sql`TRUNCATE brevo_send_attempts`;
   if(orderId){await sql`DELETE FROM audit_logs WHERE resource_id IN (SELECT id::text FROM delivery_jobs WHERE order_id=${orderId})`;await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;await sql`DELETE FROM orders WHERE id=${orderId}`;}

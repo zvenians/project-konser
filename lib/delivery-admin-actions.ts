@@ -32,7 +32,7 @@ export async function retryDelivery(form: FormData) {
 export async function reconcileDelivery(form: FormData) {
   const staff = await requireFinance();
   const parsed = input.extend({
-    outcome: z.enum(["SENT","DELIVERED","NOT_ACCEPTED"]),
+    outcome: z.enum(["SENT","DELIVERED","READ","NOT_ACCEPTED"]),
     providerReference: z.string().trim().max(500),
   }).safeParse(Object.fromEntries(form));
   if (!realTransactionsEnabled() || !parsed.success) finish(form,"unavailable");
@@ -42,7 +42,7 @@ export async function reconcileDelivery(form: FormData) {
     const [actor] = await tx`SELECT id FROM users WHERE id=${staff.id} AND role IN ('ADMIN','FINANCE') AND is_demo=false FOR SHARE`;
     if (!actor) return false;
     const [job] = await tx`SELECT j.* FROM delivery_jobs j WHERE j.id=${id} AND j.dispatch_key=${dispatchKey}::uuid
-      AND (j.status='UNKNOWN' OR (j.status='SENT' AND ${outcome}='DELIVERED'))
+      AND (j.status='UNKNOWN' OR (j.status='SENT' AND ${outcome} IN ('DELIVERED','READ')) OR (j.status='DELIVERED' AND ${outcome}='READ'))
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.is_demo=false)) FOR UPDATE`;
     if (!job) return false;

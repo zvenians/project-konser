@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { CheckoutCart } from "@/components/checkout-cart";
+import { OrganizerSupport } from "@/components/organizer-support";
 import { db } from "@/lib/db";
 import { getLocale } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
@@ -49,6 +50,7 @@ export default async function CheckoutPage() {
           locale={locale}
           idempotencyKey={randomUUID()}
         />
+        <OrganizerSupport locale={locale} />
       </main>
     </>
   );

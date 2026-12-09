@@ -88,15 +88,15 @@ export default async function Deliveries({ searchParams }: { searchParams: Promi
           <label>{en ? "Correction / reason for retry" : "Perbaikan / alasan mencoba ulang"}<textarea name="reason" required minLength={10} maxLength={500} /></label>
           <button className="secondary-button" type="submit">{en ? "Queue retry" : "Antrekan ulang"}</button>
         </form>}
-        {enabled && (row.status === "UNKNOWN" || row.status === "SENT") && <details><summary>{en ? "Reconcile with provider" : "Rekonsiliasi dengan penyedia"}</summary><form action={reconcileDelivery}>
+        {enabled && (row.status === "UNKNOWN" || row.status === "SENT" || row.status === "DELIVERED") && <details><summary>{en ? "Reconcile with provider" : "Rekonsiliasi dengan penyedia"}</summary><form action={reconcileDelivery}>
           <input type="hidden" name="id" value={row.id} /><input type="hidden" name="dispatchKey" value={row.dispatch_key} />
           <input type="hidden" name="q" value={q} /><input type="hidden" name="channel" value={channel} /><input type="hidden" name="page" value={page} />
           <label>{en ? "Confirmed provider outcome" : "Hasil terkonfirmasi dari penyedia"}<select name="outcome" required defaultValue="">
             <option value="" disabled>{en ? "Choose outcome" : "Pilih hasil"}</option>
-            {row.status === "UNKNOWN" && <option value="SENT">{en ? "Accepted" : "Diterima"}</option>}<option value="DELIVERED">{en ? "Delivered" : "Terkirim"}</option>
+            {row.status === "UNKNOWN" && <option value="SENT">{en ? "Accepted" : "Diterima"}</option>}{row.status !== "DELIVERED" && <option value="DELIVERED">{en ? "Delivered" : "Terkirim"}</option>}<option value="READ">{en ? "Read" : "Dibaca"}</option>
             {row.status === "UNKNOWN" && <option value="NOT_ACCEPTED">{en ? "Confirmed not accepted" : "Dipastikan tidak diterima"}</option>}
           </select></label>
-          <label>{en ? "Provider reference (required for accepted / delivered)" : "Referensi penyedia (wajib untuk diterima / terkirim)"}<input name="providerReference" maxLength={500} defaultValue={row.provider_reference ?? ""} /></label>
+          <label>{en ? "Provider reference (required for accepted / delivered / read)" : "Referensi penyedia (wajib untuk diterima / terkirim / dibaca)"}<input name="providerReference" maxLength={500} defaultValue={row.provider_reference ?? ""} /></label>
           <label>{en ? "Evidence / reason (no personal data or secrets)" : "Bukti / alasan (tanpa data pribadi atau rahasia)"}<textarea name="reason" required minLength={10} maxLength={500} /></label>
           <button className="secondary-button" type="submit">{en ? "Record reconciliation" : "Catat rekonsiliasi"}</button>
         </form></details>}</td>

@@ -3,7 +3,7 @@ import { z } from "zod";
 export const diagnosticInput = z.object({
   diagnostic: z.enum(["EMAIL", "WHATSAPP"]),
   id: z.uuid(),
-  kind: z.enum(["OTP", "PDF", "ORDER", "RESEND", "DONATION", "LIVESTREAM", "CLAIM_OTP"]),
+  kind: z.enum(["OTP", "PDF", "ORDER", "RESEND", "DONATION", "LIVESTREAM", "CLAIM_OTP", "CALLBACK"]),
   code: z.string().regex(/^\d{6}$/).optional(),
 }).strict().refine(input => input.kind === "CLAIM_OTP"
   ? input.diagnostic === "WHATSAPP" && Boolean(input.code)
@@ -15,6 +15,7 @@ export function diagnosticMessage(input: DiagnosticInput, origin: string, genera
   const reference = `PENGUJIAN-${input.id}`;
   const claim = `${origin}/claim-ticket`;
   switch (input.kind) {
+    case "CALLBACK":
     case "ORDER": return { template: "symphony_order_delivery", variables: [reference, claim, `${origin}/livestream`] };
     case "RESEND": return { template: "symphony_ticket_resend", variables: [reference, claim] };
     case "DONATION": return { template: "symphony_donation", variables: ["PENGUJIAN — BUKAN DONASI NYATA", `${origin}/donate`] };
