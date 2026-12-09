@@ -1,6 +1,12 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import {
+  useActionState,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { reviewQrisPayment } from "@/app/actions";
 
 const messages: Record<string, [string, string]> = {
@@ -59,6 +65,7 @@ export function PaymentReviewActions({
   locale = "id",
   returnFilters = "",
   reviewable = true,
+  transactionFacts,
 }: {
   sourceId: string;
   sourceType?: "ORDER" | "DONATION";
@@ -68,16 +75,35 @@ export function PaymentReviewActions({
   locale?: "id" | "en";
   returnFilters?: string;
   reviewable?: boolean;
+  transactionFacts?: ReactNode;
 }) {
-  const [state, action, pending] = useActionState(reviewQrisPayment, "");
+  const submitting = useRef(false);
+  const confirmedSubmission = useRef(false);
+  const pendingForm = useRef<HTMLFormElement | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [state, action, pending] = useActionState(
+    async (previous: string, form: FormData) => {
+      try {
+        return await reviewQrisPayment(previous, form);
+      } finally {
+        submitting.current = false;
+        confirmedSubmission.current = false;
+      }
+    },
+    "",
+  );
   const [zoom, setZoom] = useState(false);
+  const [proofFailed, setProofFailed] = useState(false);
+  const [decision, setDecision] = useState("approve");
   const [amount, setAmount] = useState("");
   const [reference, setReference] = useState("");
   const [paidAt, setPaidAt] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [reason, setReason] = useState("");
   const en = locale === "en";
-  const error = messages[state]?.[en ? 1 : 0];
+  const error = state
+    ? (messages[state] ?? messages.INVALID_REVIEW)[en ? 1 : 0]
+    : null;
   const expected = new Intl.NumberFormat(en ? "en-ID" : "id-ID", {
     style: "currency",
     currency: "IDR",
@@ -92,110 +118,186 @@ export function PaymentReviewActions({
     </>
   );
 
+  function confirmReview(event: FormEvent<HTMLFormElement>) {
+    if (submitting.current || pending) {
+      event.preventDefault();
+      return;
+    }
+    if (confirmedSubmission.current) {
+      submitting.current = true;
+      return;
+    }
+    event.preventDefault();
+    pendingForm.current = event.currentTarget;
+    setDecision(String(new FormData(event.currentTarget).get("decision")));
+    dialog.current?.showModal();
+  }
+
   return (
-    <section className="panel qris-review-panel">
-      <h2>{en ? "Payment proof" : "Bukti pembayaran"}</h2>
-      <div className="qris-proof-preview">
-        <button
-          type="button"
-          className="secondary-button"
-          aria-pressed={zoom}
-          onClick={() => setZoom(!zoom)}
-        >
-          {zoom ? (en ? "Zoom out" : "Perkecil") : en ? "Zoom in" : "Perbesar"}
-        </button>
-        {/* The same-origin finance-only endpoint uses session cookies and must not use the image optimizer. */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          className={zoom ? "is-zoomed" : undefined}
-          src={proofUrl}
-          alt={
-            en
-              ? "Payment proof uploaded by the customer"
-              : "Bukti pembayaran yang diunggah pembeli"
-          }
-        />
-      </div>
-      {reviewable && (
-        <>
-          {error && <p role="alert">{error}</p>}
-          <h2>{en ? "Verify QRIS payment" : "Verifikasi pembayaran QRIS"}</h2>
-          <p>
-            {en ? "Expected amount" : "Nominal tagihan"}:{" "}
-            <strong>{expected}</strong>.{" "}
-            {en
-              ? "Fill in the payment details from your merchant history, not just from the screenshot."
-              : "Isi rincian dari riwayat merchant, bukan hanya dari gambar bukti."}
-          </p>
-          <form action={action} className="qris-review-form">
-            {fields}
-            <input type="hidden" name="decision" value="approve" />
-            <label>
-              {en ? "Amount received (IDR)" : "Nominal diterima (rupiah)"}
-              <input
-                required
-                name="receivedAmount"
-                value={amount}
-                onChange={(event) => setAmount(event.target.value)}
-                type="text"
-                inputMode="numeric"
-                pattern="[1-9][0-9]{0,11}"
-                maxLength={12}
-              />
-            </label>
-            <label>
-              {en ? "QRIS transaction reference" : "Referensi transaksi QRIS"}
-              <input
-                required
-                name="qrisReference"
-                value={reference}
-                onChange={(event) => setReference(event.target.value)}
-                minLength={4}
-                maxLength={100}
-                autoCapitalize="off"
-                spellCheck={false}
-              />
-            </label>
-            <label>
-              {en
-                ? "Merchant transaction date and time (WIB)"
-                : "Tanggal dan jam transaksi merchant (WIB)"}
-              <input
-                required
-                name="merchantPaidAt"
-                value={paidAt}
-                onChange={(event) => setPaidAt(event.target.value)}
-                type="datetime-local"
-              />
-            </label>
-            <label className="check">
-              <input
-                required
-                type="checkbox"
-                name="merchantConfirmed"
-                checked={confirmed}
-                onChange={(event) => setConfirmed(event.target.checked)}
-              />
-              {en
-                ? "I matched the payment against merchant history."
-                : "Saya sudah mencocokkan pembayaran dengan riwayat merchant."}
-            </label>
-            <button type="submit" disabled={pending}>
-              {en ? "Approve payment" : "Setujui pembayaran"}
+    <section
+      className="qris-review-panel"
+      aria-label={en ? "Payment review" : "Pemeriksaan pembayaran"}
+    >
+      <div className="qris-proof-column">
+        <div className="panel qris-proof-panel">
+          <div className="qris-proof-heading">
+            <h2>{en ? "Payment proof" : "Bukti pembayaran"}</h2>
+            <button
+              type="button"
+              className="secondary-button"
+              aria-pressed={zoom}
+              disabled={proofFailed}
+              onClick={() => setZoom(!zoom)}
+            >
+              {zoom
+                ? en
+                  ? "Zoom out"
+                  : "Perkecil"
+                : en
+                  ? "Zoom in"
+                  : "Perbesar"}
             </button>
-          </form>
-          <details>
-            <summary>
-              {en ? "Reject payment proof" : "Tolak bukti pembayaran"}
-            </summary>
+          </div>
+          <div
+            className="qris-proof-preview"
+            tabIndex={0}
+            role="region"
+            aria-label={en ? "Payment proof image" : "Gambar bukti pembayaran"}
+          >
+            {proofFailed ? (
+              <p role="alert">
+                {en
+                  ? "The proof could not be loaded. Open the original or reload the page."
+                  : "Bukti tidak dapat dimuat. Buka berkas asli atau muat ulang halaman."}
+              </p>
+            ) : (
+              <>
+                {/* The finance-only endpoint needs session cookies; the image optimizer cannot forward them. */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  className={zoom ? "is-zoomed" : undefined}
+                  src={proofUrl}
+                  onError={() => setProofFailed(true)}
+                  alt={
+                    en
+                      ? "Payment proof uploaded by the customer"
+                      : "Bukti pembayaran yang diunggah pembeli"
+                  }
+                />
+              </>
+            )}
+          </div>
+          <a
+            className="qris-original-proof"
+            href={proofUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {en
+              ? "Open original proof in a new tab"
+              : "Buka bukti asli di tab baru"}
+          </a>
+        </div>
+        {transactionFacts && (
+          <section className="panel">
+            <h2>{en ? "Transaction details" : "Rincian transaksi"}</h2>
+            {transactionFacts}
+          </section>
+        )}
+      </div>
+      <div className="qris-review-side">
+        {reviewable ? (
+          <section className="panel qris-merchant-panel" aria-busy={pending}>
+            <h2>{en ? "Verify QRIS payment" : "Verifikasi pembayaran QRIS"}</h2>
+            <p className="qris-expected">
+              {en ? "Expected amount" : "Nominal tagihan"}
+              <strong>{expected}</strong>
+            </p>
+            <p className="ops-page-description">
+              {en
+                ? "Fill in the details from your merchant history, not just from the screenshot."
+                : "Isi rincian dari riwayat merchant, bukan hanya dari gambar bukti."}
+            </p>
+            {error && (
+              <p role="alert" className="qris-review-error">
+                {error}
+              </p>
+            )}
             <form
               action={action}
+              onSubmit={confirmReview}
+              className="qris-review-form"
+              id={`approve-${sourceId}`}
+            >
+              {fields}
+              <input type="hidden" name="decision" value="approve" />
+              <fieldset disabled={pending}>
+                <label>
+                  {en ? "Amount received (IDR)" : "Nominal diterima (rupiah)"}
+                  <input
+                    required
+                    name="receivedAmount"
+                    value={amount}
+                    onChange={(event) => setAmount(event.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[1-9][0-9]{0,11}"
+                    maxLength={12}
+                  />
+                </label>
+                <label>
+                  {en
+                    ? "QRIS transaction reference"
+                    : "Referensi transaksi QRIS"}
+                  <input
+                    required
+                    name="qrisReference"
+                    value={reference}
+                    onChange={(event) => setReference(event.target.value)}
+                    minLength={4}
+                    maxLength={100}
+                    autoCapitalize="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <label>
+                  {en
+                    ? "Merchant transaction date and time (WIB)"
+                    : "Tanggal dan jam transaksi merchant (WIB)"}
+                  <input
+                    required
+                    name="merchantPaidAt"
+                    value={paidAt}
+                    onChange={(event) => setPaidAt(event.target.value)}
+                    type="datetime-local"
+                  />
+                </label>
+                <label className="check">
+                  <input
+                    required
+                    type="checkbox"
+                    name="merchantConfirmed"
+                    checked={confirmed}
+                    onChange={(event) => setConfirmed(event.target.checked)}
+                  />
+                  {en
+                    ? "I matched the payment against merchant history."
+                    : "Saya sudah mencocokkan pembayaran dengan riwayat merchant."}
+                </label>
+              </fieldset>
+            </form>
+            <form
+              action={action}
+              onSubmit={confirmReview}
               className="qris-review-form reject-payment-form"
+              id={`reject-${sourceId}`}
             >
               {fields}
               <input type="hidden" name="decision" value="reject" />
               <label>
-                {en ? "Rejection reason" : "Alasan penolakan"}
+                {en
+                  ? "Rejection reason (required to reject)"
+                  : "Alasan penolakan (wajib untuk menolak)"}
                 <textarea
                   required
                   name="rejectionReason"
@@ -203,20 +305,103 @@ export function PaymentReviewActions({
                   onChange={(event) => setReason(event.target.value)}
                   minLength={8}
                   maxLength={500}
-                  rows={2}
+                  rows={3}
+                  disabled={pending}
                 />
               </label>
-              <button
-                type="submit"
-                disabled={pending}
-                className="danger-button"
-              >
-                {en ? "Reject proof" : "Tolak bukti"}
-              </button>
             </form>
-          </details>
-        </>
-      )}
+            <div className="qris-review-sticky-actions">
+              <span role="status" aria-live="polite">
+                {pending
+                  ? en
+                    ? "Saving review…"
+                    : "Menyimpan verifikasi…"
+                  : en
+                    ? "Merchant verification required"
+                    : "Wajib verifikasi merchant"}
+              </span>
+              <div>
+                <button
+                  form={`reject-${sourceId}`}
+                  type="submit"
+                  className="secondary-button"
+                  disabled={pending}
+                >
+                  {en ? "Reject proof" : "Tolak bukti"}
+                </button>
+                <button
+                  form={`approve-${sourceId}`}
+                  type="submit"
+                  disabled={pending}
+                >
+                  {en ? "Approve payment" : "Setujui pembayaran"}
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <p className="panel">
+            {en
+              ? "This transaction is not awaiting review. Its current status is shown above."
+              : "Transaksi ini tidak sedang menunggu verifikasi. Status terkini tercantum di atas."}
+          </p>
+        )}
+      </div>
+      <dialog
+        ref={dialog}
+        className="qris-confirm-dialog"
+        aria-labelledby={`review-confirm-${sourceId}`}
+        onClose={() => {
+          confirmedSubmission.current = false;
+        }}
+      >
+        <h2 id={`review-confirm-${sourceId}`}>
+          {decision === "approve"
+            ? en
+              ? "Approve this payment?"
+              : "Setujui pembayaran ini?"
+            : en
+              ? "Reject this proof?"
+              : "Tolak bukti ini?"}
+        </h2>
+        <p>
+          {decision === "approve"
+            ? en
+              ? `Confirm ${expected} against merchant reference ${reference}. This records your approval.`
+              : `Konfirmasi ${expected} dengan referensi merchant ${reference}. Persetujuan Anda akan dicatat.`
+            : en
+              ? "The rejection and this reason will be recorded:"
+              : "Penolakan dan alasan berikut akan dicatat:"}
+        </p>
+        {decision === "reject" && <blockquote>{reason}</blockquote>}
+        <div className="qris-confirm-actions">
+          <button
+            type="button"
+            className="secondary-button"
+            autoFocus
+            onClick={() => dialog.current?.close()}
+          >
+            {en ? "Cancel" : "Batal"}
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => {
+              dialog.current?.close();
+              confirmedSubmission.current = true;
+              pendingForm.current?.requestSubmit();
+            }}
+          >
+            {decision === "approve"
+              ? en
+                ? "Confirm approval"
+                : "Konfirmasi persetujuan"
+              : en
+                ? "Confirm rejection"
+                : "Konfirmasi penolakan"}
+          </button>
+        </div>
+      </dialog>
     </section>
   );
 }

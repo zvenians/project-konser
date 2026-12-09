@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 import Lenis from "lenis";
 import gsap from "gsap";
@@ -8,11 +9,19 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 gsap.registerPlugin(ScrollTrigger);
 
 export function SmoothScroll() {
+  const pathname = usePathname();
   useEffect(() => {
+    if (pathname !== "/") return;
     const lenis = new Lenis({
       duration: 0.9,
       anchors: { offset: -88 },
       smoothWheel: true,
+      prevent: (node) =>
+        Boolean(
+          node.closest(
+            "dialog, [role=dialog], form, button, input, textarea, select, [data-lenis-prevent]",
+          ),
+        ),
       syncTouch: false,
       wheelMultiplier: 0.92,
     });
@@ -44,6 +53,6 @@ export function SmoothScroll() {
       lenis.off("scroll", update);
       lenis.destroy();
     };
-  }, []);
+  }, [pathname]);
   return null;
 }

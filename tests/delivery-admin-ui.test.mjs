@@ -44,7 +44,7 @@ async function render(params = {}, rows = [], locale = "en") {
     return query.includes("SELECT now()") ? [{ current_at: now }] : rows;
   };
   const page = load("../app/admin/deliveries/page.tsx", {
-    "react/jsx-runtime": { jsx, jsxs: jsx }, "next/link": { default: "a" },
+    "next/navigation":{redirect:url=>{throw new Error(url)}}, "react/jsx-runtime": { jsx, jsxs: jsx }, "next/link": { default: "a" },
     "@/lib/admin-access": { staffPage: async () => {} }, "@/lib/db": { db: () => sql },
     "@/lib/demo-config": { demoModeEnabled: () => true }, "@/lib/i18n": { getLocale: async () => locale },
     "@/lib/admin-view": { dateWib, pageNumber }, "@/lib/delivery-labels": { deliveryStatus },
@@ -138,3 +138,5 @@ test("retry/reconcile redirects retain allowlisted status and q/channel/page on 
     }
   }
 });
+
+test("empty out-of-range delivery pages return to page one with filters intact", async()=>{await assert.rejects(render({page:"5",q:"Buyer",channel:"EMAIL",status:"FAILED"},[]),error=>{const url=new URL(error.message,"https://example.test");assert.equal(url.searchParams.get("page"),"1");assert.equal(url.searchParams.get("status"),"FAILED");assert.equal(url.searchParams.get("q"),"Buyer");return true;});});

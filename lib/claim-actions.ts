@@ -16,6 +16,7 @@ import {
 } from "@/lib/guest";
 import { processDeliveryJobs } from "@/lib/delivery-worker";
 import { realTransactionsEnabled } from "@/lib/providers";
+import { isUatMode, uatRecipientAllowed } from "@/lib/uat-policy";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
 
 const claimRequest = z.object({
@@ -28,12 +29,41 @@ const verifyRequest = claimRequest.extend({
 });
 type ClaimRequest = z.infer<typeof claimRequest>;
 
-async function consumeClaimLimits(action: "request" | "verify", destination: string) {
-  const ip = (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 128) || "unknown";
+async function consumeClaimLimits(
+  action: "request" | "verify",
+  destination: string,
+) {
+  const ip =
+    (await headers())
+      .get("x-forwarded-for")
+      ?.split(",")[0]
+      ?.trim()
+      .slice(0, 128) || "unknown";
   const windowSeconds = 900;
-  if (!(await consumeRateLimit({ scope: `claim-${action}-global`, keys: [], limit: 1000, windowSeconds }))) return false;
-  if (!(await consumeRateLimit({ scope: `claim-${action}-ip`, keys: [ip], limit: action === "request" ? 30 : 60, windowSeconds }))) return false;
-  return consumeRateLimit({ scope: `claim-${action}-destination`, keys: [destination], limit: action === "request" ? 10 : 20, windowSeconds });
+  if (
+    !(await consumeRateLimit({
+      scope: `claim-${action}-global`,
+      keys: [],
+      limit: 1000,
+      windowSeconds,
+    }))
+  )
+    return false;
+  if (
+    !(await consumeRateLimit({
+      scope: `claim-${action}-ip`,
+      keys: [ip],
+      limit: action === "request" ? 30 : 60,
+      windowSeconds,
+    }))
+  )
+    return false;
+  return consumeRateLimit({
+    scope: `claim-${action}-destination`,
+    keys: [destination],
+    limit: action === "request" ? 10 : 20,
+    windowSeconds,
+  });
 }
 
 function normalizedDestination(values: ClaimRequest) {
@@ -61,6 +91,8 @@ function dispatchAfterResponse(demo: boolean, jobIds: string[]) {
 export async function requestClaim(form: FormData) {
   const values = claimRequest.parse(Object.fromEntries(form));
   const destination = normalizedDestination(values);
+  if (isUatMode() && !uatRecipientAllowed(values.channel, destination))
+    throw new Error("UAT_CONTACT_NOT_ALLOWED");
   const destinationHash = tokenDigest(destination);
   const demo = demoModeEnabled();
   const path = values.scope === "LIVESTREAM" ? "/livestream" : "/claim-ticket";
@@ -78,7 +110,7 @@ export async function requestClaim(form: FormData) {
         await tx`SELECT id FROM orders o WHERE lower(o.buyer_email)=${destination}
         AND o.status='CONFIRMED' AND o.is_demo=${demo} AND EXISTS (
           SELECT 1 FROM order_items i JOIN ticket_classes c ON c.id=i.class_id
-          WHERE i.order_id=o.id AND c.mode='VENUE')
+          WHERE i.order_id=o.id AND c.pdf_class_id IS NOT NULL)
         ORDER BY o.id`;
       const ids: string[] = [];
       for (const order of orders) {
@@ -102,7 +134,7 @@ export async function requestClaim(form: FormData) {
         OR (${values.channel}='EMAIL' AND lower(o.buyer_email)=${destination}))
       AND EXISTS (
         SELECT 1 FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=o.id
-          AND ((${values.scope}='TICKET' AND c.mode='VENUE')
+          AND ((${values.scope}='TICKET' AND c.pdf_class_id IS NOT NULL)
             OR (${values.scope}='LIVESTREAM' AND c.mode='LIVESTREAM' AND EXISTS (
               SELECT 1 FROM stream_entitlements e WHERE e.order_id=o.id AND e.event_id=c.event_id
                 AND e.active=true AND e.revoked_at IS NULL))))
@@ -151,8 +183,11 @@ export async function verifyClaim(form: FormData) {
   const destination = normalizedDestination(values);
   const destinationHash = tokenDigest(destination);
   if (!(await consumeClaimLimits("verify", destination))) {
-    const path = values.scope === "LIVESTREAM" ? "/livestream" : "/claim-ticket";
-    redirect(`${path}?otp=1&channel=${values.channel}&scope=${values.scope}&invalid=1`);
+    const path =
+      values.scope === "LIVESTREAM" ? "/livestream" : "/claim-ticket";
+    redirect(
+      `${path}?otp=1&channel=${values.channel}&scope=${values.scope}&invalid=1`,
+    );
   }
   const token = newGuestToken();
   const maxAge = values.scope === "LIVESTREAM" ? 6 * 60 * 60 : 30 * 60;

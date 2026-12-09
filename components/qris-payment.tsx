@@ -76,14 +76,41 @@ export function QrisPayment({
       setCopyError(true);
     }
   }
-  if (testMode) return <section ref={root} className="qris-payment-card" aria-label="UAT payment">
-    <h2>{locale === "id" ? "Pembayaran pengujian — jangan transfer" : "Test payment — do not transfer"}</h2>
-    <strong>{formatted}</strong>
-    <p>{locale === "id" ? "Unggah gambar bukti simulasi, lalu gunakan akun Finance UAT untuk menolak atau menyetujui. QRIS merchant asli tidak ditampilkan di lingkungan ini." : "Upload a simulated proof image, then reject or approve using the UAT Finance account. The real merchant QRIS is not shown in this environment."}</p>
-    <button type="button" onClick={()=>copy("amount")}>{locale === "id" ? "Salin nominal uji" : "Copy test amount"}</button>
-    {copied && <p role="status">{locale === "id" ? "Nominal disalin" : "Amount copied"}</p>}
-    {copyError && <p role="alert">{locale === "id" ? "Salin nominal secara manual." : "Copy the amount manually."}</p>}
-  </section>;
+  if (testMode)
+    return (
+      <section
+        ref={root}
+        className="qris-payment-card"
+        aria-label="UAT payment"
+      >
+        <h2>
+          {locale === "id"
+            ? "Pembayaran pengujian — jangan transfer"
+            : "Test payment — do not transfer"}
+        </h2>
+        <strong>{formatted}</strong>
+        <p>
+          {locale === "id"
+            ? "Unggah gambar bukti simulasi, lalu gunakan akun Finance UAT untuk menolak atau menyetujui. QRIS merchant asli tidak ditampilkan di lingkungan ini."
+            : "Upload a simulated proof image, then reject or approve using the UAT Finance account. The real merchant QRIS is not shown in this environment."}
+        </p>
+        <button type="button" onClick={() => copy("amount")}>
+          {locale === "id" ? "Salin nominal uji" : "Copy test amount"}
+        </button>
+        {copied && (
+          <p role="status">
+            {locale === "id" ? "Nominal disalin" : "Amount copied"}
+          </p>
+        )}
+        {copyError && (
+          <p role="alert">
+            {locale === "id"
+              ? "Salin nominal secara manual."
+              : "Copy the amount manually."}
+          </p>
+        )}
+      </section>
+    );
   return (
     <section
       ref={root}
@@ -92,7 +119,9 @@ export function QrisPayment({
     >
       <div className="qris-heading">
         <div>
-          <p className="eyebrow">QRIS STATIS</p>
+          <p className="eyebrow">
+            {locale === "id" ? "Bayar dengan QRIS" : "Pay with QRIS"}
+          </p>
           <h2 id="qris-title">PANITIA PEMB GMAHK SUMBUL</h2>
           <p>NMID ID1026651208708</p>
         </div>
@@ -183,7 +212,7 @@ export function QrisPayment({
         <li>
           {locale === "id"
             ? `Masukkan nominal tepat ${formatted}. QRIS ini tidak mengisi nominal otomatis.`
-            : `Enter the exact amount ${formatted}. This static QRIS does not prefill the amount.`}
+            : `Enter the exact amount ${formatted}. Enter the amount manually in your bank or wallet app.`}
         </li>
         <li>
           {locale === "id"

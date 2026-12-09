@@ -13,52 +13,118 @@ import {
   endSession,
   requireAdmin,
   requireFinance,
-
   requireUser,
   currentUser,
 } from "@/lib/auth";
 import { demoModeEnabled, requireDemoMode } from "@/lib/demo-config";
 import { DEMO_ACCOUNTS, resetDemoData } from "@/lib/demo-data";
-import { contributionTiers, livestreamPackages, venueClasses } from "@/lib/event";
+import {
+  contributionTiers,
+  livestreamPackages,
+  venueClasses,
+} from "@/lib/event";
 import { cartTotal, reservationIsActive } from "@/lib/transactions";
 import { demoCustomerEmail } from "@/lib/demo-identity";
-import { guestDonationTokenHash, guestOrderTokenHash, newGuestToken, normalizePhone, setGuestDonationToken, setGuestOrderToken, tokenDigest } from "@/lib/guest";
-import { enqueueDonationDelivery, processDeliveryJobs } from "@/lib/delivery-worker";
+import {
+  guestDonationTokenHash,
+  guestOrderTokenHash,
+  newGuestToken,
+  normalizePhone,
+  setGuestDonationToken,
+  setGuestOrderToken,
+  tokenDigest,
+} from "@/lib/guest";
+import {
+  enqueueDonationDelivery,
+  processDeliveryJobs,
+} from "@/lib/delivery-worker";
 import { after } from "next/server";
-import { parseMerchantPayment, parseTransactionFilters, QrisReviewError, transactionFilterQuery } from "@/lib/qris-review";
+import {
+  parseMerchantPayment,
+  parseTransactionFilters,
+  QrisReviewError,
+  transactionFilterQuery,
+} from "@/lib/qris-review";
 import { validatePaymentProof } from "@/lib/payment-proof";
 import { cleanupUnreferencedPaymentProof } from "@/lib/payment-proof-cleanup";
 import { orderAccessToken } from "@/lib/buyer-order";
 import { requireSalesReady } from "@/lib/production-readiness";
+import { reservePdfPool } from "@/lib/shared-inventory";
+import { assertUatBuyerContact } from "@/lib/uat-contact";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
 
-async function publicActionLimit(scope:string,destination:string,form:FormData) {
-  if (String(form.get("website")??"").trim()) throw new Error("INVALID_INPUT");
-  const ip=(await headers()).get("x-forwarded-for")?.split(",")[0]?.trim()||"unknown";
-  for (const [keys,limit] of [[["ip",ip],20],[["destination",destination],10],[["global"],200]] as Array<[string[],number]>)
-    if (!(await consumeRateLimit({scope,keys,limit,windowSeconds:900}))) throw new Error("RATE_LIMITED");
+async function publicActionLimit(
+  scope: string,
+  destination: string,
+  form: FormData,
+) {
+  if (String(form.get("website") ?? "").trim())
+    throw new Error("INVALID_INPUT");
+  const ip =
+    (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown";
+  for (const [keys, limit] of [
+    [["ip", ip], 20],
+    [["destination", destination], 10],
+    [["global"], 200],
+  ] as Array<[string[], number]>)
+    if (!(await consumeRateLimit({ scope, keys, limit, windowSeconds: 900 })))
+      throw new Error("RATE_LIMITED");
 }
 
-function checkoutFeedback(error:unknown) {
+function checkoutFeedback(error: unknown) {
   unstable_rethrow(error);
-  if(error instanceof z.ZodError || error instanceof SyntaxError) return "INVALID_INPUT";
-  const code=error instanceof Error?error.message:"";
-  if(["INVALID_INPUT","RATE_LIMITED","ACTIVE_RESERVATION_LIMIT","REQUEST_CONFLICT","SALES_NOT_READY","STOCK_UNAVAILABLE"].includes(code))return code;
-  if(/Stok|Kelas tiket|Kapasitas|Batas paket/.test(code))return "STOCK_UNAVAILABLE";
+  if (error instanceof z.ZodError || error instanceof SyntaxError)
+    return "INVALID_INPUT";
+  const code = error instanceof Error ? error.message : "";
+  if (
+    [
+      "UAT_CONTACT_NOT_ALLOWED",
+      "INVALID_INPUT",
+      "RATE_LIMITED",
+      "ACTIVE_RESERVATION_LIMIT",
+      "REQUEST_CONFLICT",
+      "SALES_NOT_READY",
+      "STOCK_UNAVAILABLE",
+    ].includes(code)
+  )
+    return code;
+  if (/Stok|Kelas tiket|Kapasitas|Batas paket/.test(code))
+    return "STOCK_UNAVAILABLE";
   return "REQUEST_FAILED";
 }
 
-export async function reserveWithFeedback(_previous:string,form:FormData):Promise<string> {
-  try {await reserve(form);return "";} catch(error){return checkoutFeedback(error);}
+export async function reserveWithFeedback(
+  _previous: string,
+  form: FormData,
+): Promise<string> {
+  try {
+    await reserve(form);
+    return "";
+  } catch (error) {
+    return checkoutFeedback(error);
+  }
 }
-export async function submitDonationWithFeedback(_previous:string,form:FormData):Promise<string> {
-  try {await submitDonation(form);return "";} catch(error){return checkoutFeedback(error);}
+export async function submitDonationWithFeedback(
+  _previous: string,
+  form: FormData,
+): Promise<string> {
+  try {
+    await submitDonation(form);
+    return "";
+  } catch (error) {
+    return checkoutFeedback(error);
+  }
 }
 
 const officialCatalog = new Map(
-  [...venueClasses.map((item) => ({ ...item, mode: "VENUE" as const })),
-   ...livestreamPackages.map((item) => ({ ...item, mode: "LIVESTREAM" as const }))]
-    .map((item) => [`${item.mode}:${item.name}`, item]),
+  [
+    ...venueClasses.map((item) => ({ ...item, mode: "VENUE" as const })),
+    ...livestreamPackages.map((item) => ({
+      ...item,
+      mode: "LIVESTREAM" as const,
+    })),
+  ].map((item) => [`${item.mode}:${item.name}`, item]),
 );
 
 export async function demoLogin(form: FormData) {
@@ -67,18 +133,30 @@ export async function demoLogin(form: FormData) {
   if (role !== "customer") {
     const expected = Buffer.from(process.env.DEMO_ADMIN_CODE ?? "");
     const supplied = Buffer.from(String(form.get("accessCode") ?? ""));
-    const valid = expected.length > 0 && supplied.length === expected.length && timingSafeEqual(supplied, expected);
+    const valid =
+      expected.length > 0 &&
+      supplied.length === expected.length &&
+      timingSafeEqual(supplied, expected);
     if (!valid) throw new Error("Kode akses demo tidak valid.");
   }
-  const [user] = role === "customer"
-    ? await db()`INSERT INTO users(email,name,password_hash,role,is_demo)
+  const [user] =
+    role === "customer"
+      ? await db()`INSERT INTO users(email,name,password_hash,role,is_demo)
         VALUES (${demoCustomerEmail()},'Demo Customer',${await hash(randomBytes(48).toString("base64url"), 12)},'CUSTOMER',true)
         RETURNING id`
-    : await db()`SELECT id FROM users WHERE email=${DEMO_ACCOUNTS[role]} AND is_demo=true`;
+      : await db()`SELECT id FROM users WHERE email=${DEMO_ACCOUNTS[role]} AND is_demo=true`;
   if (!user) throw new Error("Akun demo tidak tersedia.");
   await createSession(user.id);
   const next = form.get("next");
-  redirect(role === "customer" && next === "/checkout" ? "/checkout" : role === "customer" ? "/account" : role === "finance" ? "/admin/transactions" : "/admin");
+  redirect(
+    role === "customer" && next === "/checkout"
+      ? "/checkout"
+      : role === "customer"
+        ? "/account"
+        : role === "finance"
+          ? "/admin/transactions"
+          : "/admin",
+  );
 }
 
 export async function logout() {
@@ -88,15 +166,30 @@ export async function logout() {
 
 export async function reserve(form: FormData) {
   const demo = demoModeEnabled();
-  const buyer = z.object({
-    name: z.string().trim().min(2).max(100),
-    phone: z.string().trim().min(8).max(30),
-    email: z.preprocess((value) => value === "" ? undefined : value, z.email().max(254).optional()),
-  }).parse({ name: form.get("name"), phone: form.get("phone"), email: form.get("email") });
+  const buyer = z
+    .object({
+      name: z.string().trim().min(2).max(100),
+      phone: z.string().trim().min(8).max(30),
+      email: z.preprocess(
+        (value) => (value === "" ? undefined : value),
+        z.email().max(254).optional(),
+      ),
+    })
+    .parse({
+      name: form.get("name"),
+      phone: form.get("phone"),
+      email: form.get("email"),
+    });
   const phone = normalizePhone(buyer.phone);
   const email = buyer.email?.toLowerCase() ?? null;
-  const guestToken = form.get("recoveryToken") ? z.string().regex(/^[A-Za-z0-9_-]{43}$/).parse(form.get("recoveryToken")) : newGuestToken();
-  await publicActionLimit("checkout",phone,form);
+  assertUatBuyerContact(phone, email);
+  const guestToken = form.get("recoveryToken")
+    ? z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{43}$/)
+        .parse(form.get("recoveryToken"))
+    : newGuestToken();
+  await publicActionLimit("checkout", phone, form);
   await expireReservations();
   const items = z
     .array(
@@ -111,31 +204,53 @@ export async function reserve(form: FormData) {
   if (new Set(items.map((x) => x.classId)).size !== items.length)
     throw new Error("Kelas tiket duplikat.");
   const key = z.uuid().parse(form.get("idempotencyKey"));
-  const requestHash=createHash("sha256").update(JSON.stringify({buyer:{...buyer,phone,email},items:[...items].sort((a,b)=>a.classId.localeCompare(b.classId))})).digest("hex");
+  const requestHash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        buyer: { ...buyer, phone, email },
+        items: [...items].sort((a, b) => a.classId.localeCompare(b.classId)),
+      }),
+    )
+    .digest("hex");
   const sql = db();
-  const [recovered]=await sql`SELECT id,guest_token_hash,request_hash,is_demo FROM orders WHERE idempotency_key=${key}`;
-  if(recovered){
-    if(recovered.is_demo!==demo || recovered.guest_token_hash!==tokenDigest(guestToken) || recovered.request_hash!==requestHash)throw new Error("REQUEST_CONFLICT");
+  const [recovered] =
+    await sql`SELECT id,guest_token_hash,request_hash,is_demo FROM orders WHERE idempotency_key=${key}`;
+  if (recovered) {
+    if (
+      recovered.is_demo !== demo ||
+      recovered.guest_token_hash !== tokenDigest(guestToken) ||
+      recovered.request_hash !== requestHash
+    )
+      throw new Error("REQUEST_CONFLICT");
     await setGuestOrderToken(guestToken);
-    redirect(`/orders/${recovered.id}?access=${encodeURIComponent(guestToken)}`);
+    redirect(
+      `/orders/${recovered.id}?access=${encodeURIComponent(guestToken)}`,
+    );
   }
-  if(!demo){
-    const modes=await sql`SELECT DISTINCT mode FROM ticket_classes WHERE id IN ${sql(items.map(item=>item.classId))}`;
-    for(const row of modes)await requireSalesReady(row.mode);
+  if (!demo) {
+    const modes =
+      await sql`SELECT DISTINCT mode FROM ticket_classes WHERE id IN ${sql(items.map((item) => item.classId))}`;
+    for (const row of modes) await requireSalesReady(row.mode);
   }
   let createdOrderId = "";
   await sql.begin(async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${'checkout-key:'+key}))`;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${"checkout-key:" + key}))`;
     const [previous] =
       await tx`SELECT id,guest_token_hash,request_hash,is_demo FROM orders WHERE idempotency_key=${key}`;
     if (previous) {
-      if(previous.is_demo!==demo || previous.guest_token_hash!==tokenDigest(guestToken) || previous.request_hash!==requestHash)throw new Error("REQUEST_CONFLICT");
-      createdOrderId=previous.id;
+      if (
+        previous.is_demo !== demo ||
+        previous.guest_token_hash !== tokenDigest(guestToken) ||
+        previous.request_hash !== requestHash
+      )
+        throw new Error("REQUEST_CONFLICT");
+      createdOrderId = previous.id;
       return;
     }
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${'checkout-buyer:'+phone}))`;
-    const [active]=await tx`SELECT count(*)::int AS total FROM orders WHERE buyer_phone=${phone} AND is_demo=${demo} AND status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED')`;
-    if(active.total>=3)throw new Error("ACTIVE_RESERVATION_LIMIT");
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${"checkout-buyer:" + phone}))`;
+    const [active] =
+      await tx`SELECT count(*)::int AS total FROM orders WHERE buyer_phone=${phone} AND is_demo=${demo} AND status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED')`;
+    if (active.total >= 3) throw new Error("ACTIVE_RESERVATION_LIMIT");
     const allocations: { itemId: string; ticketId: string }[] = [];
     const prepared: {
       classId: string;
@@ -145,6 +260,7 @@ export async function reserve(form: FormData) {
       eventId: string;
       mode: string;
     }[] = [];
+    await tx`SELECT id FROM ticket_classes WHERE id IN ${tx(items.map((item) => item.classId))} ORDER BY id FOR UPDATE`;
     for (const item of [...items].sort((a, b) =>
       a.classId.localeCompare(b.classId),
     )) {
@@ -155,30 +271,42 @@ export async function reserve(form: FormData) {
         item.quantity > ticketClass.max_per_order
       )
         throw new Error("Kelas tiket belum tersedia.");
-      const official = officialCatalog.get(`${ticketClass.mode}:${ticketClass.name}`);
+      const official = officialCatalog.get(
+        `${ticketClass.mode}:${ticketClass.name}`,
+      );
       if (!official || Number(ticketClass.price) !== official.price)
         throw new Error("Katalog tiket tidak sesuai konfigurasi resmi.");
       if (
         ticketClass.mode === "VENUE" &&
-        Number(ticketClass.capacity) !== Number("capacity" in official ? official.capacity : 0)
+        Number(ticketClass.capacity) !==
+          Number("capacity" in official ? official.capacity : 0)
       )
         throw new Error("Kapasitas tiket tidak sesuai konfigurasi resmi.");
       if (ticketClass.mode === "LIVESTREAM" && !ticketClass.streaming_ready)
         throw new Error("Akses livestream belum tersedia.");
       if (ticketClass.mode === "LIVESTREAM") {
         if (ticketClass.purchase_limit !== null) {
-          const [usage] = await tx`SELECT coalesce(sum(i.quantity),0)::integer AS total FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=${item.classId} AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')`;
-          if (item.quantity + Number(usage.total) > Number(ticketClass.purchase_limit))
+          const [usage] =
+            await tx`SELECT coalesce(sum(i.quantity),0)::integer AS total FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=${item.classId} AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')`;
+          if (
+            item.quantity + Number(usage.total) >
+            Number(ticketClass.purchase_limit)
+          )
             throw new Error("Batas paket livestream sudah tercapai.");
         }
       }
       let ticketIds: string[] = [];
-      if (ticketClass.mode === "VENUE") {
-        const rows =
-          await tx`SELECT id FROM ticket_inventory WHERE class_id=${item.classId} AND status='AVAILABLE' AND is_demo=${demo} ORDER BY id FOR UPDATE SKIP LOCKED LIMIT ${item.quantity}`;
-        ticketIds = rows.map((row) => row.id);
-        if (ticketIds.length !== item.quantity)
-          throw new Error("Stok tiket terverifikasi tidak mencukupi.");
+      if (ticketClass.mode === "VENUE" || !demo) {
+        ticketIds = await reservePdfPool(
+          tx,
+          ticketClass as {
+            pdf_class_id: string | null;
+            pdf_units_per_unit: number | null;
+            venue_admission: boolean | null;
+          },
+          item.quantity,
+          demo,
+        );
       }
       prepared.push({
         classId: item.classId,
@@ -209,7 +337,9 @@ export async function reserve(form: FormData) {
     }
   });
   await setGuestOrderToken(guestToken);
-  redirect(`/orders/${createdOrderId}?access=${encodeURIComponent(guestToken)}`);
+  redirect(
+    `/orders/${createdOrderId}?access=${encodeURIComponent(guestToken)}`,
+  );
 }
 
 export async function simulateDemoPayment(form: FormData) {
@@ -218,16 +348,22 @@ export async function simulateDemoPayment(form: FormData) {
   const tokenHash = await guestOrderTokenHash();
   if (user && !user.is_demo) throw new Error("Akun ini bukan akun demo.");
   const orderId = z.uuid().parse(form.get("orderId"));
-  const outcome = z.enum(["SUCCESS", "FAILED", "CANCELLED"]).parse(form.get("outcome"));
+  const outcome = z
+    .enum(["SUCCESS", "FAILED", "CANCELLED"])
+    .parse(form.get("outcome"));
   const result = await db().begin(async (tx) => {
-    const [order] = await tx`SELECT id,user_id,status,total,expires_at,buyer_phone,buyer_email FROM orders WHERE id=${orderId} AND is_demo=true AND ((${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}) OR (${tokenHash}::text IS NOT NULL AND guest_token_hash=${tokenHash})) FOR UPDATE`;
+    const [order] =
+      await tx`SELECT id,user_id,status,total,expires_at,buyer_phone,buyer_email FROM orders WHERE id=${orderId} AND is_demo=true AND ((${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}) OR (${tokenHash}::text IS NOT NULL AND guest_token_hash=${tokenHash})) FOR UPDATE`;
     if (!order) throw new Error("Pesanan demo tidak ditemukan.");
-    const [existing] = await tx`SELECT outcome FROM demo_payments WHERE order_id=${orderId}`;
+    const [existing] =
+      await tx`SELECT outcome FROM demo_payments WHERE order_id=${orderId}`;
     if (existing) {
-      if (existing.outcome !== outcome) throw new Error("Hasil pembayaran demo sudah ditetapkan.");
+      if (existing.outcome !== outcome)
+        throw new Error("Hasil pembayaran demo sudah ditetapkan.");
       return { expired: false };
     }
-    if (order.status !== "PENDING") throw new Error("Pesanan demo sudah diproses.");
+    if (order.status !== "PENDING")
+      throw new Error("Pesanan demo sudah diproses.");
     if (!reservationIsActive(order.status, order.expires_at)) {
       await tx`UPDATE orders SET status='EXPIRED' WHERE id=${orderId}`;
       await tx`UPDATE ticket_inventory SET status='AVAILABLE' WHERE is_demo=true AND id IN (SELECT a.ticket_id FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id WHERE i.order_id=${orderId})`;
@@ -241,7 +377,8 @@ export async function simulateDemoPayment(form: FormData) {
       await tx`UPDATE orders SET status='CONFIRMED' WHERE id=${orderId}`;
       await tx`UPDATE ticket_inventory SET status='SOLD' WHERE is_demo=true AND id IN (SELECT a.ticket_id FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id WHERE i.order_id=${orderId})`;
       await tx`UPDATE stream_entitlements SET active=true WHERE order_id=${orderId}`;
-      const tickets = await tx`SELECT t.id,c.name FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${orderId}`;
+      const tickets =
+        await tx`SELECT t.id,c.name FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${orderId}`;
       const message = {
         simulated: true,
         title: "Pembayaran demo berhasil",
@@ -252,8 +389,10 @@ export async function simulateDemoPayment(form: FormData) {
         })),
       };
       await tx`INSERT INTO notification_outbox(order_id,kind,status,user_id,recipient,demo_message) VALUES (${orderId},'PAYMENT_CONFIRMED','SIMULATED_DELIVERED',${user?.id ?? null},'DEMO ONLY',${tx.json(message)}) ON CONFLICT(order_id,kind) DO NOTHING`;
-      if (order.buyer_phone) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${orderId},'WHATSAPP','ORDER_FULFILLMENT',${order.buyer_phone},'SIMULATED') ON CONFLICT DO NOTHING`;
-      if (order.buyer_email) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${orderId},'EMAIL','ORDER_FULFILLMENT',${order.buyer_email},'SIMULATED') ON CONFLICT DO NOTHING`;
+      if (order.buyer_phone)
+        await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${orderId},'WHATSAPP','ORDER_FULFILLMENT',${order.buyer_phone},'SIMULATED') ON CONFLICT DO NOTHING`;
+      if (order.buyer_email)
+        await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,status) VALUES (${orderId},'EMAIL','ORDER_FULFILLMENT',${order.buyer_email},'SIMULATED') ON CONFLICT DO NOTHING`;
       await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${orderId},${user?.id ?? null},'PENDING','CONFIRMED')`;
     } else {
       const status = outcome === "FAILED" ? "FAILED" : "CANCELLED";
@@ -266,14 +405,28 @@ export async function simulateDemoPayment(form: FormData) {
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${user?.id ?? null},'DEMO_PAYMENT',${orderId},${tx.json({ outcome, simulated: true })})`;
     return { expired: false };
   });
-  if (result.expired) throw new Error("Reservasi demo sudah kedaluwarsa. Stok telah dipulihkan.");
+  if (result.expired)
+    throw new Error("Reservasi demo sudah kedaluwarsa. Stok telah dipulihkan.");
   redirect(`/orders/${orderId}?payment=${outcome.toLowerCase()}`);
 }
 
-async function storePaymentProof(file: File, source: "orders" | "donations", id: string) {
-  const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+async function storePaymentProof(
+  file: File,
+  source: "orders" | "donations",
+  id: string,
+) {
+  const extension =
+    file.type === "image/png"
+      ? "png"
+      : file.type === "image/webp"
+        ? "webp"
+        : "jpg";
   try {
-    return await putPrivateObject(`payment-proofs/${source}/${id}/${randomBytes(16).toString("hex")}.${extension}`, new Uint8Array(await file.arrayBuffer()), { contentType: file.type });
+    return await putPrivateObject(
+      `payment-proofs/${source}/${id}/${randomBytes(16).toString("hex")}.${extension}`,
+      new Uint8Array(await file.arrayBuffer()),
+      { contentType: file.type },
+    );
   } catch {
     throw new Error("STORAGE_UNAVAILABLE");
   }
@@ -288,22 +441,40 @@ function paymentAccessToken(form: FormData) {
 }
 
 async function paymentProof(form: FormData) {
-  try { return await validatePaymentProof(form.get("proof")); }
-  catch { throw new Error("INVALID_PROOF"); }
+  try {
+    return await validatePaymentProof(form.get("proof"));
+  } catch {
+    throw new Error("INVALID_PROOF");
+  }
 }
 
-async function proofWithFeedback(source: "orders" | "donations", form: FormData) {
+async function proofWithFeedback(
+  source: "orders" | "donations",
+  form: FormData,
+) {
   try {
     if (source === "orders") await submitPaymentProof(form);
     else await submitDonationProof(form);
   } catch (error) {
     unstable_rethrow(error);
-    const id = z.uuid().safeParse(form.get(source === "orders" ? "orderId" : "donationId"));
+    const id = z
+      .uuid()
+      .safeParse(form.get(source === "orders" ? "orderId" : "donationId"));
     if (!id.success) redirect("/");
-    const code = error instanceof Error && ["INVALID_PROOF", "STORAGE_UNAVAILABLE", "PAYMENT_UNAVAILABLE"].includes(error.message)
-      ? error.message : "REQUEST_FAILED";
-    const token = form.getAll("accessToken").length === 1 ? orderAccessToken(form.get("accessToken")) : undefined;
-    redirect(`/${source}/${id.data}?proofError=${code}${token ? `&access=${encodeURIComponent(token)}` : ""}`);
+    const code =
+      error instanceof Error &&
+      ["INVALID_PROOF", "STORAGE_UNAVAILABLE", "PAYMENT_UNAVAILABLE"].includes(
+        error.message,
+      )
+        ? error.message
+        : "REQUEST_FAILED";
+    const token =
+      form.getAll("accessToken").length === 1
+        ? orderAccessToken(form.get("accessToken"))
+        : undefined;
+    redirect(
+      `/${source}/${id.data}?proofError=${code}${token ? `&access=${encodeURIComponent(token)}` : ""}`,
+    );
   }
 }
 
@@ -316,71 +487,120 @@ export async function submitDonationProofWithFeedback(form: FormData) {
 }
 
 export async function submitPaymentProof(form: FormData) {
-  if (demoModeEnabled()) throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
+  if (demoModeEnabled())
+    throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
   const orderId = z.uuid().parse(form.get("orderId"));
   const user = await currentUser();
   const accessToken = paymentAccessToken(form);
-  const tokenHash = accessToken ? tokenDigest(accessToken) : await guestOrderTokenHash();
+  const tokenHash = accessToken
+    ? tokenDigest(accessToken)
+    : await guestOrderTokenHash();
   if (!tokenHash && !user) throw new Error("Akses pesanan tidak valid.");
   const proof = await paymentProof(form);
-  const [owned] = await db()`SELECT id,status,expires_at FROM orders WHERE id=${orderId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}))`;
-  if (!owned || !["PENDING", "PAYMENT_REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("PAYMENT_UNAVAILABLE");
+  const [owned] =
+    await db()`SELECT id,status,expires_at FROM orders WHERE id=${orderId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}))`;
+  if (
+    !owned ||
+    !["PENDING", "PAYMENT_REJECTED"].includes(owned.status) ||
+    new Date(owned.expires_at) <= new Date()
+  )
+    throw new Error("PAYMENT_UNAVAILABLE");
   const blob = await storePaymentProof(proof, "orders", orderId);
   try {
     await db().begin(async (tx) => {
-      const [order] = await tx`SELECT id,status FROM orders WHERE id=${orderId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
-      if (!order || !["PENDING", "PAYMENT_REJECTED"].includes(order.status)) throw new Error("PAYMENT_UNAVAILABLE");
-      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('ORDER',${orderId},${blob.key},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
+      const [order] =
+        await tx`SELECT id,status FROM orders WHERE id=${orderId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
+      if (!order || !["PENDING", "PAYMENT_REJECTED"].includes(order.status))
+        throw new Error("PAYMENT_UNAVAILABLE");
+      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('ORDER',${orderId},${blob.key},${proof.name.slice(0, 180)},${proof.type},${proof.size})`;
       await tx`UPDATE orders SET status='PAYMENT_REVIEW',payment_url=NULL,payment_reference=NULL WHERE id=${orderId}`;
       await tx`INSERT INTO order_status_history(order_id,from_status,to_status) VALUES (${orderId},${order.status},'PAYMENT_REVIEW')`;
     });
   } catch (error) {
-    await cleanupUnreferencedPaymentProof(db, "ORDER", orderId, blob.key, () => deletePrivateObject(blob.key));
+    await cleanupUnreferencedPaymentProof(db, "ORDER", orderId, blob.key, () =>
+      deletePrivateObject(blob.key),
+    );
     throw error;
   }
-  redirect(`/orders/${orderId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);
+  redirect(
+    `/orders/${orderId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`,
+  );
 }
 
 export async function submitDonationProof(form: FormData) {
-  if (demoModeEnabled()) throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
+  if (demoModeEnabled())
+    throw new Error("Unggah bukti tidak tersedia dalam mode demo.");
   const donationId = z.uuid().parse(form.get("donationId"));
   const user = await currentUser();
   const accessToken = paymentAccessToken(form);
-  const tokenHash = accessToken ? tokenDigest(accessToken) : await guestDonationTokenHash();
+  const tokenHash = accessToken
+    ? tokenDigest(accessToken)
+    : await guestDonationTokenHash();
   if (!tokenHash && !user) throw new Error("Akses donasi tidak valid.");
   const proof = await paymentProof(form);
-  const [owned] = await db()`SELECT id,status,expires_at FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}))`;
-  if (!owned || !["PENDING", "REJECTED"].includes(owned.status) || new Date(owned.expires_at) <= new Date()) throw new Error("PAYMENT_UNAVAILABLE");
+  const [owned] =
+    await db()`SELECT id,status,expires_at FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null}))`;
+  if (
+    !owned ||
+    !["PENDING", "REJECTED"].includes(owned.status) ||
+    new Date(owned.expires_at) <= new Date()
+  )
+    throw new Error("PAYMENT_UNAVAILABLE");
   const blob = await storePaymentProof(proof, "donations", donationId);
   try {
     await db().begin(async (tx) => {
-      const [donation] = await tx`SELECT id,status FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
-      if (!donation || !["PENDING", "REJECTED"].includes(donation.status)) throw new Error("PAYMENT_UNAVAILABLE");
-      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('DONATION',${donationId},${blob.key},${proof.name.slice(0,180)},${proof.type},${proof.size})`;
+      const [donation] =
+        await tx`SELECT id,status FROM donations WHERE id=${donationId} AND is_demo=${demoModeEnabled()} AND ((guest_token_hash=${tokenHash} AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) OR (${user?.id ?? null}::uuid IS NOT NULL AND user_id=${user?.id ?? null})) AND expires_at>now() FOR UPDATE`;
+      if (!donation || !["PENDING", "REJECTED"].includes(donation.status))
+        throw new Error("PAYMENT_UNAVAILABLE");
+      await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('DONATION',${donationId},${blob.key},${proof.name.slice(0, 180)},${proof.type},${proof.size})`;
       await tx`UPDATE donations SET status='PENDING' WHERE id=${donationId}`;
     });
   } catch (error) {
-    await cleanupUnreferencedPaymentProof(db, "DONATION", donationId, blob.key, () => deletePrivateObject(blob.key));
+    await cleanupUnreferencedPaymentProof(
+      db,
+      "DONATION",
+      donationId,
+      blob.key,
+      () => deletePrivateObject(blob.key),
+    );
     throw error;
   }
-  redirect(`/donations/${donationId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`);
+  redirect(
+    `/donations/${donationId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`,
+  );
 }
 
 export async function submitDemoDonation(form: FormData) {
   requireDemoMode();
   const user = await currentUser();
   if (user && !user.is_demo) throw new Error("Akun ini bukan akun demo.");
-  const amount = z.coerce.number().int().min(10000).max(100000000).parse(form.get("amount"));
+  const amount = z.coerce
+    .number()
+    .int()
+    .min(10000)
+    .max(100000000)
+    .parse(form.get("amount"));
   const name = z.string().trim().min(2).max(100).parse(form.get("name"));
   const key = z.uuid().parse(form.get("idempotencyKey"));
-  const tier = z.string().trim().min(2).max(100).optional().parse(form.get("tier") || undefined);
+  const tier = z
+    .string()
+    .trim()
+    .min(2)
+    .max(100)
+    .optional()
+    .parse(form.get("tier") || undefined);
   const officialTier = tier
-    ? contributionTiers.find((item) => item.name === tier && item.price === amount)
+    ? contributionTiers.find(
+        (item) => item.name === tier && item.price === amount,
+      )
     : undefined;
   if (tier && !officialTier) throw new Error("Paket kontribusi tidak valid.");
   const reference = `DEMO-DONATION-${key}`;
-  const [campaign] = await db()`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
-  const [donation] = await db()`INSERT INTO donations(campaign_id,user_id,donor_name,amount,contribution_tier,payment_reference,bank_reference,anonymous,status,verified_at,is_demo)
+  const [campaign] =
+    await db()`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
+  const [donation] =
+    await db()`INSERT INTO donations(campaign_id,user_id,donor_name,amount,contribution_tier,payment_reference,bank_reference,anonymous,status,verified_at,is_demo)
     VALUES (${campaign.id},${user?.id ?? null},${name},${amount},${tier ?? null},${reference},${`SIMULATED-${key}`},${form.get("anonymous") === "on"},'VERIFIED',now(),true)
     ON CONFLICT(payment_reference) DO UPDATE SET payment_reference=excluded.payment_reference RETURNING id`;
   redirect(`/donations/${donation.id}?demo=1`);
@@ -390,7 +610,6 @@ export async function releaseExpired() {
   await requireAdmin();
   await expireReservations();
 }
-
 
 export async function cancelOrder(form: FormData) {
   const user = await requireUser();
@@ -414,10 +633,17 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
   const payment = approve ? parseMerchantPayment(form) : null;
   const reason = approve ? null : parseReviewReason(form);
   await db().begin(async (tx) => {
-    const [order] = await tx`SELECT total,status,buyer_phone,buyer_email,created_at,expires_at FROM orders WHERE id=${id} AND is_demo=${demo} FOR UPDATE`;
-    if (!order || order.status !== "PAYMENT_REVIEW") throw new QrisReviewError("ALREADY_REVIEWED");
-    if(payment && payment.paidAt.getTime()<new Date(order.created_at).getTime()-60_000)throw new QrisReviewError("INVALID_TIME");
-    if(payment && payment.paidAt>new Date(order.expires_at))throw new QrisReviewError("LATE_PAYMENT");
+    const [order] =
+      await tx`SELECT total,status,buyer_phone,buyer_email,created_at,expires_at FROM orders WHERE id=${id} AND is_demo=${demo} FOR UPDATE`;
+    if (!order || order.status !== "PAYMENT_REVIEW")
+      throw new QrisReviewError("ALREADY_REVIEWED");
+    if (
+      payment &&
+      payment.paidAt.getTime() < new Date(order.created_at).getTime() - 60_000
+    )
+      throw new QrisReviewError("INVALID_TIME");
+    if (payment && payment.paidAt > new Date(order.expires_at))
+      throw new QrisReviewError("LATE_PAYMENT");
 
     const [claim] = await tx`UPDATE payment_submissions SET
       status=${approve ? "VERIFIED" : "REJECTED"},
@@ -433,41 +659,75 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'REJECT_ORDER_PAYMENT',${id},${tx.json({ reason })})`;
       return;
     }
-    if (Number(order.total) !== payment.receivedAmount) throw new QrisReviewError("AMOUNT_MISMATCH");
+    if (Number(order.total) !== payment.receivedAmount)
+      throw new QrisReviewError("AMOUNT_MISMATCH");
     await tx`INSERT INTO bank_receipts(bank_reference,amount,source_type,source_id,recorded_by,merchant_paid_at)
       VALUES (${payment.bankReference},${payment.receivedAmount},'ORDER',${id},${admin.id},${payment.paidAt})`;
 
-    const items = await tx`SELECT i.id,i.class_id,i.quantity,c.mode FROM order_items i
+    const items =
+      await tx`SELECT i.id,i.class_id,i.quantity,c.mode,c.pdf_class_id,c.pdf_units_per_unit FROM order_items i
       JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id}`;
-    const venue = new Map(items.filter(item => item.mode === "VENUE").map(item =>
-      [item.id, { classId: item.class_id, quantity: Number(item.quantity) }]));
-    const locked = await tx`SELECT a.item_id,t.id AS ticket_id,t.class_id,t.status,t.is_demo FROM ticket_allocations a
+    const venue = new Map(
+      items.map((item) => [
+        item.id,
+        {
+          classId: item.pdf_class_id,
+          quantity:
+            Number(item.quantity) * Number(item.pdf_units_per_unit ?? 0),
+        },
+      ]),
+    );
+    if (items.some((item) => !item.pdf_class_id || !item.pdf_units_per_unit))
+      throw new QrisReviewError("STOCK_CONFLICT");
+    const locked =
+      await tx`SELECT a.item_id,t.id AS ticket_id,t.class_id,t.status,t.is_demo FROM ticket_allocations a
       JOIN order_items i ON i.id=a.item_id JOIN ticket_inventory t ON t.id=a.ticket_id
       WHERE i.order_id=${id} ORDER BY t.id FOR UPDATE OF t`;
     for (const ticket of locked) {
       const item = venue.get(ticket.item_id);
-      if (!item || item.classId !== ticket.class_id || ticket.status !== "RESERVED" || ticket.is_demo !== demo)
+      if (
+        !item ||
+        item.classId !== ticket.class_id ||
+        ticket.status !== "RESERVED" ||
+        ticket.is_demo !== demo
+      )
         throw new QrisReviewError("STOCK_CONFLICT");
       item.quantity--;
     }
-    if (items.length === 0 || [...venue.values()].some(item => item.quantity !== 0))
+    if (
+      items.length === 0 ||
+      [...venue.values()].some((item) => item.quantity !== 0)
+    )
       throw new QrisReviewError("STOCK_CONFLICT");
-    if (locked.length) await tx`UPDATE ticket_inventory SET status='SOLD' WHERE id IN ${tx(locked.map(ticket => ticket.ticket_id))}`;
+    if (locked.length)
+      await tx`UPDATE ticket_inventory SET status='SOLD' WHERE id IN ${tx(locked.map((ticket) => ticket.ticket_id))}`;
     await tx`UPDATE orders SET status='CONFIRMED',paid_at=${payment.paidAt},payment_reference=${payment.bankReference} WHERE id=${id}`;
     await tx`UPDATE stream_entitlements SET active=true WHERE order_id=${id} AND revoked_at IS NULL`;
     await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${admin.id},'PAYMENT_REVIEW','CONFIRMED')`;
-    for (const [channel, recipient] of [["WHATSAPP", order.buyer_phone], ["EMAIL", order.buyer_email]]) {
-      if (recipient) await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},${channel},'ORDER_FULFILLMENT',${recipient}) ON CONFLICT(order_id,channel,kind,recipient) DO NOTHING`;
+    for (const [channel, recipient] of [
+      ["WHATSAPP", order.buyer_phone],
+      ["EMAIL", order.buyer_email],
+    ]) {
+      if (recipient)
+        await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},${channel},'ORDER_FULFILLMENT',${recipient}) ON CONFLICT(order_id,channel,kind,recipient) DO NOTHING`;
     }
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
   });
-  if (payment) after(async () => {
-    await processDeliveryJobs(3, { orderId: id }).catch(() => console.error("Order delivery will retry from outbox"));
-  });
+  if (payment)
+    after(async () => {
+      await processDeliveryJobs(3, { orderId: id }).catch(() =>
+        console.error("Order delivery will retry from outbox"),
+      );
+    });
 }
 
 function parseReviewReason(form: FormData) {
-  const reason = z.string().trim().min(8).max(500).safeParse(form.get("rejectionReason"));
+  const reason = z
+    .string()
+    .trim()
+    .min(8)
+    .max(500)
+    .safeParse(form.get("rejectionReason"));
   if (!reason.success) throw new QrisReviewError("INVALID_REASON");
   return reason.data;
 }
@@ -480,11 +740,20 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
   const payment = approve ? parseMerchantPayment(form) : null;
   const reason = approve ? null : parseReviewReason(form);
   await db().begin(async (tx) => {
-    const [donation] = await tx`SELECT amount,status,created_at,expires_at FROM donations WHERE id=${id} AND is_demo=${demo} FOR UPDATE`;
-    if (!donation || donation.status !== "PENDING") throw new QrisReviewError("ALREADY_REVIEWED");
-    if(payment && payment.paidAt.getTime()<new Date(donation.created_at).getTime()-60_000)throw new QrisReviewError("INVALID_TIME");
-    if(payment && payment.paidAt>new Date(donation.expires_at))throw new QrisReviewError("LATE_PAYMENT");
-    if (payment && Number(donation.amount) !== payment.receivedAmount) throw new QrisReviewError("AMOUNT_MISMATCH");
+    const [donation] =
+      await tx`SELECT amount,status,created_at,expires_at FROM donations WHERE id=${id} AND is_demo=${demo} FOR UPDATE`;
+    if (!donation || donation.status !== "PENDING")
+      throw new QrisReviewError("ALREADY_REVIEWED");
+    if (
+      payment &&
+      payment.paidAt.getTime() <
+        new Date(donation.created_at).getTime() - 60_000
+    )
+      throw new QrisReviewError("INVALID_TIME");
+    if (payment && payment.paidAt > new Date(donation.expires_at))
+      throw new QrisReviewError("LATE_PAYMENT");
+    if (payment && Number(donation.amount) !== payment.receivedAmount)
+      throw new QrisReviewError("AMOUNT_MISMATCH");
 
     const [claim] = await tx`UPDATE payment_submissions SET
       status=${approve ? "VERIFIED" : "REJECTED"},
@@ -505,30 +774,51 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
     await enqueueDonationDelivery(tx, id);
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
   });
-  if (payment) after(async () => {
-    await processDeliveryJobs(3, { donationId: id }).catch(() => console.error("Donation delivery will retry from outbox"));
-  });
+  if (payment)
+    after(async () => {
+      await processDeliveryJobs(3, { donationId: id }).catch(() =>
+        console.error("Donation delivery will retry from outbox"),
+      );
+    });
 }
 
 export async function reviewQrisPayment(_previous: string, form: FormData) {
   const id = z.uuid().safeParse(form.get("sourceId"));
   const source = form.get("sourceType");
   const decision = form.get("decision");
-  if (!id.success || (source !== "ORDER" && source !== "DONATION") ||
-      (decision !== "approve" && decision !== "reject")) return "INVALID_REVIEW";
+  if (
+    !id.success ||
+    (source !== "ORDER" && source !== "DONATION") ||
+    (decision !== "approve" && decision !== "reject")
+  )
+    return "INVALID_REVIEW";
   try {
     if (source === "ORDER") await reviewQrisOrder(form, decision === "approve");
     else await reviewQrisDonation(form, decision === "approve");
   } catch (error) {
     if (error instanceof QrisReviewError) return error.message;
-    if (error && typeof error === "object" && "code" in error && error.code === "23505" &&
-        "constraint_name" in error && ["qris_reference_claims_pkey", "bank_receipts_pkey", "payment_submissions_qris_reference_key"].includes(String(error.constraint_name)))
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "23505" &&
+      "constraint_name" in error &&
+      [
+        "qris_reference_claims_pkey",
+        "bank_receipts_pkey",
+        "payment_submissions_qris_reference_key",
+      ].includes(String(error.constraint_name))
+    )
       return "DUPLICATE_REFERENCE";
     return "INVALID_REVIEW";
   }
   const filter = String(form.get("returnFilters") ?? "").slice(0, 800);
-  const query = transactionFilterQuery(parseTransactionFilters(Object.fromEntries(new URLSearchParams(filter))));
-  redirect("/admin/transactions/" + id.data + "?" + query + "&result=" + decision);
+  const query = transactionFilterQuery(
+    parseTransactionFilters(Object.fromEntries(new URLSearchParams(filter))),
+  );
+  redirect(
+    "/admin/transactions/" + id.data + "?" + query + "&result=" + decision,
+  );
 }
 
 export async function submitDonation(form: FormData) {
@@ -539,38 +829,90 @@ export async function submitDonation(form: FormData) {
     .max(100000000)
     .parse(form.get("amount"));
   const name = z.string().trim().min(2).max(100).parse(form.get("name"));
-  const phone = normalizePhone(z.string().trim().min(8).max(30).parse(form.get("phone")));
-  const email = z.preprocess((value) => value === "" ? undefined : value, z.email().max(254).optional()).parse(form.get("email"));
-  const tier = z.string().trim().min(2).max(100).optional().parse(form.get("tier") || undefined);
+  const phone = normalizePhone(
+    z.string().trim().min(8).max(30).parse(form.get("phone")),
+  );
+  const email = z
+    .preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.email().max(254).optional(),
+    )
+    .parse(form.get("email"));
+  assertUatBuyerContact(phone, email);
+  const tier = z
+    .string()
+    .trim()
+    .min(2)
+    .max(100)
+    .optional()
+    .parse(form.get("tier") || undefined);
   const officialTier = tier
-    ? contributionTiers.find((item) => item.name === tier && item.price === amount)
+    ? contributionTiers.find(
+        (item) => item.name === tier && item.price === amount,
+      )
     : undefined;
   if (tier && !officialTier) throw new Error("Paket kontribusi tidak valid.");
-  const guestToken = form.get("recoveryToken") ? z.string().regex(/^[A-Za-z0-9_-]{43}$/).parse(form.get("recoveryToken")) : newGuestToken();
-  const key=z.uuid().parse(form.get("idempotencyKey"));
-  const requestHash=createHash("sha256").update(JSON.stringify({name,phone,email:email?.toLowerCase()??null,amount,tier,anonymous:form.get("anonymous")==="on"})).digest("hex");
-  await publicActionLimit("donation",phone,form);
-  const [recovered]=await db()`SELECT id,request_hash,guest_token_hash FROM donations WHERE idempotency_key=${key} AND is_demo=false`;
-  if(recovered){
-    if(recovered.request_hash!==requestHash || recovered.guest_token_hash!==tokenDigest(guestToken))throw new Error("REQUEST_CONFLICT");
-    await setGuestDonationToken(guestToken);redirect(`/donations/${recovered.id}?access=${encodeURIComponent(guestToken)}`);
+  const guestToken = form.get("recoveryToken")
+    ? z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{43}$/)
+        .parse(form.get("recoveryToken"))
+    : newGuestToken();
+  const key = z.uuid().parse(form.get("idempotencyKey"));
+  const requestHash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        name,
+        phone,
+        email: email?.toLowerCase() ?? null,
+        amount,
+        tier,
+        anonymous: form.get("anonymous") === "on",
+      }),
+    )
+    .digest("hex");
+  await publicActionLimit("donation", phone, form);
+  const [recovered] =
+    await db()`SELECT id,request_hash,guest_token_hash FROM donations WHERE idempotency_key=${key} AND is_demo=false`;
+  if (recovered) {
+    if (
+      recovered.request_hash !== requestHash ||
+      recovered.guest_token_hash !== tokenDigest(guestToken)
+    )
+      throw new Error("REQUEST_CONFLICT");
+    await setGuestDonationToken(guestToken);
+    redirect(
+      `/donations/${recovered.id}?access=${encodeURIComponent(guestToken)}`,
+    );
   }
-  if(!demoModeEnabled())await requireSalesReady("DONATION");
+  if (!demoModeEnabled()) await requireSalesReady("DONATION");
   const [campaign] =
     await db()`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
   if (!campaign) throw new Error("Program donasi belum dibuka.");
-  const donation=await db().begin(async tx=>{
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${'donation-key:'+key}))`;
-    const [previous]=await tx`SELECT id,request_hash,guest_token_hash FROM donations WHERE idempotency_key=${key} AND is_demo=false`;
-    if(previous){if(previous.request_hash!==requestHash || previous.guest_token_hash!==tokenDigest(guestToken))throw new Error("REQUEST_CONFLICT");return previous;}
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${'donation-buyer:'+phone}))`;
-    const [active]=await tx`SELECT count(*)::int AS total FROM donations WHERE donor_phone=${phone} AND is_demo=false AND status IN ('PENDING','REJECTED') AND expires_at>now()`;
-    if(active.total>=3)throw new Error("ACTIVE_RESERVATION_LIMIT");
-    const [row]=await tx`INSERT INTO donations(campaign_id,idempotency_key,request_hash,donor_name,donor_phone,donor_email,guest_token_hash,amount,contribution_tier,anonymous) VALUES (${campaign.id},${key},${requestHash},${name},${phone},${email?.toLowerCase()??null},${tokenDigest(guestToken)},${amount},${tier??null},${form.get("anonymous")==="on"}) RETURNING id`;
+  const donation = await db().begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${"donation-key:" + key}))`;
+    const [previous] =
+      await tx`SELECT id,request_hash,guest_token_hash FROM donations WHERE idempotency_key=${key} AND is_demo=false`;
+    if (previous) {
+      if (
+        previous.request_hash !== requestHash ||
+        previous.guest_token_hash !== tokenDigest(guestToken)
+      )
+        throw new Error("REQUEST_CONFLICT");
+      return previous;
+    }
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${"donation-buyer:" + phone}))`;
+    const [active] =
+      await tx`SELECT count(*)::int AS total FROM donations WHERE donor_phone=${phone} AND is_demo=false AND status IN ('PENDING','REJECTED') AND expires_at>now()`;
+    if (active.total >= 3) throw new Error("ACTIVE_RESERVATION_LIMIT");
+    const [row] =
+      await tx`INSERT INTO donations(campaign_id,idempotency_key,request_hash,donor_name,donor_phone,donor_email,guest_token_hash,amount,contribution_tier,anonymous) VALUES (${campaign.id},${key},${requestHash},${name},${phone},${email?.toLowerCase() ?? null},${tokenDigest(guestToken)},${amount},${tier ?? null},${form.get("anonymous") === "on"}) RETURNING id`;
     return row;
   });
   await setGuestDonationToken(guestToken);
-  redirect(`/donations/${donation.id}?access=${encodeURIComponent(guestToken)}`);
+  redirect(
+    `/donations/${donation.id}?access=${encodeURIComponent(guestToken)}`,
+  );
 }
 
 export async function verifyTicket(form: FormData) {
@@ -596,9 +938,9 @@ export async function setTicketSale(form: FormData) {
   const admin = await requireAdmin();
   const id = z.uuid().parse(form.get("classId"));
   const enabled = form.get("enabled") === "true";
-  if(enabled && !demoModeEnabled()){
-    const [target]=await db()`SELECT mode FROM ticket_classes WHERE id=${id}`;
-    if(!target)throw new Error("Kelas tiket tidak ditemukan.");
+  if (enabled && !demoModeEnabled()) {
+    const [target] = await db()`SELECT mode FROM ticket_classes WHERE id=${id}`;
+    if (!target) throw new Error("Kelas tiket tidak ditemukan.");
     await requireSalesReady(target.mode);
   }
   await db().begin(async (tx) => {

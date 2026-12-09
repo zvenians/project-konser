@@ -7,13 +7,20 @@ import { PaymentSuccess, type BuyerTicket } from "@/components/payment-success";
 import { QrisPayment } from "@/components/qris-payment";
 import { isUatMode } from "@/lib/uat-policy";
 import { reconcileUatDeliveries } from "@/lib/uat-delivery-reconciliation";
-import { simulateDemoPayment, submitPaymentProofWithFeedback } from "@/app/actions";
+import {
+  simulateDemoPayment,
+  submitPaymentProofWithFeedback,
+} from "@/app/actions";
 import { paymentProofError } from "@/lib/buyer-access";
 import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { guestOrderTokenHash } from "@/lib/guest";
-import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
+import {
+  guestAccessMatches,
+  orderAccessHash,
+  orderAccessToken,
+} from "@/lib/buyer-order";
 import { formatRupiah } from "@/lib/locale-format";
 import { getLocale } from "@/lib/i18n";
 import { deliveryStatus } from "@/lib/delivery-labels";
@@ -30,7 +37,10 @@ export default async function OrderPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ access?: string | string[]; proofError?: string | string[] }>;
+  searchParams: Promise<{
+    access?: string | string[];
+    proofError?: string | string[];
+  }>;
 }) {
   const parsed = z.uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
@@ -55,20 +65,19 @@ export default async function OrderPage({
   if (!order) notFound();
   if (isUatMode()) await reconcileUatDeliveries().catch(() => undefined);
 
-  const trackedToken =
-    guestAccessMatches(order, accessHash)
-      ? accessToken
-      : undefined;
+  const trackedToken = guestAccessMatches(order, accessHash)
+    ? accessToken
+    : undefined;
   const accessQuery = trackedToken
     ? `?access=${encodeURIComponent(trackedToken)}`
     : "";
   const [items, deliveries, tickets, submissions] = await Promise.all([
-    db()`SELECT c.name,c.mode,i.quantity,i.unit_price FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id} ORDER BY c.mode,c.name`,
+    db()`SELECT c.name,c.mode,c.pdf_units_per_unit,i.quantity,i.unit_price FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id} ORDER BY c.mode,c.name`,
     db()`SELECT DISTINCT ON (channel) channel,status FROM delivery_jobs
       WHERE order_id=${id} AND kind='ORDER_FULFILLMENT'
       ORDER BY channel,created_at DESC,id DESC`,
     db()`SELECT t.id,c.name FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id
-      WHERE i.order_id=${id} AND t.status='SOLD' AND t.is_demo=${demo} AND c.mode='VENUE' ORDER BY c.name,t.id`,
+      WHERE i.order_id=${id} AND t.status='SOLD' AND t.is_demo=${demo} AND c.pdf_class_id=t.class_id ORDER BY c.name,t.id`,
     db()`SELECT status,rejection_reason,submitted_at,reviewed_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=${id} ORDER BY submitted_at DESC,id DESC LIMIT 1`,
   ]);
 
@@ -84,8 +93,14 @@ export default async function OrderPage({
   const watchDelivery =
     confirmed &&
     (deliveries.length === 0 ||
-      tickets.length < items.filter((item) => item.mode === "VENUE")
-        .reduce((sum, item) => sum + Number(item.quantity), 0) ||
+      tickets.length <
+        items
+          .filter((item) => item.pdf_units_per_unit)
+          .reduce(
+            (sum, item) =>
+              sum + Number(item.quantity) * Number(item.pdf_units_per_unit),
+            0,
+          ) ||
       deliveries.some((entry) =>
         ["PENDING", "PROCESSING", "SENT"].includes(entry.status),
       ));
@@ -110,22 +125,24 @@ export default async function OrderPage({
       ? "Payment verified"
       : "Pembayaran terverifikasi"
     : order.status === "REFUNDED"
-      ? (en ? "Payment refunded" : "Pembayaran dikembalikan")
-    : closed
       ? en
-        ? "Reservation closed"
-        : "Reservasi ditutup"
-      : reviewing
+        ? "Payment refunded"
+        : "Pembayaran dikembalikan"
+      : closed
         ? en
-          ? "Payment under review"
-          : "Pembayaran sedang diverifikasi"
-        : rejected
+          ? "Reservation closed"
+          : "Reservasi ditutup"
+        : reviewing
           ? en
-            ? "Payment proof rejected"
-            : "Bukti pembayaran ditolak"
-          : en
-            ? "Pay with QRIS"
-            : "Bayar dengan QRIS";
+            ? "Payment under review"
+            : "Pembayaran sedang diverifikasi"
+          : rejected
+            ? en
+              ? "Payment proof rejected"
+              : "Bukti pembayaran ditolak"
+            : en
+              ? "Pay with QRIS"
+              : "Bayar dengan QRIS";
   const maskedPhone = String(order.buyer_phone ?? "").replace(
     /(^\+\d{3})\d+(\d{3})$/,
     "$1••••$2",
@@ -137,11 +154,13 @@ export default async function OrderPage({
 
   return (
     <main className="order-confirmation event-container">
-      {(reviewing || confirmed) && <StatusRefresh
-        locale={locale}
-        key={`${id}:${order.status}:${watchDelivery}`}
-        settled={confirmed && !watchDelivery}
-      />}
+      {(reviewing || confirmed) && (
+        <StatusRefresh
+          locale={locale}
+          key={`${id}:${order.status}:${watchDelivery}`}
+          settled={confirmed && !watchDelivery}
+        />
+      )}
       <Link className="back-link" href="/">
         {en ? "Home" : "Beranda"}
       </Link>
@@ -279,7 +298,11 @@ export default async function OrderPage({
         </div>
       ) : (
         <>
-          <QrisPayment amount={Number(order.total)} locale={locale} testMode={isUatMode()} />
+          <QrisPayment
+            amount={Number(order.total)}
+            locale={locale}
+            testMode={isUatMode()}
+          />
           <section className="proof-upload-panel">
             {rejected && submission?.rejection_reason && (
               <p className="payment-status rejected" role="alert">
@@ -300,7 +323,11 @@ export default async function OrderPage({
                 ? "JPG, PNG, or WebP · Up to 4 MB"
                 : "JPG, PNG, atau WebP · Maksimal 4 MB"}
             </p>
-            {proofError && <p className="payment-status rejected" role="alert">{proofError}</p>}
+            {proofError && (
+              <p className="payment-status rejected" role="alert">
+                {proofError}
+              </p>
+            )}
             <form action={submitPaymentProofWithFeedback}>
               <input type="hidden" name="orderId" value={id} />
               {trackedToken && (

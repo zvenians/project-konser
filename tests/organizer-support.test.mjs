@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { eventContent, eventOrganizer } from "../lib/event-content.ts";
 import {
   organizerSupport,
   organizerSupportMessages,
@@ -34,7 +35,9 @@ function load(file, imports) {
   }, exports);
   return exports;
 }
+const { SocialIcon } = load("components/social-icon.tsx", {});
 const { OrganizerSupport } = load("components/organizer-support.tsx", {
+  "@/components/social-icon": { SocialIcon },
   "@/lib/organizer-support": { organizerSupport, organizerSupportMessages },
 });
 
@@ -87,6 +90,12 @@ async function homepage({
   donationReady = true,
   saleEnabled = true,
   available = 1,
+  streamAvailable = 1,
+  streamMapped = true,
+  streamLimit = null,
+  streamReserved = 0,
+  streamingReady = true,
+  streamSaleEnabled = true,
   demo = false,
 }) {
   const checks = [];
@@ -96,15 +105,23 @@ async function homepage({
       id: c.name,
       mode: "VENUE",
       sale_enabled: saleEnabled,
-      venue_available: available,
+      pdf_class_id: c.name,
+      pdf_units_per_unit: 1,
+      venue_admission: true,
+      inventory_available: available,
     })),
     ...livestreamPackages.map((c) => ({
       ...c,
       id: c.name,
       mode: "LIVESTREAM",
-      sale_enabled: true,
-      streaming_ready: true,
-      purchase_limit: null,
+      sale_enabled: streamSaleEnabled,
+      streaming_ready: streamingReady,
+      pdf_class_id: streamMapped ? "REGULER" : null,
+      pdf_units_per_unit: streamMapped ? 1 : null,
+      venue_admission: streamMapped ? false : null,
+      inventory_available: streamAvailable,
+      purchase_limit: streamLimit,
+      stream_reserved: streamReserved,
     })),
   ];
   const page = load("app/page.tsx", {
@@ -120,6 +137,8 @@ async function homepage({
     "@/components/share-button": { ShareButton: "span" },
     "@/components/event-motion": { EventMotion: "span" },
     "@/components/organizer-support": { OrganizerSupport },
+    "@/components/social-icon": { SocialIcon },
+    "@/lib/event-content": { eventContent },
     "@/lib/organizer-support": { organizerSupport },
     "@/lib/event": {
       event,
@@ -211,6 +230,36 @@ test("closed donations have no purchase links; ready and demo donations retain l
   }
 });
 
+test("homepage livestream availability is bounded by shared PDF stock and optional sale limit", async () => {
+  for (const locale of ["id", "en"]) {
+    for (const [state, expected, active] of [
+      [{ streamMapped: false, streamAvailable: 77 }, 0, false],
+      [{ streamAvailable: 0 }, 0, false],
+      [{ streamAvailable: 3 }, 3, true],
+      [{ streamAvailable: 3, streamLimit: 10 }, 3, true],
+      [{ streamAvailable: 3, streamLimit: 2 }, 2, true],
+      [{ streamAvailable: 3, streamLimit: 2, streamReserved: 2 }, 0, false],
+      [{ streamAvailable: 3, streamLimit: 2, streamReserved: 5 }, 0, false],
+      [{ streamAvailable: 3, streamingReady: false }, 3, false],
+      [{ streamAvailable: 3, streamSaleEnabled: false }, 3, false],
+    ]) {
+      const { tree } = await homepage({ locale, ...state });
+      const streams = tree.filter((n) => n.type === TicketPicker)[1].props
+        .options;
+      assert.ok(streams.every((option) => option.available === expected));
+      assert.ok(streams.every((option) => option.active === active));
+    }
+  }
+  const source = readFileSync(
+    new URL("../app/page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id/,
+  );
+});
+
 test("home and checkout include shared support; accessibility remains a separate pending topic", async () => {
   for (const locale of ["id", "en"]) {
     const { tree } = await homepage({ locale });
@@ -232,4 +281,49 @@ test("home and checkout include shared support; accessibility remains a separate
     "utf8",
   );
   assert.match(checkout, /<OrganizerSupport locale=\{locale\}/);
+});
+
+test("homepage renders the official narrative in exactly three paragraphs and preserves official channel URLs", async () => {
+  assert.deepEqual(eventContent.id.about, [
+    "Symphony of Faith merupakan konser rohani yang diselenggarakan sebagai bentuk pelayanan dan ungkapan syukur kepada Tuhan, sekaligus menjadi sarana penggalangan dana untuk mendukung pembangunan Gereja Masehi Advent Hari Ketujuh Jemaat Firdaus Sumbul.",
+    "Melalui alunan musik, pujian, dan lagu-lagu rohani, acara ini mengajak setiap orang untuk memuliakan Tuhan serta mengambil bagian dalam mewujudkan pembangunan rumah ibadah yang lebih baik.",
+    "Mari menjadi bagian dari Symphony of Faith dan dukung pembangunan Gereja Firdaus Sumbul!",
+  ]);
+  assert.equal(
+    eventContent.id.headline,
+    "Bersama dalam pujian, bersatu dalam pelayanan, dan bergandengan tangan membangun rumah Tuhan.",
+  );
+  assert.equal(event.organizer, eventOrganizer);
+  for (const locale of ["id", "en"]) {
+    const { tree } = await homepage({ locale });
+    const narrative = tree.find(
+      (n) => n.props?.className === "event-narrative",
+    );
+    assert.deepEqual(
+      nodes(narrative)
+        .filter((n) => n.type === "p")
+        .map((n) => n.props.children),
+      eventContent[locale].about,
+    );
+    assert.equal(
+      tree.find((n) => n.props?.className === "event-manifesto").props
+        .children[0].props.children,
+      eventContent[locale].headline,
+    );
+    for (const platform of ["instagram", "facebook", "tiktok", "whatsapp"]) {
+      const icon = SocialIcon({ platform });
+      const html = renderToStaticMarkup(icon);
+      assert.match(html, /aria-hidden="true"/);
+      assert.match(html, /viewBox="0 0 24 24"/);
+      assert.ok(icon.props.children.props.d.length > 100);
+      const links = tree.filter(
+        (n) => n.type === "a" && n.props.href === event[platform],
+      );
+      assert.ok(
+        links.length >= 2,
+        `${platform} must appear in official channels and footer`,
+      );
+      assert.ok(links.every((n) => n.props.rel === "noopener noreferrer"));
+    }
+  }
 });

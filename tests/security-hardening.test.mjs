@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import ts from "typescript";
 import { z } from "zod";
 
@@ -10,12 +10,20 @@ async function load(relativePath, dependencies = {}) {
   const source = await readFile(new URL(relativePath, import.meta.url), "utf8");
   const slot = `securityTest${load.sequence++}`;
   globalThis[slot] = dependencies;
-  const code = `const {${Object.keys(dependencies).join(",")}} = globalThis.${slot};\n` +
+  const code =
+    `const {${Object.keys(dependencies).join(",")}} = globalThis.${slot};\n` +
     source.replace(/^import\s[\s\S]*?;\r?\n/gm, "");
   try {
-    return await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(code, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    }).outputText).toString("base64")}`);
+    return await import(
+      `data:text/javascript;base64,${Buffer.from(
+        ts.transpileModule(code, {
+          compilerOptions: {
+            module: ts.ModuleKind.ESNext,
+            target: ts.ScriptTarget.ES2022,
+          },
+        }).outputText,
+      ).toString("base64")}`
+    );
   } finally {
     delete globalThis[slot];
   }
@@ -26,9 +34,20 @@ test("persistent limiter stores only an unambiguous digest and uses an atomic ca
   const calls = [];
   let rows = [{ attempts: 1 }];
   const { consumeRateLimit } = await load("../lib/security-rate-limit.ts", {
-    createHash, db: () => async (sql, ...values) => { calls.push({ sql: sql.join("?"), values }); return rows; },
+    createHash,
+    db:
+      () =>
+      async (sql, ...values) => {
+        calls.push({ sql: sql.join("?"), values });
+        return rows;
+      },
   });
-  const input = { scope: "otp", keys: ["person@example.test", "192.0.2.1"], limit: 10, windowSeconds: 900 };
+  const input = {
+    scope: "otp",
+    keys: ["person@example.test", "192.0.2.1"],
+    limit: 10,
+    windowSeconds: 900,
+  };
   assert.equal(await consumeRateLimit(input), true);
   rows = [];
   assert.equal(await consumeRateLimit(input), false);
@@ -37,7 +56,10 @@ test("persistent limiter stores only an unambiguous digest and uses an atomic ca
   assert.equal(values[0], calls[1].values[0]);
   assert.doesNotMatch(JSON.stringify(calls), /person@example|192\.0\.2\.1/);
   assert.match(sql, /ON CONFLICT\(key_hash\) DO UPDATE/);
-  assert.match(sql, /WHERE security_rate_limits\.expires_at<=now\(\) OR security_rate_limits\.attempts</);
+  assert.match(
+    sql,
+    /WHERE security_rate_limits\.expires_at<=now\(\) OR security_rate_limits\.attempts</,
+  );
   assert.match(sql, /ELSE security_rate_limits\.expires_at END/);
   await consumeRateLimit({ ...input, scope: "login" });
   await consumeRateLimit({ ...input, keys: ["person@example.test,192.0.2.1"] });
@@ -48,11 +70,25 @@ test("persistent limiter stores only an unambiguous digest and uses an atomic ca
 test("limiter rejects invalid bounds and propagates DB failure without allowing traffic", async () => {
   let queries = 0;
   const { consumeRateLimit } = await load("../lib/security-rate-limit.ts", {
-    createHash, db: () => async () => { queries++; throw new Error("DB unavailable"); },
+    createHash,
+    db: () => async () => {
+      queries++;
+      throw new Error("DB unavailable");
+    },
   });
   const input = { scope: "test", keys: [], limit: 2, windowSeconds: 60 };
-  for (const change of [{ limit: 0 }, { limit: 1.5 }, { windowSeconds: 0 }, { windowSeconds: Infinity }, { scope: "" }, { keys: ["a".repeat(1025)] }]) {
-    await assert.rejects(consumeRateLimit({ ...input, ...change }), /Invalid rate limit/);
+  for (const change of [
+    { limit: 0 },
+    { limit: 1.5 },
+    { windowSeconds: 0 },
+    { windowSeconds: Infinity },
+    { scope: "" },
+    { keys: ["a".repeat(1025)] },
+  ]) {
+    await assert.rejects(
+      consumeRateLimit({ ...input, ...change }),
+      /Invalid rate limit/,
+    );
   }
   assert.equal(queries, 0);
   await assert.rejects(consumeRateLimit(input), /DB unavailable/);
@@ -63,11 +99,18 @@ test("login helper independently consumes global, IP and normalized destination 
   let blockedScope;
   const { consumeLoginRateLimits } = await load("../lib/auth.ts", {
     createHash,
-    headers: async () => new Headers({ "x-forwarded-for": "192.0.2.1, 10.0.0.1" }),
-    consumeRateLimit: async (input) => { calls.push(input); return input.scope !== blockedScope; },
+    headers: async () =>
+      new Headers({ "x-forwarded-for": "192.0.2.1, 10.0.0.1" }),
+    consumeRateLimit: async (input) => {
+      calls.push(input);
+      return input.scope !== blockedScope;
+    },
   });
   assert.equal(await consumeLoginRateLimits(" STAFF@EXAMPLE.TEST "), true);
-  assert.deepEqual(calls.map(({ keys }) => keys), [[], ["192.0.2.1"], ["staff@example.test"]]);
+  assert.deepEqual(
+    calls.map(({ keys }) => keys),
+    [[], ["192.0.2.1"], ["staff@example.test"]],
+  );
   blockedScope = "login-global";
   calls.length = 0;
   assert.equal(await consumeLoginRateLimits("other@example.test"), false);
@@ -78,11 +121,22 @@ test("staff login throttles before credential lookup and password work", async (
   let databaseCalls = 0;
   const destinations = [];
   const { staffLogin } = await load("../app/admin/login/actions.ts", {
-    z, demoModeEnabled: () => false,
-    redirect: (location) => { throw new Error(location); },
-    consumeLoginRateLimits: async (destination) => { destinations.push(destination); return false; },
-    db: () => { databaseCalls++; throw new Error("Must not query credentials"); },
-    compare: () => { throw new Error("Must not compare passwords"); },
+    z,
+    demoModeEnabled: () => false,
+    redirect: (location) => {
+      throw new Error(location);
+    },
+    consumeLoginRateLimits: async (destination) => {
+      destinations.push(destination);
+      return false;
+    },
+    db: () => {
+      databaseCalls++;
+      throw new Error("Must not query credentials");
+    },
+    compare: () => {
+      throw new Error("Must not compare passwords");
+    },
   });
   const form = new FormData();
   form.set("email", "STAFF@example.test");
@@ -96,12 +150,22 @@ test("OTP request and verification stop before DB and bcrypt when budgets are ex
   let databaseCalls = 0;
   const calls = [];
   const { requestClaim, verifyClaim } = await load("../lib/claim-actions.ts", {
-    z, demoModeEnabled: () => false,
+    z,
+    isUatMode: () => false,
+    demoModeEnabled: () => false,
     tokenDigest: (value) => createHash("sha256").update(value).digest("hex"),
     headers: async () => new Headers({ "x-forwarded-for": "192.0.2.1" }),
-    consumeRateLimit: async (input) => { calls.push(input); return !input.scope.endsWith("destination"); },
-    redirect: (location) => { throw new Error(location); },
-    db: () => { databaseCalls++; throw new Error("Must not query OTPs"); },
+    consumeRateLimit: async (input) => {
+      calls.push(input);
+      return !input.scope.endsWith("destination");
+    },
+    redirect: (location) => {
+      throw new Error(location);
+    },
+    db: () => {
+      databaseCalls++;
+      throw new Error("Must not query OTPs");
+    },
   });
   const form = new FormData();
   form.set("channel", "EMAIL");
@@ -110,55 +174,125 @@ test("OTP request and verification stop before DB and bcrypt when budgets are ex
   form.set("code", "123456");
   await assert.rejects(requestClaim(form), /\/livestream\?otp=1/);
   await assert.rejects(verifyClaim(form), /invalid=1/);
-  assert.deepEqual(calls.map(({ keys }) => keys), [[], ["192.0.2.1"], ["person@example.test"], [], ["192.0.2.1"], ["person@example.test"]]);
+  assert.deepEqual(
+    calls.map(({ keys }) => keys),
+    [
+      [],
+      ["192.0.2.1"],
+      ["person@example.test"],
+      [],
+      ["192.0.2.1"],
+      ["person@example.test"],
+    ],
+  );
   assert.equal(databaseCalls, 0);
 });
 
-async function checkIn({ role = "CHECK_IN", demo = false, authorized = true, allowed = true, open = true, existing = false } = {}) {
+async function checkIn({
+  role = "CHECK_IN",
+  demo = false,
+  authorized = true,
+  allowed = true,
+  open = true,
+  existing = false,
+} = {}) {
   const queries = [];
   const tx = async (sql) => {
     const query = sql.join("?");
     queries.push(query);
-    if (query.includes("SELECT t.id")) return [{ id: "ticket", status: "SOLD", order_status: "CONFIRMED", mode: "VENUE", admission_open: open }];
-    if (query.includes("SELECT checked_in_at")) return existing ? [{ checked_in_at: new Date() }] : [];
+    if (query.includes("SELECT t.id"))
+      return [
+        {
+          id: "ticket",
+          status: "SOLD",
+          order_status: "CONFIRMED",
+          mode: "VENUE",
+          venue_admission: true,
+          admission_open: open,
+        },
+      ];
+    if (query.includes("SELECT checked_in_at"))
+      return existing ? [{ checked_in_at: new Date() }] : [];
     return [];
   };
   tx.json = (value) => value;
   const route = await load("../app/api/admin/check-in/route.ts", {
-    NextResponse: Response, z,
-    requireCheckIn: async () => { if (!authorized) throw new Error("Denied"); return { id: "staff", role }; },
+    randomUUID,
+    NextResponse: Response,
+    z,
+    requireCheckIn: async () => {
+      if (!authorized) throw new Error("Denied");
+      return { id: "staff", role };
+    },
     demoModeEnabled: () => demo,
     consumeRateLimit: async () => allowed,
     db: () => ({ begin: (callback) => callback(tx) }),
   });
   return { ...route, queries };
 }
-const request = (body, headers = {}) => new Request("https://example.test/api/admin/check-in", {
-  method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers,
-});
+const request = (body, headers = {}) =>
+  new Request("https://example.test/api/admin/check-in", {
+    method: "POST",
+    body: typeof body === "string" ? body : JSON.stringify(body),
+    headers,
+  });
 
 test("check-in bounds actual bytes even without content length, rejects invalid JSON and retains authorization", async () => {
   const { POST, queries } = await checkIn();
   assert.equal((await POST(request("x".repeat(2049)))).status, 413);
-  assert.equal((await POST(request({ barcode: "valid" }, { "content-length": "999999" })) ).status, 413);
+  assert.equal(
+    (await POST(request({ barcode: "valid" }, { "content-length": "999999" })))
+      .status,
+    413,
+  );
   assert.equal((await POST(request("{"))).status, 400);
-  assert.equal((await POST(request({ barcode: "valid", extra: true }))).status, 400);
+  assert.equal(
+    (await POST(request({ barcode: "valid", extra: true }))).status,
+    400,
+  );
   assert.equal(queries.length, 0);
-  assert.equal((await (await checkIn({ authorized: false })).POST(request({ barcode: "valid" }))).status, 403);
-  assert.equal((await (await checkIn({ allowed: false })).POST(request({ barcode: "valid" }))).status, 429);
+  assert.equal(
+    (
+      await (
+        await checkIn({ authorized: false })
+      ).POST(request({ barcode: "valid" }))
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await (
+        await checkIn({ allowed: false })
+      ).POST(request({ barcode: "valid" }))
+    ).status,
+    429,
+  );
 });
 
 test("check-in gates admission by independent window and keeps duplicate admission blocked", async () => {
   const closed = await checkIn({ open: false });
   const response = await closed.POST(request({ barcode: "valid" }));
   assert.equal((await response.json()).code, "CHECK_IN_CLOSED");
-  assert.ok(closed.queries.every((query) => !query.includes("INSERT INTO ticket_checkins")));
+  assert.ok(
+    closed.queries.every(
+      (query) => !query.includes("INSERT INTO ticket_checkins"),
+    ),
+  );
   const live = await checkIn();
   assert.equal((await live.POST(request({ barcode: "valid" }))).status, 200);
-  assert.ok(live.queries.some((query) => query.includes("now()>=e.checkin_opens_at AND now()<e.checkin_closes_at")));
-  assert.ok(live.queries.some((query) => query.includes("INSERT INTO ticket_checkins")));
+  assert.ok(
+    live.queries.some((query) =>
+      query.includes("now()>=e.checkin_opens_at AND now()<e.checkin_closes_at"),
+    ),
+  );
+  assert.ok(
+    live.queries.some((query) => query.includes("INSERT INTO ticket_checkins")),
+  );
   const duplicate = await checkIn({ existing: true });
-  assert.equal((await duplicate.POST(request({ barcode: "valid" }))).status, 409);
+  assert.equal(
+    (await duplicate.POST(request({ barcode: "valid" }))).status,
+    409,
+  );
 });
 
 test("rehearsal is admin-only, demo-only, does not consume admission, and demo production is refused", async () => {
@@ -168,24 +302,52 @@ test("rehearsal is admin-only, demo-only, does not consume admission, and demo p
     process.env.NODE_ENV = "test";
     delete process.env.VERCEL_ENV;
     for (const options of [{ demo: true }, { role: "ADMIN" }]) {
-      assert.equal((await (await checkIn(options)).POST(request({ barcode: "valid", rehearsal: true }))).status, 403);
+      assert.equal(
+        (
+          await (
+            await checkIn(options)
+          ).POST(request({ barcode: "valid", rehearsal: true }))
+        ).status,
+        403,
+      );
     }
     const rehearsal = await checkIn({ demo: true, role: "ADMIN", open: false });
-    assert.equal((await (await rehearsal.POST(request({ barcode: "valid", rehearsal: true }))).json()).code, "REHEARSAL");
-    assert.ok(rehearsal.queries.some((query) => query.includes("CHECK_IN_REHEARSAL")));
-    assert.ok(rehearsal.queries.every((query) => !query.includes("INSERT INTO ticket_checkins")));
+    assert.equal(
+      (
+        await (
+          await rehearsal.POST(request({ barcode: "valid", rehearsal: true }))
+        ).json()
+      ).code,
+      "REHEARSAL",
+    );
+    assert.ok(
+      rehearsal.queries.some((query) => query.includes("CHECK_IN_REHEARSAL")),
+    );
+    assert.ok(
+      rehearsal.queries.every(
+        (query) => !query.includes("INSERT INTO ticket_checkins"),
+      ),
+    );
     process.env.VERCEL_ENV = "production";
-    assert.equal((await rehearsal.POST(request({ barcode: "valid", rehearsal: true }))).status, 403);
+    assert.equal(
+      (await rehearsal.POST(request({ barcode: "valid", rehearsal: true })))
+        .status,
+      403,
+    );
   } finally {
-    if (originalNode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = originalNode;
-    if (originalVercel === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = originalVercel;
+    if (originalNode === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNode;
+    if (originalVercel === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalVercel;
   }
 });
 
 test("production headers retain Next/Motion and stream embeds while blocking framing and indexing private paths", async () => {
   const { default: config } = await load("../next.config.ts");
   const rules = await config.headers();
-  const headers = Object.fromEntries(rules[0].headers.map(({ key, value }) => [key, value]));
+  const headers = Object.fromEntries(
+    rules[0].headers.map(({ key, value }) => [key, value]),
+  );
   assert.equal(headers["X-Frame-Options"], "DENY");
   assert.equal(headers["X-Content-Type-Options"], "nosniff");
   assert.equal(headers["Referrer-Policy"], "same-origin");
@@ -193,9 +355,31 @@ test("production headers retain Next/Motion and stream embeds while blocking fra
   assert.match(csp, /script-src 'self' 'unsafe-inline'/);
   assert.match(csp, /style-src 'self' 'unsafe-inline'/);
   assert.match(csp, /frame-ancestors 'none'/);
-  assert.match(csp, /https:\/\/www.youtube-nocookie.com https:\/\/www.youtube.com https:\/\/\*.cloudflarestream.com/);
+  assert.match(
+    csp,
+    /https:\/\/www.youtube-nocookie.com https:\/\/www.youtube.com https:\/\/\*.cloudflarestream.com/,
+  );
   assert.doesNotMatch(csp, /unsafe-eval/);
-  for (const route of ["admin", "account", "checkout", "claim-ticket", "livestream", "orders", "donations", "tickets", "login"]) {
-    assert.ok(rules.some((rule) => rule.source === `/${route}/:path*` && rule.headers.some(({ key, value }) => key === "X-Robots-Tag" && value === "noindex, nofollow")));
+  for (const route of [
+    "admin",
+    "account",
+    "checkout",
+    "claim-ticket",
+    "livestream",
+    "orders",
+    "donations",
+    "tickets",
+    "login",
+  ]) {
+    assert.ok(
+      rules.some(
+        (rule) =>
+          rule.source === `/${route}/:path*` &&
+          rule.headers.some(
+            ({ key, value }) =>
+              key === "X-Robots-Tag" && value === "noindex, nofollow",
+          ),
+      ),
+    );
   }
 });

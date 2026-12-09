@@ -161,8 +161,8 @@ export function CheckoutCart({
         </div>
         <p>
           {locale === "id"
-            ? "Harga akhir diverifikasi ulang oleh server. Pembayaran menggunakan QRIS statis dan dicocokkan dengan riwayat merchant."
-            : "The server rechecks the final price. Payment uses the static QRIS and is matched against the merchant history."}
+            ? "Bayar dengan QRIS sesuai total pesanan, lalu unggah bukti pembayaran untuk diperiksa panitia."
+            : "Pay with QRIS using the exact order total, then upload your payment proof for the organizer to review."}
         </p>
         {stale && (
           <p className="checkout-warning">

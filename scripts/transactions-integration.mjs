@@ -20,6 +20,11 @@ const staffIds = [];
 const references = [];
 const klass =
   await sql`SELECT DISTINCT ON (mode) id,event_id,mode FROM ticket_classes ORDER BY mode, id`;
+const streamClass = klass.find((c) => c.mode === "LIVESTREAM");
+const venueClass = klass.find((c) => c.mode === "VENUE");
+const [originalMapping] =
+  await sql`SELECT pdf_class_id,pdf_units_per_unit,venue_admission FROM ticket_classes WHERE id=${streamClass.id}`;
+await sql`UPDATE ticket_classes SET pdf_class_id=${venueClass.id},pdf_units_per_unit=1,venue_admission=false WHERE id=${streamClass.id}`;
 const campaign = (await sql`SELECT id FROM donation_campaigns LIMIT 1`)[0];
 
 async function staff(role) {
@@ -54,11 +59,11 @@ async function testOrder(label, modes, allocate = true) {
     const [item] =
       await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price)
       VALUES (${row.id},${c.id},1,${150000 / modes.length}) RETURNING id`;
-    if (mode === "VENUE" && allocate) {
+    if (allocate) {
       const key = randomUUID();
       const [ticket] =
         await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status)
-        VALUES (${c.id},${key},${key},${key},'RESERVED') RETURNING id`;
+        VALUES (${venueClass.id},${key},${key},${key},'RESERVED') RETURNING id`;
       ticketIds.push(ticket.id);
       await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
     }
@@ -85,15 +90,23 @@ const query = new URLSearchParams({
 });
 const detail = (t) => app.origin + list + "/" + t.id + "?" + query;
 async function fillApproval(page, reference, amount = "150000") {
-  const merchantTime = new Date(Date.now()+7*60*60*1000).toISOString().slice(0,16);
+  const merchantTime = new Date(Date.now() + 7 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 16);
   await page.locator("input[name=receivedAmount]").fill(amount);
   await page.locator("input[name=qrisReference]").fill(reference);
   await page.locator("input[name=merchantPaidAt]").fill(merchantTime);
   await page.locator("input[name=merchantConfirmed]").check();
   return merchantTime;
 }
-const approve = (page) =>
-  page.getByRole("button", { name: "Setujui pembayaran", exact: true }).click();
+const approve = async (page) => {
+  await page
+    .getByRole("button", { name: "Setujui pembayaran", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Konfirmasi persetujuan", exact: true })
+    .click();
+};
 async function outcome(page, message) {
   await page.getByText(message).waitFor({ timeout: 20000 });
 }
@@ -129,12 +142,14 @@ try {
   );
 
   await finance.goto(detail(stale));
-  await finance.getByText("Tolak bukti pembayaran", { exact: true }).click();
   await finance
     .locator("textarea[name=rejectionReason]")
     .fill("Nominal pada riwayat merchant tidak sama.");
   await finance
     .getByRole("button", { name: "Tolak bukti", exact: true })
+    .click();
+  await finance
+    .getByRole("button", { name: "Konfirmasi penolakan", exact: true })
     .click();
   await finance.waitForURL("**&result=reject");
   await outcome(finance, "Bukti pembayaran ditolak.");
@@ -190,7 +205,9 @@ try {
     await sql`SELECT source_id,merchant_paid_at,amount FROM bank_receipts WHERE source_id IN (${order.id},${donation.id})`;
   assert.equal(
     receipt.merchant_paid_at.toISOString(),
-    new Date((receipt.source_id === order.id ? orderTime : donationTime)+":00+07:00").toISOString(),
+    new Date(
+      (receipt.source_id === order.id ? orderTime : donationTime) + ":00+07:00",
+    ).toISOString(),
   );
   assert.equal(Number(receipt.amount), 150000);
 
@@ -261,6 +278,7 @@ try {
   );
 } finally {
   await browser.close();
+  await sql`UPDATE ticket_classes SET pdf_class_id=${originalMapping.pdf_class_id},pdf_units_per_unit=${originalMapping.pdf_units_per_unit},venue_admission=${originalMapping.venue_admission} WHERE id=${streamClass.id}`;
   const ids = [...orderIds, ...donationIds];
   if (ids.length) {
     await sql`DELETE FROM bank_receipts WHERE source_id IN ${sql(ids)}`;

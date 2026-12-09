@@ -7,6 +7,7 @@ import { demoModeEnabled } from "@/lib/demo-config";
 import { getLocale } from "@/lib/i18n";
 import {
   listTransactions,
+  countTransactions,
   transactionKind,
   transactionPageSize,
 } from "@/lib/admin-transactions";
@@ -33,7 +34,14 @@ export default async function TransactionsPage({
   const en = locale === "en";
   const labels = transactionLabels[locale];
   const filters = parseTransactionFilters(await searchParams);
-  const results = await listTransactions(demoModeEnabled(), filters);
+  const [results, counts] = await Promise.all([
+    listTransactions(demoModeEnabled(), filters),
+    countTransactions(demoModeEnabled(), filters),
+  ]);
+  if (filters.page > 1 && !results.length)
+    redirect(
+      `${path}?${transactionFilterQuery({ ...filters, page: 1, cursor: "" })}`,
+    );
   const rows = results.slice(0, transactionPageSize);
   const formatMoney = new Intl.NumberFormat(en ? "en-ID" : "id-ID", {
     style: "currency",
@@ -47,9 +55,52 @@ export default async function TransactionsPage({
   });
 
   return (
-    <div className="dashboard-section qris-admin-transactions">
-      <h1>{en ? "Transactions" : "Transaksi"}</h1>
+    <main className="dashboard-section qris-admin-transactions">
+      <div className="ops-page-heading">
+        <div>
+          <h1>{en ? "Transactions" : "Transaksi"}</h1>
+          <p className="ops-page-description">
+            {en
+              ? "Review ticket payments and donations against merchant records."
+              : "Periksa pembayaran tiket dan donasi dengan riwayat merchant."}
+          </p>
+        </div>
+        <span className="ops-result-total">
+          {counts[filters.status as keyof typeof counts].toLocaleString(
+            en ? "en-GB" : "id-ID",
+          )}{" "}
+          {en ? "transactions" : "transaksi"}
+        </span>
+      </div>
+      <nav
+        className="ops-status-tabs"
+        aria-label={
+          en ? "Filter by transaction status" : "Filter status transaksi"
+        }
+      >
+        {(
+          [
+            "REVIEW",
+            "PENDING",
+            "CONFIRMED",
+            "REJECTED",
+            "REFUNDED",
+            "CLOSED",
+            "ALL",
+          ] as const
+        ).map((status) => (
+          <Link
+            key={status}
+            href={`${path}?${transactionFilterQuery({ ...filters, status, page: 1, cursor: "" })}`}
+            aria-current={filters.status === status ? "page" : undefined}
+          >
+            {labels[status]}
+            <span>{counts[status].toLocaleString(en ? "en-GB" : "id-ID")}</span>
+          </Link>
+        ))}
+      </nav>
       <form method="get" action={path} className="order-filter">
+        <input type="hidden" name="status" value={filters.status} />
         <label>
           {en ? "Find transaction" : "Cari transaksi"}
           <input
@@ -69,26 +120,6 @@ export default async function TransactionsPage({
                 </option>
               ),
             )}
-          </select>
-        </label>
-        <label>
-          Status
-          <select name="status" defaultValue={filters.status}>
-            {(
-              [
-                "REVIEW",
-                "PENDING",
-                "CONFIRMED",
-                "REJECTED",
-                "REFUNDED",
-                "CLOSED",
-                "ALL",
-              ] as const
-            ).map((status) => (
-              <option key={status} value={status}>
-                {labels[status]}
-              </option>
-            ))}
           </select>
         </label>
         <label>
@@ -167,7 +198,9 @@ export default async function TransactionsPage({
                   <td>{labels[transactionKind(row)]}</td>
                   <td>{formatMoney.format(Number(row.total))}</td>
                   <td>
-                    <span className="status">{labels[row.status]}</span>
+                    <span className="status" data-status={row.status}>
+                      {labels[row.status]}
+                    </span>
                   </td>
                   <td>
                     {formatDate.format(row.submitted_at ?? row.created_at)}
@@ -200,6 +233,6 @@ export default async function TransactionsPage({
           </Link>
         )}
       </nav>
-    </div>
+    </main>
   );
 }

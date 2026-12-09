@@ -1,4 +1,5 @@
 import type { Locale } from "@/lib/locale-format";
+import { SocialIcon } from "@/components/social-icon";
 import {
   organizerSupport,
   organizerSupportMessages,
@@ -17,7 +18,8 @@ export function OrganizerSupport({ locale }: { locale: Locale }) {
           rel="noopener noreferrer"
           className="underline underline-offset-4"
         >
-          {t.contact}: {organizerSupport.whatsappDisplay}
+          <SocialIcon platform="whatsapp" /> {t.contact}:{" "}
+          {organizerSupport.whatsappDisplay}
         </a>
       </p>
     </div>

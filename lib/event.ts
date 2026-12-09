@@ -1,5 +1,8 @@
+import { eventOrganizer } from "./event-content.ts";
+
 export const event = {
   title: "Symphony of Faith",
+  organizer: eventOrganizer,
   startsAt: "2027-02-07T19:00:00+07:00",
   endsAt: "2027-02-07T22:00:00+07:00",
   timezone: "Asia/Jakarta",

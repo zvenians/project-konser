@@ -8,11 +8,6 @@ gsap.registerPlugin(ScrollTrigger);
 
 export function EventMotion() {
   useEffect(() => {
-    const reduced = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
-    if (reduced) return;
-
     const context = gsap.context(() => {
       gsap
         .timeline({ defaults: { ease: "power3.out" } })

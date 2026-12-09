@@ -15,7 +15,7 @@ export default async function CheckIn({ searchParams }: { searchParams: Promise<
   const demo = demoModeEnabled();
   const page = pageNumber(params.page);
   const [totals, history, events] = await Promise.all([
-    db()`SELECT count(*)::integer AS total FROM ticket_checkins x JOIN ticket_inventory t ON t.id=x.ticket_id WHERE t.is_demo=${demo}`,
+    db()`SELECT count(*)::integer AS total FROM ticket_checkins x JOIN ticket_inventory t ON t.id=x.ticket_id WHERE t.is_demo=${demo} AND t.status='SOLD'`,
     db()`SELECT x.ticket_id, t.barcode, c.name AS category, u.name AS operator, x.checked_in_at
       FROM ticket_checkins x JOIN ticket_inventory t ON t.id=x.ticket_id JOIN ticket_classes c ON c.id=t.class_id
       LEFT JOIN users u ON u.id=x.checked_in_by WHERE t.is_demo=${demo}

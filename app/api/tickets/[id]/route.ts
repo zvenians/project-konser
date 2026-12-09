@@ -53,7 +53,7 @@ export async function GET(
     FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id
     JOIN order_items i ON i.id=a.item_id JOIN orders o ON o.id=i.order_id
     JOIN ticket_classes c ON c.id=i.class_id
-    WHERE t.id=${id} AND o.status='CONFIRMED' AND t.status='SOLD' AND t.is_demo=${demo} AND o.is_demo=${demo} AND c.mode='VENUE'`;
+    WHERE t.id=${id} AND o.status='CONFIRMED' AND t.status='SOLD' AND t.is_demo=${demo} AND o.is_demo=${demo} AND c.pdf_class_id=t.class_id`;
   if (!ticket) return unavailable();
 
   const url = new URL(request.url);

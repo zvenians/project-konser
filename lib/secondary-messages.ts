@@ -428,6 +428,10 @@ export function secondaryStatus(locale: Locale, status: string) {
 }
 
 const customerErrors: Record<string, [string, string]> = {
+  UAT_CONTACT_NOT_ALLOWED: [
+    "UAT hanya menerima kontak pengujian resmi. Gunakan email dan WhatsApp yang diberikan panitia.",
+    "UAT accepts approved test contacts only. Use the email and WhatsApp provided by the organizer.",
+  ],
   INVALID_INPUT: [
     "Periksa nama, WhatsApp, email, dan pilihan Anda.",
     "Check your name, WhatsApp, email, and selection.",

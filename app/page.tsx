@@ -5,6 +5,8 @@ import { TicketPicker, type TicketOption } from "@/components/ticket-picker";
 import { ShareButton } from "@/components/share-button";
 import { EventMotion } from "@/components/event-motion";
 import { OrganizerSupport } from "@/components/organizer-support";
+import { SocialIcon, type SocialPlatform } from "@/components/social-icon";
+import { eventContent } from "@/lib/event-content";
 import { organizerSupport } from "@/lib/organizer-support";
 import { db } from "@/lib/db";
 import {
@@ -40,30 +42,22 @@ const messages = {
     livestreamPackagesText:
       "Nonton dari mana saja lewat akses digital yang disiapkan khusus untuk konser ini.",
     contributionProgram: "Program kontribusi",
-    contributionProgramText:
-      "Kalau ingin ikut mendukung lebih jauh, pilih kontribusi yang paling sesuai untukmu.",
     share: "Bagikan",
     about: "Tentang acara",
-    aboutText:
-      "Symphony of Faith adalah konser amal di Medan yang mempertemukan musik, iman, dan kepedulian dalam satu malam yang bermakna.",
     details: "Informasi acara",
     ticketInfo:
       "Tiket venue akan terbit setelah pembayaran terverifikasi. Untuk livestream, akses menonton akan terbuka saat siaran diaktifkan.",
     venueInfo: "Lokasi",
     directions: "Buka peta",
     organizer: "Penyelenggara",
-    contact: "Instagram resmi",
     social: "Kanal resmi",
     socialHint: "Ikuti kabar terbaru atau ngobrol langsung dengan panitia.",
     policies: "Kebijakan",
     policyText:
       "Informasi aksesibilitas masih menunggu konfirmasi resmi panitia.",
     donate: "Donasi",
-    donateText:
-      "Kontribusi diproses terpisah dari tiket agar semuanya tetap jelas dan mudah dilacak.",
     donateAction: "Pilih kontribusi",
     account: "Claim Ticket",
-    manifesto: "Satu panggung untuk musik, iman, dan kepedulian.",
     discover: "Jelajahi acara",
   },
   en: {
@@ -82,30 +76,22 @@ const messages = {
     livestreamPackagesText:
       "Join the concert from anywhere with separate digital access.",
     contributionProgram: "Contribution program",
-    contributionProgramText:
-      "Support the work and ministry through a contribution separate from ticket purchases.",
     share: "Share",
     about: "About the event",
-    aboutText:
-      "Symphony of Faith is a charity concert in Medan bringing together music, faith, and care. The organizer will publish official information about the charitable program.",
     details: "Event information",
     ticketInfo:
       "Venue tickets are issued after payment verification. Livestream tickets grant access when the organizer activates the broadcast.",
     venueInfo: "Location",
     directions: "Open map",
     organizer: "Organizer",
-    contact: "Official Instagram",
     social: "Official channels",
     socialHint: "Follow the latest updates or contact the committee.",
     policies: "Policies",
     policyText:
       "Accessibility information is awaiting official organizer confirmation.",
     donate: "Donations",
-    donateText:
-      "Donations are recorded separately from ticket purchases and verified before recognition.",
     donateAction: "View donations",
     account: "Claim Ticket",
-    manifesto: "One stage for music, faith, and care.",
     discover: "Explore the event",
   },
 };
@@ -122,11 +108,26 @@ export default async function EventPage() {
       };
   const locale = await getLocale();
   const t = translate(locale, messages);
+  const content = eventContent[locale];
+  const socialChannels: {
+    platform: SocialPlatform;
+    label: string;
+    href: string;
+  }[] = [
+    { platform: "instagram", label: "Instagram", href: event.instagram },
+    { platform: "facebook", label: "Facebook", href: event.facebook },
+    { platform: "tiktok", label: "TikTok", href: event.tiktok },
+    {
+      platform: "whatsapp",
+      label: `WhatsApp ${organizerSupport.whatsappDisplay}`,
+      href: organizerSupport.whatsappUrl,
+    },
+  ];
   const classes =
-    await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.purchase_limit,c.sale_enabled,e.streaming_ready,
-      count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS venue_available,
+    await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.purchase_limit,c.sale_enabled,e.streaming_ready,
+      count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS inventory_available,
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')),0) AS stream_reserved
-      FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.id GROUP BY c.id,e.streaming_ready ORDER BY c.price DESC`;
+      FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id GROUP BY c.id,e.streaming_ready ORDER BY c.price DESC`;
   const optionsFor = (
     mode: "VENUE" | "LIVESTREAM",
     catalogue: ReadonlyArray<{
@@ -140,15 +141,22 @@ export default async function EventPage() {
       const capacity =
         mode === "VENUE"
           ? (item.capacity ?? 0)
-          : row?.purchase_limit === null
+          : row?.purchase_limit == null
             ? null
             : Number(row?.purchase_limit);
+      const sharedAvailable = row?.pdf_class_id
+        ? Math.floor(
+            Number(row.inventory_available ?? 0) /
+              Number(row.pdf_units_per_unit || 1),
+          )
+        : 0;
       const available =
-        mode === "VENUE"
-          ? Number(row?.venue_available ?? 0)
-          : capacity === null
-            ? 2147483647
-            : Math.max(0, capacity - Number(row?.stream_reserved ?? 0));
+        mode === "LIVESTREAM" && capacity !== null
+          ? Math.min(
+              sharedAvailable,
+              Math.max(0, capacity - Number(row?.stream_reserved ?? 0)),
+            )
+          : sharedAvailable;
       return {
         id: String(row?.id ?? ""),
         name: item.name,
@@ -160,7 +168,10 @@ export default async function EventPage() {
           ready[mode] &&
           Boolean(row?.sale_enabled) &&
           available > 0 &&
-          (mode === "VENUE" || Boolean(row?.streaming_ready)),
+          (mode === "VENUE" ||
+            (Boolean(row?.streaming_ready) &&
+              Boolean(row?.pdf_units_per_unit) &&
+              row?.venue_admission !== null)),
         soldOut: Boolean(row?.sale_enabled) && available === 0,
       };
     });
@@ -211,7 +222,8 @@ export default async function EventPage() {
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  Symphony of Faith <ArrowUpRight size={14} />
+                  {content.organizer}{" "}
+                  <ArrowUpRight aria-hidden="true" size={14} />
                 </a>
               </p>
               <div className="event-actions">
@@ -252,7 +264,7 @@ export default async function EventPage() {
             </aside>
           </section>
           <section className="event-manifesto" aria-label={t.discover}>
-            <p>{t.manifesto}</p>
+            <p>{content.headline}</p>
             <a href="#tickets">
               <span>{t.discover}</span>
               <ArrowUpRight aria-hidden="true" size={18} />
@@ -289,7 +301,7 @@ export default async function EventPage() {
               <h2>{t.contributionProgram}</h2>
               <p>
                 {ready.DONATION
-                  ? t.contributionProgramText
+                  ? content.contributionDescription
                   : t.donationsUnavailable}
               </p>
             </div>
@@ -340,7 +352,11 @@ export default async function EventPage() {
           <div className="event-lower">
             <section id="information" className="event-info">
               <h2>{t.about}</h2>
-              <p>{t.aboutText}</p>
+              <div className="event-narrative">
+                {content.about.map((paragraph) => (
+                  <p key={paragraph}>{paragraph}</p>
+                ))}
+              </div>
               <h3>{t.details}</h3>
               <p>{t.ticketInfo}</p>
               <h3>{t.policies}</h3>
@@ -362,27 +378,19 @@ export default async function EventPage() {
               </section>
               <section>
                 <p className="eyebrow">{t.organizer}</p>
+                <strong>{content.organizer}</strong>
                 <h2>{t.social}</h2>
                 <p>{t.socialHint}</p>
                 <div className="official-socials">
-                  {[
-                    { code: "IG", label: "Instagram", href: event.instagram },
-                    { code: "FB", label: "Facebook", href: event.facebook },
-                    { code: "TT", label: "TikTok", href: event.tiktok },
-                    {
-                      code: "WA",
-                      label: organizerSupport.whatsappDisplay,
-                      href: organizerSupport.whatsappUrl,
-                    },
-                  ].map((social) => (
+                  {socialChannels.map((social) => (
                     <a
                       href={social.href}
                       target="_blank"
                       rel="noopener noreferrer"
-                      key={social.code}
+                      key={social.platform}
                       aria-label={`${social.label} Symphony of Faith`}
                     >
-                      <small>{social.code}</small>
+                      <SocialIcon platform={social.platform} />
                       <span>{social.label}</span>
                       <ArrowUpRight aria-hidden="true" size={15} />
                     </a>
@@ -391,7 +399,7 @@ export default async function EventPage() {
               </section>
               <section>
                 <h2>{t.donate}</h2>
-                <p>{t.donateText}</p>
+                <p>{content.contributionDescription}</p>
                 {ready.DONATION ? (
                   <a href="/donate">
                     {t.donateAction} <ArrowUpRight size={15} />
@@ -406,11 +414,27 @@ export default async function EventPage() {
       </main>
       <footer className="event-footer">
         <div className="event-container">
-          <span>© 2026 Symphony of Faith</span>
+          <div className="event-footer-identity">
+            <span>© 2026 Symphony of Faith</span>
+            <span>
+              {t.by} {content.organizer}
+            </span>
+          </div>
           <a href="/claim-ticket">{t.account}</a>
-          <a href={event.instagram} target="_blank" rel="noopener noreferrer">
-            Instagram <ArrowUpRight size={14} />
-          </a>
+          <nav className="event-footer-socials" aria-label={t.social}>
+            {socialChannels.map((social) => (
+              <a
+                key={social.platform}
+                href={social.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={social.label}
+                title={social.label}
+              >
+                <SocialIcon platform={social.platform} />
+              </a>
+            ))}
+          </nav>
         </div>
       </footer>
     </>

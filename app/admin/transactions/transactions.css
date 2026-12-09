@@ -1,77 +1,337 @@
-.qris-admin-transactions .table-scroll {
-  max-width: 100%;
-  overflow-x: auto;
-  margin-block: 1rem;
+.ops-shell .ops-page-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 24px;
 }
-
-.qris-admin-transactions table {
-  width: 100%;
-  min-width: 38rem;
-  border-collapse: collapse;
+.ops-shell .ops-page-heading h1 {
+  margin-bottom: 6px;
 }
-
-.qris-admin-transactions th,
-.qris-admin-transactions td {
-  padding: 0.8rem;
-  text-align: start;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+.ops-shell .ops-page-heading p {
+  margin-bottom: 0;
 }
-
-.qris-admin-transactions tr:target {
-  outline: 1px solid currentColor;
-  outline-offset: -1px;
-}
-
-.qris-admin-transactions td a {
-  display: inline-grid;
-  gap: 0.2rem;
-}
-
-.qris-admin-transactions .transaction-ref {
-  font-size: 0.8rem;
+.ops-shell .ops-result-total {
+  color: var(--ops-secondary);
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-
-.qris-review-facts,
-.qris-review-form {
-  display: grid;
-  gap: 1rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-  margin-block: 1rem;
-}
-
-.qris-review-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.qris-review-facts dt {
-  opacity: 0.8;
-  font-size: 0.82rem;
-}
-
-.qris-proof-preview {
+.ops-shell .ops-status-tabs {
+  display: flex;
+  gap: 24px;
   max-width: 100%;
-  max-height: 32rem;
-  overflow: auto;
-  margin-block: 0.8rem 1.5rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border-bottom: 1px solid var(--ops-line);
 }
-
-.qris-proof-preview img {
+.ops-shell .ops-status-tabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 48px;
+  padding-block: 12px;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  color: var(--ops-secondary);
+  white-space: nowrap;
+}
+.ops-shell .ops-status-tabs a[aria-current="page"] {
+  color: var(--ops-text);
+  border-color: var(--ops-text);
+  font-weight: 600;
+}
+.ops-shell .ops-status-tabs a:hover {
+  color: var(--ops-text);
+}
+.ops-status-tabs a span {
+  min-width: 24px;
+  text-align: center;
+  padding: 1px 6px;
+  background: #ebebed;
+  border-radius: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.ops-shell .qris-admin-transactions .order-filter {
+  grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(130px, 1fr));
+  align-items: end;
+  padding: 18px;
+  background: #fff;
+  border: 1px solid var(--ops-line);
+  border-radius: 8px;
+}
+.ops-shell .qris-admin-transactions .order-filter button {
+  width: 100%;
+}
+.ops-shell .qris-admin-transactions table {
+  min-width: 700px;
+}
+.ops-shell .qris-admin-transactions tr:target {
+  outline: 2px solid var(--ops-text);
+  outline-offset: -2px;
+}
+.ops-shell .qris-admin-transactions td a {
+  display: inline-grid;
+  gap: 3px;
+}
+.ops-shell .qris-admin-transactions td a:hover strong {
+  text-decoration: underline;
+}
+.ops-shell .transaction-ref {
+  color: var(--ops-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ops-shell .qris-detail-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  font-size: 13px;
+}
+.ops-shell .qris-detail-navigation > a:first-child {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+.ops-shell .qris-detail-navigation > span {
+  color: var(--ops-secondary);
+}
+.ops-shell .qris-detail-navigation .secondary-button {
+  display: inline-flex;
+  align-items: center;
+}
+.ops-shell .qris-review-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 1fr);
+  align-items: start;
+  gap: 24px;
+  margin-block: 24px;
+}
+.ops-shell :is(.qris-proof-column, .qris-review-side) {
+  display: grid;
+  min-width: 0;
+  gap: 20px;
+}
+.ops-shell .qris-proof-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ops-shell .qris-proof-heading h2 {
+  margin: 0;
+}
+.ops-shell .qris-proof-preview {
+  max-width: 100%;
+  min-height: 220px;
+  max-height: 640px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--ops-bg);
+  border: 1px solid var(--ops-line);
+  border-radius: 4px;
+  padding: 16px;
+}
+.ops-shell .qris-proof-preview img {
   display: block;
   width: auto;
   max-width: 100%;
-  min-height: 4rem;
-  margin-block: 0.5rem;
+  min-height: 64px;
+  margin-inline: auto;
 }
-
-.qris-proof-preview img.is-zoomed {
-  width: 140%;
+.ops-shell .qris-proof-preview img.is-zoomed {
+  width: 150%;
   max-width: none;
 }
-
-.qris-review-form > .check,
-.qris-review-form > button,
-.qris-review-form > label:has(textarea) {
-  grid-column: 1 / -1;
+.ops-shell .qris-original-proof {
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.ops-shell .qris-review-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin: 0;
+}
+.ops-shell .qris-review-facts dt {
+  color: var(--ops-secondary);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.ops-shell .qris-review-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ops-shell .qris-review-form {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  margin: 0;
+}
+.ops-shell .qris-review-form fieldset {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.ops-shell .qris-expected {
+  display: grid;
+  gap: 4px;
+  padding-block: 12px;
+  border-block: 1px solid var(--ops-line);
+  font-size: 12px;
+  color: var(--ops-secondary);
+}
+.ops-shell .qris-expected strong {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--ops-text);
+  font-variant-numeric: tabular-nums;
+}
+.ops-shell .qris-review-sticky-actions {
+  position: sticky;
+  bottom: 12px;
+  z-index: 5;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  margin: 0 -8px -8px;
+  border: 1px solid var(--ops-line);
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 4px 16px #0000000a;
+}
+.ops-shell .qris-review-sticky-actions > span {
+  color: var(--ops-secondary);
+  font-size: 12px;
+}
+.ops-shell .qris-review-sticky-actions > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ops-shell .qris-review-sticky-actions button {
+  flex: 1 1 140px;
+}
+.ops-shell .qris-review-error {
+  padding: 12px;
+  background: #fef2f2;
+  color: #b42318;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+}
+.ops-shell .qris-review-success {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  color: #15803d;
+  background: #f0fdf4;
+}
+.ops-shell .qris-review-success a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ops-shell .qris-review-other-actions {
+  display: grid;
+  gap: 16px;
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--ops-line);
+}
+.ops-shell .qris-review-other-actions > a {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.ops-shell .qris-confirm-dialog {
+  color-scheme: light;
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100svh - 32px);
+  overflow: auto;
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--ops-line);
+  border-radius: 10px;
+  color: var(--ops-text);
+  background: #fff;
+  font: inherit;
+  box-shadow: 0 16px 64px #00000026;
+}
+.ops-shell .qris-confirm-dialog::backdrop {
+  background: #17171766;
+}
+.ops-shell .qris-confirm-dialog blockquote {
+  overflow-wrap: anywhere;
+  padding: 12px;
+  margin: 16px 0;
+  background: var(--ops-bg);
+  border: 1px solid var(--ops-line);
+  border-radius: 4px;
+}
+.ops-shell .qris-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+}
+@media (max-width: 1100px) {
+  .ops-shell .qris-review-panel {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 1fr);
+    gap: 16px;
+  }
+  .ops-shell .qris-review-facts {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 950px) {
+  .ops-shell .qris-review-panel {
+    grid-template-columns: 1fr;
+  }
+  .ops-shell .qris-review-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ops-shell .qris-proof-preview {
+    max-height: 440px;
+  }
+}
+@media (max-width: 600px) {
+  .ops-shell .qris-admin-transactions .order-filter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 14px;
+  }
+  .ops-shell .qris-admin-transactions .order-filter > label:first-of-type {
+    grid-column: 1 / -1;
+  }
+  .ops-shell .ops-status-tabs {
+    gap: 20px;
+  }
+  .ops-shell .qris-review-facts {
+    grid-template-columns: 1fr;
+  }
+  .ops-shell .qris-proof-preview {
+    max-height: 380px;
+    min-height: 160px;
+  }
+  .ops-shell .qris-review-sticky-actions {
+    bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  .ops-shell .qris-confirm-actions button {
+    flex: 1 1 140px;
+  }
 }

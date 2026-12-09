@@ -29,6 +29,9 @@ let orderId;
 let donationId;
 let staffId;
 let ticketId;
+let streamTicketId;
+let mappingBefore;
+let streamClassId;
 
 try {
   browser = await chromium.launch(browserLaunchOptions());
@@ -64,6 +67,11 @@ try {
     2,
     "Seed the official catalog in the isolated test database first",
   );
+  const streamClass = classes.find((c) => c.mode === "LIVESTREAM");
+  streamClassId = streamClass.id;
+  [mappingBefore] =
+    await sql`SELECT pdf_class_id,pdf_units_per_unit,venue_admission FROM ticket_classes WHERE id=${streamClassId}`;
+  await sql`UPDATE ticket_classes SET pdf_class_id=${classes.find((c) => c.mode === "VENUE").id},pdf_units_per_unit=1,venue_admission=false WHERE id=${streamClassId}`;
   const pdf = await PDFDocument.create();
   pdf.addPage().drawText("Isolated QRIS fixture " + tag);
   const bytes = Buffer.from(await pdf.save());
@@ -82,6 +90,18 @@ try {
     await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status)
     VALUES (${classes.find((c) => c.mode === "VENUE").id},${object.key},${hash(bytes)},${tag},'RESERVED') RETURNING id`;
   ticketId = ticket.id;
+  const streamPdf = await PDFDocument.create();
+  streamPdf.addPage().drawText("Isolated livestream pool fixture " + tag);
+  const streamBytes = Buffer.from(await streamPdf.save());
+  const streamObject = await putPrivateObject(
+    "qris-test/" + tag + "-stream.pdf",
+    streamBytes,
+    { contentType: "application/pdf" },
+  );
+  objectKeys.push(streamObject.key);
+  const [streamTicket] =
+    await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status) VALUES(${classes.find((c) => c.mode === "VENUE").id},${streamObject.key},${hash(streamBytes)},${tag + "-stream"},'RESERVED') RETURNING id`;
+  streamTicketId = streamTicket.id;
   // Test the payment lifecycle without bypassing or seeding production sales readiness.
   orderId = randomUUID();
   const total = classes.reduce((sum, c) => sum + Number(c.price), 0);
@@ -93,8 +113,10 @@ try {
       VALUES (${orderId},${category.id},1,${category.price}) RETURNING id`;
     if (category.mode === "VENUE")
       await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticketId},${item.id})`;
-    else
+    else {
+      await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${streamTicketId},${item.id})`;
       await sql`INSERT INTO stream_entitlements(user_id,event_id,order_id) VALUES (NULL,${category.event_id},${orderId})`;
+    }
   }
   await guestContext.addCookies([
     { name: "sof_guest_order", value: guestToken, url: base.origin },
@@ -162,11 +184,15 @@ try {
     );
   }
   await submitProof();
-  await finance.getByText("Tolak bukti pembayaran", { exact: true }).click();
   await finance
     .locator("[name=rejectionReason]")
     .fill("Mohon cocokkan nominal.");
-  await finance.locator(".reject-payment-form button").click();
+  await finance
+    .getByRole("button", { name: "Tolak bukti", exact: true })
+    .click();
+  await finance
+    .getByRole("button", { name: "Konfirmasi penolakan", exact: true })
+    .click();
   await finance.waitForURL("**&result=reject");
   await guest.goto(tracking);
   assert.match(
@@ -188,6 +214,9 @@ try {
   await finance.locator("[name=merchantConfirmed]").check();
   await finance
     .getByRole("button", { name: "Setujui pembayaran", exact: true })
+    .click();
+  await finance
+    .getByRole("button", { name: "Konfirmasi persetujuan", exact: true })
     .click();
   await finance.waitForURL("**&result=approve");
   await guest.goto(tracking);
@@ -265,6 +294,9 @@ try {
   await finance
     .getByRole("button", { name: "Setujui pembayaran", exact: true })
     .click();
+  await finance
+    .getByRole("button", { name: "Konfirmasi persetujuan", exact: true })
+    .click();
   await guest.waitForSelector(".payment-status.success", { timeout: 45000 });
   console.log(
     "Donation without email, proof, merchant verification and automatic customer status refresh passed.",
@@ -306,6 +338,10 @@ try {
       await sql`DELETE FROM donations WHERE id=${donationId}`;
     }
     if (ticketId) await sql`DELETE FROM ticket_inventory WHERE id=${ticketId}`;
+    if (streamTicketId)
+      await sql`DELETE FROM ticket_inventory WHERE id=${streamTicketId}`;
+    if (mappingBefore)
+      await sql`UPDATE ticket_classes SET pdf_class_id=${mappingBefore.pdf_class_id},pdf_units_per_unit=${mappingBefore.pdf_units_per_unit},venue_admission=${mappingBefore.venue_admission} WHERE id=${streamClassId}`;
     if (staffId) {
       await sql`DELETE FROM sessions WHERE user_id=${staffId}`;
       await sql`DELETE FROM users WHERE id=${staffId}`;

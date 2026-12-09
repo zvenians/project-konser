@@ -6,7 +6,11 @@ import { currentUser } from "@/lib/auth";
 import { hasCapability } from "@/lib/permissions";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { getLocale } from "@/lib/i18n";
-import { findTransaction, transactionKind } from "@/lib/admin-transactions";
+import {
+  findTransaction,
+  nextTransaction,
+  transactionKind,
+} from "@/lib/admin-transactions";
 import {
   parseTransactionFilters,
   transactionFilterQuery,
@@ -15,6 +19,9 @@ import {
 } from "@/lib/qris-review";
 import { PaymentReviewActions } from "@/components/payment-review-actions";
 import { revokeGuestAccess } from "@/lib/order-token-actions";
+import { db } from "@/lib/db";
+import { StatusRefresh } from "@/components/status-refresh";
+import { deliveryStatus } from "@/lib/delivery-labels";
 
 export default async function TransactionDetailPage({
   params,
@@ -39,6 +46,10 @@ export default async function TransactionDetailPage({
   const labels = transactionLabels[locale];
   const filterState = parseTransactionFilters(search);
   const filters = transactionFilterQuery(filterState);
+  const nextId = await nextTransaction(demoModeEnabled(), filterState, row.id);
+  const nextHref = nextId
+    ? `/admin/transactions/${nextId}?${transactionFilterQuery({ ...filterState, cursor: "" })}`
+    : null;
   const anchor =
     filterState.status !== "ALL" && filterState.status !== row.status
       ? filterState.cursor || row.id
@@ -100,33 +111,107 @@ export default async function TransactionDetailPage({
     [en ? "Rejection reason" : "Alasan penolakan", row.rejection_reason],
   ];
 
+  const facts = (
+    <dl className="qris-review-facts">
+      {fields
+        .filter(([, value]) => value !== null && value !== "")
+        .map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+    </dl>
+  );
+  const deliveries =
+    row.status === "CONFIRMED"
+      ? await db()`SELECT channel,status FROM delivery_jobs
+    WHERE (order_id=${row.id} OR donation_id=${row.id}) AND right(kind,4)<>'_OTP' ORDER BY channel,created_at DESC,id DESC`
+      : [];
+  const [issuance] =
+    row.source_type === "ORDER" && row.status === "CONFIRMED"
+      ? await db()`SELECT count(*)::int AS issued
+    FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id
+    WHERE i.order_id=${row.id} AND t.status='SOLD' AND t.is_demo=${demoModeEnabled()}`
+      : [{ issued: 0 }];
+
   return (
-    <div className="dashboard-section qris-admin-transactions">
-      <Link href={`/admin/transactions?${filters}#transaction-${anchor}`}>
-        {en ? "Back to transactions" : "Kembali ke transaksi"}
-      </Link>
-      <h1>
-        {en ? "Transaction" : "Transaksi"} #{row.id.slice(0, 8).toUpperCase()}
-      </h1>
+    <main className="dashboard-section qris-admin-transactions">
+      <nav
+        className="qris-detail-navigation"
+        aria-label={en ? "Transaction navigation" : "Navigasi transaksi"}
+      >
+        <Link href={`/admin/transactions?${filters}#transaction-${anchor}`}>
+          {en ? "Back to transactions" : "Kembali ke transaksi"}
+        </Link>
+        {nextHref ? (
+          <Link className="secondary-button" href={nextHref}>
+            {en ? "Next transaction" : "Transaksi berikutnya"}
+          </Link>
+        ) : (
+          <span>
+            {en ? "End of filtered queue" : "Akhir antrean terfilter"}
+          </span>
+        )}
+      </nav>
+      <div className="ops-page-heading">
+        <h1>
+          {en ? "Transaction" : "Transaksi"} #{row.id.slice(0, 8).toUpperCase()}
+        </h1>
+        <span className="status" data-status={row.status}>
+          {labels[row.status]}
+        </span>
+      </div>
       {result && (
-        <p role="status" className="status">
-          {result}
+        <p role="status" className="qris-review-success">
+          {result}{" "}
+          {nextHref && (
+            <Link href={nextHref}>
+              {en ? "Review next transaction" : "Periksa transaksi berikutnya"}
+            </Link>
+          )}
         </p>
       )}
-      <p>
-        <span className="status">{labels[row.status]}</span>
-      </p>
-      <dl className="qris-review-facts">
-        {fields
-          .filter(([, value]) => value !== null && value !== "")
-          .map(([name, value]) => (
-            <div key={name}>
-              <dt>{name}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-      </dl>
-      {proofUrl && row.proof_id && (
+      {row.status === "CONFIRMED" && (
+        <section
+          className="panel"
+          aria-label={en ? "Fulfillment" : "Penerbitan dan pengiriman"}
+        >
+          <h2>{en ? "Payment approved" : "Pembayaran disetujui"}</h2>
+          {row.source_type === "ORDER" && (
+            <p>
+              {en ? "PDF tickets issued" : "Tiket PDF diterbitkan"}:{" "}
+              <strong>{issuance.issued}</strong>
+            </p>
+          )}
+          <ul>
+            {deliveries.map((job, index) => (
+              <li key={`${job.channel}-${index}`}>
+                {job.channel === "EMAIL" ? "Email" : "WhatsApp"} ·{" "}
+                {deliveryStatus(job.status, locale)}
+              </li>
+            ))}
+          </ul>
+          <p>
+            {en
+              ? "Ticket access remains available while delivery is processed or retried."
+              : "Tiket tetap dapat diakses saat pengiriman diproses atau dicoba ulang."}
+          </p>
+          <Link href="/admin/deliveries">
+            {en ? "Manage delivery" : "Kelola pengiriman"}
+          </Link>
+          <StatusRefresh
+            locale={locale}
+            settled={
+              deliveries.length > 0 &&
+              deliveries.every((job) =>
+                ["DELIVERED", "READ", "FAILED", "UNKNOWN"].includes(job.status),
+              )
+            }
+          />
+        </section>
+      )}
+      {proofUrl && row.proof_id ? (
         <PaymentReviewActions
           sourceId={row.id}
           sourceType={row.source_type}
@@ -136,10 +221,50 @@ export default async function TransactionDetailPage({
           locale={locale}
           returnFilters={filters}
           reviewable={row.status === "REVIEW"}
+          transactionFacts={facts}
         />
+      ) : (
+        <section className="panel">
+          <h2>{en ? "Transaction details" : "Rincian transaksi"}</h2>
+          <p className="ops-page-description">
+            {en
+              ? "No payment proof has been submitted for this transaction."
+              : "Belum ada bukti pembayaran untuk transaksi ini."}
+          </p>
+          {facts}
+        </section>
       )}
-      <Link href="/admin/reconciliation">{en?"Record a payment exception":"Catat kasus pembayaran"}</Link>
-      {user.role==="ADMIN"&&<details><summary>{en?"Revoke tracking link":"Cabut tautan pelacakan"}</summary><p>{en?"This revokes guest tracking access; verified email claims remain a separate recovery method.":"Tindakan ini mencabut akses pelacakan tamu; klaim email terverifikasi tetap menjadi jalur pemulihan terpisah."}</p><form action={revokeGuestAccess}><input type="hidden" name="id" value={row.id}/><input type="hidden" name="scope" value={row.source_type}/><label>{en?"Reason":"Alasan"}<textarea name="reason" minLength={8} maxLength={500} required/></label><button>{en?"Revoke link":"Cabut tautan"}</button></form></details>}
-    </div>
+      <section className="qris-review-other-actions">
+        <Link href="/admin/reconciliation">
+          {en ? "Record a payment exception" : "Catat kasus pembayaran"}
+        </Link>
+        {user.role === "ADMIN" && (
+          <details>
+            <summary>
+              {en ? "Revoke tracking link" : "Cabut tautan pelacakan"}
+            </summary>
+            <p>
+              {en
+                ? "This revokes guest tracking access; verified email claims remain a separate recovery method."
+                : "Tindakan ini mencabut akses pelacakan tamu; klaim email terverifikasi tetap menjadi jalur pemulihan terpisah."}
+            </p>
+            <form action={revokeGuestAccess}>
+              <input type="hidden" name="id" value={row.id} />
+              <input type="hidden" name="scope" value={row.source_type} />
+              <label>
+                {en ? "Reason" : "Alasan"}
+                <textarea
+                  name="reason"
+                  minLength={8}
+                  maxLength={500}
+                  required
+                />
+              </label>
+              <button>{en ? "Revoke link" : "Cabut tautan"}</button>
+            </form>
+          </details>
+        )}
+      </section>
+    </main>
   );
 }

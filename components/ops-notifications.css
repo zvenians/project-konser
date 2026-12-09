@@ -1,0 +1,112 @@
+.ops-notifications {
+  position: relative;
+}
+.ops-notification-trigger {
+  position: relative;
+}
+.ops-notification-trigger > span {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  background: #171717;
+  color: white;
+  font-size: 10px;
+  min-width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  padding: 0 3px;
+}
+.ops-inbox {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 12px);
+  width: min(390px, calc(100vw - 32px));
+  max-height: min(600px, 80dvh);
+  overflow: auto;
+  background: #fff;
+  border: 1px solid #e5e5e5;
+  border-radius: 12px;
+  z-index: 110;
+  box-shadow: 0 8px 24px #0000000d;
+  color: #171717;
+}
+.ops-inbox > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px;
+  border-bottom: 1px solid #e5e5e5;
+}
+.ops-inbox button {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  padding: 8px;
+}
+.ops-inbox button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ops-inbox-tools {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px;
+}
+.ops-inbox p {
+  padding: 16px;
+  font-size: 13px;
+  color: #737373;
+}
+.ops-inbox ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.ops-inbox li {
+  border-top: 1px solid #f0f0f0;
+}
+.ops-inbox li a {
+  padding: 14px 16px;
+  display: grid;
+  gap: 5px;
+  text-decoration: none;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ops-inbox li a:hover {
+  background: #f7f7f8;
+}
+.ops-inbox li[data-unread="true"] a {
+  border-left: 3px solid #171717;
+  padding-left: 13px;
+  background: #fafafa;
+}
+.ops-inbox time {
+  color: #737373;
+  font-size: 11px;
+}
+.ops-inbox .ops-inbox-more {
+  width: 100%;
+  justify-content: center;
+  border-top: 1px solid #e5e5e5;
+  padding: 14px;
+}
+.ops-inbox :focus-visible {
+  outline: 2px solid #171717;
+  outline-offset: -3px;
+}
+@media (max-width: 600px) {
+  .ops-inbox {
+    position: fixed;
+    top: 70px;
+    right: 16px;
+  }
+}

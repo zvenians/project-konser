@@ -62,8 +62,14 @@ export default async function AccountPage({
       </div>
       {stream[0]?.total > 0 && (
         <div className="demo-result">
-          <strong>{en ? "Your livestream access is active." : "Akses livestream Anda aktif."}</strong>{" "}
-          <Link href="/livestream">{en ? "Watch Livestream" : "Tonton Livestream"} →</Link>
+          <strong>
+            {en
+              ? "Your livestream access is active."
+              : "Akses livestream Anda aktif."}
+          </strong>{" "}
+          <Link href="/livestream">
+            {en ? "Watch Livestream" : "Tonton Livestream"} →
+          </Link>
         </div>
       )}
       <nav className="admin-nav" aria-label={t.accountNavigation}>
@@ -107,7 +113,9 @@ export default async function AccountPage({
                     {secondaryStatus(locale, String(order.status))}
                   </p>
                   {demo && order.receipt_label && (
-                    <p className="demo-receipt">Receipt: {order.receipt_label} · {order.outcome}</p>
+                    <p className="demo-receipt">
+                      Receipt: {order.receipt_label} · {order.outcome}
+                    </p>
                   )}
                   <small>
                     {t.created}{" "}
@@ -143,30 +151,67 @@ export default async function AccountPage({
                 </div>
                 {order.status === "PENDING" && demo && (
                   <div className="payment-box demo-payment-box">
-                    <strong>{en ? "Mock payment gateway" : "Gateway pembayaran simulasi"}</strong>
-                    <p>{en ? "No real money will be collected." : "Tidak ada uang nyata yang ditagihkan."}</p>
+                    <strong>
+                      {en
+                        ? "Mock payment gateway"
+                        : "Gateway pembayaran simulasi"}
+                    </strong>
+                    <p>
+                      {en
+                        ? "No real money will be collected."
+                        : "Tidak ada uang nyata yang ditagihkan."}
+                    </p>
                     <div className="demo-payment-actions">
-                      {(["SUCCESS", "FAILED", "CANCELLED"] as const).map((outcome) => (
-                        <form action={simulateDemoPayment} key={outcome}>
-                          <input type="hidden" name="orderId" value={order.id} />
-                          <input type="hidden" name="outcome" value={outcome} />
-                          <button className={outcome === "SUCCESS" ? "" : "secondary-button"} type="submit">
-                            {outcome === "SUCCESS"
-                              ? en ? "Pay Successfully" : "Bayar berhasil"
-                              : outcome === "FAILED"
-                                ? en ? "Simulate Failed Payment" : "Simulasikan pembayaran gagal"
-                                : en ? "Simulate Cancelled Payment" : "Simulasikan pembatalan"}
-                          </button>
-                        </form>
-                      ))}
+                      {(["SUCCESS", "FAILED", "CANCELLED"] as const).map(
+                        (outcome) => (
+                          <form action={simulateDemoPayment} key={outcome}>
+                            <input
+                              type="hidden"
+                              name="orderId"
+                              value={order.id}
+                            />
+                            <input
+                              type="hidden"
+                              name="outcome"
+                              value={outcome}
+                            />
+                            <button
+                              className={
+                                outcome === "SUCCESS" ? "" : "secondary-button"
+                              }
+                              type="submit"
+                            >
+                              {outcome === "SUCCESS"
+                                ? en
+                                  ? "Pay Successfully"
+                                  : "Bayar berhasil"
+                                : outcome === "FAILED"
+                                  ? en
+                                    ? "Simulate Failed Payment"
+                                    : "Simulasikan pembayaran gagal"
+                                  : en
+                                    ? "Simulate Cancelled Payment"
+                                    : "Simulasikan pembatalan"}
+                            </button>
+                          </form>
+                        ),
+                      )}
                     </div>
                   </div>
                 )}
                 {order.status === "PENDING" && !demo && (
                   <div className="payment-box">
-                    <strong>QRIS STATIS</strong>
-                    <p>{en ? "Open the secure order page to scan QRIS and upload payment proof." : "Buka halaman pesanan aman untuk memindai QRIS dan mengunggah bukti pembayaran."}</p>
-                    <a href={`/orders/${order.id}`}>{en ? "Open payment page" : "Buka halaman pembayaran"} ↗</a>
+                    <strong>
+                      {locale === "id" ? "Bayar dengan QRIS" : "Pay with QRIS"}
+                    </strong>
+                    <p>
+                      {en
+                        ? "Open the secure order page to scan QRIS and upload payment proof."
+                        : "Buka halaman pesanan aman untuk memindai QRIS dan mengunggah bukti pembayaran."}
+                    </p>
+                    <a href={`/orders/${order.id}`}>
+                      {en ? "Open payment page" : "Buka halaman pembayaran"} ↗
+                    </a>
                   </div>
                 )}
                 {order.status === "PAYMENT_REVIEW" && (
@@ -186,8 +231,28 @@ export default async function AccountPage({
           <h2>{en ? "Simulated message history" : "Riwayat pesan simulasi"}</h2>
           <div className="record-list">
             {notifications.map((notification) => {
-              const message = notification.demo_message as { title?: string; body?: string; tickets?: Array<{ name: string; url: string }> } | null;
-              return <article className="record whatsapp-preview" key={notification.id}><div><strong>{message?.title}</strong><p>{message?.body}</p>{message?.tickets?.map((ticket) => <a href={ticket.url} key={ticket.url}>{en ? "Download" : "Unduh"} {ticket.name} PDF</a>)}</div><span className="demo-receipt">{notification.status}</span></article>;
+              const message = notification.demo_message as {
+                title?: string;
+                body?: string;
+                tickets?: Array<{ name: string; url: string }>;
+              } | null;
+              return (
+                <article
+                  className="record whatsapp-preview"
+                  key={notification.id}
+                >
+                  <div>
+                    <strong>{message?.title}</strong>
+                    <p>{message?.body}</p>
+                    {message?.tickets?.map((ticket) => (
+                      <a href={ticket.url} key={ticket.url}>
+                        {en ? "Download" : "Unduh"} {ticket.name} PDF
+                      </a>
+                    ))}
+                  </div>
+                  <span className="demo-receipt">{notification.status}</span>
+                </article>
+              );
             })}
           </div>
         </section>
@@ -210,7 +275,12 @@ export default async function AccountPage({
                   </code>
                 )}
                 <a href={`/api/tickets/${ticket.id}`}>
-                  {demo ? (en ? "Download demo ticket PDF" : "Unduh tiket demo PDF") : t.downloadOriginalPDF} ↗
+                  {demo
+                    ? en
+                      ? "Download demo ticket PDF"
+                      : "Unduh tiket demo PDF"
+                    : t.downloadOriginalPDF}{" "}
+                  ↗
                 </a>
               </article>
             ))}

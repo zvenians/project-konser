@@ -72,7 +72,7 @@ export async function GET(
     JOIN orders o ON o.id=i.order_id
     JOIN ticket_classes c ON c.id=i.class_id
     WHERE o.id=${order.id} AND o.status='CONFIRMED' AND o.is_demo=${demo} AND t.is_demo=${demo}
-      AND t.status='SOLD' AND c.mode='VENUE'
+      AND t.status='SOLD' AND c.pdf_class_id=t.class_id
     ORDER BY c.name,t.id LIMIT 101`;
   if (!tickets.length || tickets.length > 100) return unavailable();
   const transfer = new AbortController();

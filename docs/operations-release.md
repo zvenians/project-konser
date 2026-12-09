@@ -13,7 +13,7 @@ Open `/admin/login` for staff access. Buyer checkout and ticket claims remain se
 ## Production
 
 - Back up the production database with a PostgreSQL client matching the server major version, restore it to a private isolated database, and verify migrations 019–021 on the restored copy. Migration 019 records canonical QRIS references without rewriting historical receipts. Migration 020 adds donation outbox support and dispatch state without changing verified payments. Migration 021 restores the legacy refund status so refunded livestream orders can revoke access.
-- Confirm that preview and production databases, Blob stores, and provider settings are separate. Set all signing/authentication secrets only in the deployment environment.
+- Confirm that preview and production databases, private R2 buckets, and provider settings are separate. Set all signing/authentication secrets only in the deployment environment.
 - Approval schedules a scoped job after commit. Enable and verify the 10-minute recovery workflow using the [delivery configuration](delivery-operations.md) before relying on automatic retries. The daily Vercel cron remains available as a fallback.
 - Verify the backup by restoring it to an isolated database. Apply migrations before deploying the reviewed commit to production. Check staff sign-in and guest checkout on the live site after deployment.
 
@@ -75,3 +75,11 @@ Brevo uses rolling 24-hour attempt accounting with an atomic reservation. `BREVO
 UAT requires Preview, database `sof_uat_dec9`, and the separate private Preview bucket. It never contains official ticket PDFs/QRs. Simulated proof/Finance approval use the same order workflow; no real merchant QR is displayed. Real notifications are restricted server-side to the authorized test contacts. The provider relay stores only dispatch metadata and a keyed payload hash, not OTPs, message bodies or attachment contents. Uncertain acceptance is not retried. Verified provider callbacks are reconciled back into UAT. The existing Finance manual reconciliation remains available.
 
 UAT reset requires ADMIN and typed confirmation, preserves history, revokes guest/download access and marks all previous test QRs VOIDED. A prepared private PDF reserve supplies fresh QR identities. If reserve stock is insufficient, reset fails without partial changes. Run `node scripts/seed-uat.mjs --seed` using the private local UAT configuration to replenish the reserve; never target production.
+
+## Shared stock and operations UI release (039–042)
+
+The official 985 PDF identities are the shared admission-document pool. Venue packages map to their original category with one PDF per unit. Livestream package mapping, PDF units and venue admission rights are intentionally unset until organizer confirmation; livestream sales remain closed. No additional livestream PDF inventory is created. Reservation selects and locks the shared AVAILABLE rows and reserves them immediately in the transaction, preventing duplicate allocation within mixed carts and concurrent purchases. Approval verifies the mapped category and exact allocation count before issuing PDFs.
+
+The monochrome staff workspace applies to every role. Payment details separate private proof preview from the merchant verification form, require confirmation, preserve filters, and show actual issuance and channel delivery states. Payment, PDF issuance and delivery are independent states. A failed delivery does not revoke an issued ticket. Role-aware notifications are created by database triggers and have per-user persisted read state. Duplicate status updates do not create another notification. SENT means provider acceptance; only provider receipts establish DELIVERED/READ.
+
+Rehearse migrations against a restored private backup before applying them to production. Migrations preserve all ticket identities, barcodes, hashes, prices, allocations and financial records. Production sales switches are not changed by these migrations. Testing Center and reset remain strictly UAT-only; production resets are refused. Current check-in metrics exclude voided tickets, while check-in history remains stored.

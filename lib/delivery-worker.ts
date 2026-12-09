@@ -1,9 +1,18 @@
 import "server-only";
+import { eventOrganizer } from "@/lib/event-content";
 import { openPrivateObject } from "@/lib/private-storage";
 import { db } from "@/lib/db";
 import { createTicketDownloadToken } from "@/lib/download-tokens";
-import { createDonationReceiptToken, renderDonationReceipt, type DonationReceipt } from "@/lib/donation-receipts";
-import { productionProviders, ProviderSendError, realTransactionsEnabled } from "@/lib/providers";
+import {
+  createDonationReceiptToken,
+  renderDonationReceipt,
+  type DonationReceipt,
+} from "@/lib/donation-receipts";
+import {
+  productionProviders,
+  ProviderSendError,
+  realTransactionsEnabled,
+} from "@/lib/providers";
 import type { TransactionSql } from "postgres";
 import { reserveBrevoAttempt } from "@/lib/brevo-quota";
 import { replayDeliveryEvents } from "@/lib/delivery-events";
@@ -16,13 +25,20 @@ type DeliveryJob = {
   channel: "WHATSAPP" | "EMAIL";
   kind: string;
   recipient: string;
-  payload: {code?: string; expiresAt?: string};
+  payload: { code?: string; expiresAt?: string };
   dispatch_key: string;
   attempt_lease: string;
   created_at: Date;
 };
 type Attachment = { name: string; content: string };
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!));
+const escapeHtml = (value: string) =>
+  value.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        char
+      ]!,
+  );
 
 export function emailLayout(subject: string, body: string) {
   return `<!doctype html><html lang="id"><body style="margin:0;background:#f5f5dc;color:#121212;font-family:Arial,sans-serif">
@@ -30,11 +46,14 @@ export function emailLayout(subject: string, body: string) {
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#fff;border:1px solid #dedaca">
     <tr><td style="padding:18px 24px;background:#8b0000;color:#fff;font-weight:bold;font-size:16px">Symphony of Faith</td></tr>
     <tr><td style="padding:24px;line-height:1.6;font-size:16px"><h1 style="margin:0 0 16px;font-size:22px;line-height:1.3">${escapeHtml(subject)}</h1>${body}</td></tr>
-    <tr><td style="padding:14px 24px;border-top:1px solid #dedaca;color:#555;font-size:13px">Pesan transaksi dari panitia Symphony of Faith.</td></tr>
+    <tr><td style="padding:14px 24px;border-top:1px solid #dedaca;color:#555;font-size:13px">Pesan transaksi Symphony of Faith · ${escapeHtml(eventOrganizer)}.</td></tr>
     </table></td></tr></table></body></html>`;
 }
 
-export async function enqueueDonationDelivery(tx: TransactionSql, donationId: string) {
+export async function enqueueDonationDelivery(
+  tx: TransactionSql,
+  donationId: string,
+) {
   await tx`INSERT INTO delivery_jobs(donation_id,channel,kind,recipient,status)
     SELECT d.id, channel.name,'DONATION_FULFILLMENT',channel.address,CASE WHEN d.is_demo THEN 'SIMULATED' ELSE 'PENDING' END
     FROM donations d CROSS JOIN LATERAL (VALUES ('WHATSAPP',d.donor_phone),('EMAIL',d.donor_email)) channel(name,address)
@@ -42,14 +61,28 @@ export async function enqueueDonationDelivery(tx: TransactionSql, donationId: st
     ON CONFLICT (donation_id,channel,kind,recipient) DO NOTHING`;
 }
 
-export async function retryDeliveryJob(id: string, actorId: string, reason = "", dispatchKey = "") {
-  if (!realTransactionsEnabled() || reason.trim().length < 10 || reason.length > 500 || !dispatchKey) return false;
-  return db().begin(async tx => {
-    const [actor] = await tx`SELECT id FROM users WHERE id=${actorId} AND role IN ('ADMIN','FINANCE') AND is_demo=false FOR SHARE`;
+export async function retryDeliveryJob(
+  id: string,
+  actorId: string,
+  reason = "",
+  dispatchKey = "",
+) {
+  if (
+    !realTransactionsEnabled() ||
+    reason.trim().length < 10 ||
+    reason.length > 500 ||
+    !dispatchKey
+  )
+    return false;
+  return db().begin(async (tx) => {
+    const [actor] =
+      await tx`SELECT id FROM users WHERE id=${actorId} AND role IN ('ADMIN','FINANCE') AND is_demo=false FOR SHARE`;
     if (!actor) return false;
-    const [previous] = await tx`SELECT * FROM delivery_jobs WHERE id=${id} AND dispatch_key=${dispatchKey}::uuid FOR UPDATE`;
+    const [previous] =
+      await tx`SELECT * FROM delivery_jobs WHERE id=${id} AND dispatch_key=${dispatchKey}::uuid FOR UPDATE`;
     if (!previous) return false;
-    const [job] = await tx`UPDATE delivery_jobs j SET status='PENDING',attempts=0,last_error=NULL,
+    const [job] =
+      await tx`UPDATE delivery_jobs j SET status='PENDING',attempts=0,last_error=NULL,
       failure_class=NULL,manual_retry_count=manual_retry_count+1,last_manual_retry_at=now(),
       next_attempt_at=greatest(next_attempt_at,now()+interval '5 minutes'),updated_at=now(),dispatch_key=gen_random_uuid(),
       attempt_lease=NULL,submission_started_at=NULL,provider_reference=NULL,provider_name=NULL
@@ -61,22 +94,36 @@ export async function retryDeliveryJob(id: string, actorId: string, reason = "",
       RETURNING j.id,j.channel,j.dispatch_key,j.manual_retry_count`;
     if (!job) return false;
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
-      VALUES (${actorId},'RETRY_DELIVERY',${id},${tx.json({ channel: job.channel, reason: reason.trim(),
-        previousStatus: previous.status, failureClass: previous.failure_class, attempts: previous.attempts,
-        dispatchKey: previous.dispatch_key, nextDispatchKey: job.dispatch_key, manualRetryCount: job.manual_retry_count,
-        provider: previous.provider_name, providerReference: previous.provider_reference })})`;
+      VALUES (${actorId},'RETRY_DELIVERY',${id},${tx.json({
+        channel: job.channel,
+        reason: reason.trim(),
+        previousStatus: previous.status,
+        failureClass: previous.failure_class,
+        attempts: previous.attempts,
+        dispatchKey: previous.dispatch_key,
+        nextDispatchKey: job.dispatch_key,
+        manualRetryCount: job.manual_retry_count,
+        provider: previous.provider_name,
+        providerReference: previous.provider_reference,
+      })})`;
     return true;
   });
 }
 
-export async function processDeliveryJobs(limit = 40, scope: DeliveryScope = {}, providers = productionProviders) {
+export async function processDeliveryJobs(
+  limit = 40,
+  scope: DeliveryScope = {},
+  providers = productionProviders,
+) {
   if (!realTransactionsEnabled()) return { processed: 0, disabled: true };
-  const boundedLimit = Number.isFinite(limit) ? Math.max(1, Math.min(Math.floor(limit), 100)) : 40;
+  const boundedLimit = Number.isFinite(limit)
+    ? Math.max(1, Math.min(Math.floor(limit), 100))
+    : 40;
   const deadline = Date.now() + 45_000;
   let claimed = 0;
   let processed = 0;
   const { orderId = null, donationId = null, jobId = null } = scope;
-  await db().begin(async tx => {
+  await db().begin(async (tx) => {
     await tx`WITH expired AS (
       SELECT j.id FROM delivery_jobs j WHERE j.status='PROCESSING' AND j.updated_at<now()-interval '5 minutes'
       AND (${orderId}::uuid IS NULL OR j.order_id=${orderId}) AND (${donationId}::uuid IS NULL OR j.donation_id=${donationId})
@@ -92,8 +139,12 @@ export async function processDeliveryJobs(limit = 40, scope: DeliveryScope = {},
         ELSE 'Provider acceptance unknown; reconcile before resending' END,attempt_lease=NULL,updated_at=now()
       FROM expired WHERE j.id=expired.id`;
   });
-  while (claimed < boundedLimit && Date.now() < deadline && realTransactionsEnabled()) {
-    const jobs = await db().begin(async tx => {
+  while (
+    claimed < boundedLimit &&
+    Date.now() < deadline &&
+    realTransactionsEnabled()
+  ) {
+    const jobs = await db().begin(async (tx) => {
       return tx<DeliveryJob[]>`WITH picked AS (
       SELECT j.id FROM delivery_jobs j
       WHERE (j.status='PENDING' OR (j.status='FAILED' AND j.failure_class='TEMPORARY'))
@@ -102,7 +153,7 @@ export async function processDeliveryJobs(limit = 40, scope: DeliveryScope = {},
       AND (${jobId}::uuid IS NULL OR j.id=${jobId})
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
-      ORDER BY (right(j.kind,4)='_OTP') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4,boundedLimit-claimed)} FOR UPDATE OF j SKIP LOCKED
+      ORDER BY (right(j.kind,4)='_OTP') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4, boundedLimit - claimed)} FOR UPDATE OF j SKIP LOCKED
     ) UPDATE delivery_jobs j SET status='PROCESSING',attempts=j.attempts+1,attempt_lease=gen_random_uuid(),
         dispatch_key=CASE WHEN j.status='FAILED' THEN gen_random_uuid() ELSE j.dispatch_key END,
         failure_class=NULL,submission_started_at=NULL,provider_name=NULL,provider_reference=NULL,updated_at=now()
@@ -110,35 +161,62 @@ export async function processDeliveryJobs(limit = 40, scope: DeliveryScope = {},
     });
     if (!jobs.length) break;
     claimed += jobs.length;
-    const results = await Promise.all(jobs.map(job => processJob(job, providers, deadline)));
+    const results = await Promise.all(
+      jobs.map((job) => processJob(job, providers, deadline)),
+    );
     processed += results.filter(Boolean).length;
   }
   return { processed, claimed, disabled: false };
 }
 
-export function classifyDeliveryFailure(error: unknown, submissionStarted: boolean, accepted = false) {
-  if (accepted || (error instanceof ProviderSendError && error.uncertain)) return "UNKNOWN";
-  if (error instanceof ProviderSendError) return /HTTP 429\b/.test(error.message) ? "TEMPORARY" : "PERMANENT";
-  if (error instanceof Error && /belum dikonfigurasi|belum diaktifkan|tidak dikenal|harus endpoint resmi/.test(error.message)) return "PERMANENT";
+export function classifyDeliveryFailure(
+  error: unknown,
+  submissionStarted: boolean,
+  accepted = false,
+) {
+  if (accepted || (error instanceof ProviderSendError && error.uncertain))
+    return "UNKNOWN";
+  if (error instanceof ProviderSendError)
+    return /HTTP 429\b/.test(error.message) ? "TEMPORARY" : "PERMANENT";
+  if (
+    error instanceof Error &&
+    /belum dikonfigurasi|belum diaktifkan|tidak dikenal|harus endpoint resmi/.test(
+      error.message,
+    )
+  )
+    return "PERMANENT";
   return submissionStarted ? "UNKNOWN" : "TEMPORARY";
 }
 
-async function processJob(job: DeliveryJob, providers: typeof productionProviders, deadline: number) {
+async function processJob(
+  job: DeliveryJob,
+  providers: typeof productionProviders,
+  deadline: number,
+) {
   const isOtp = job.kind.endsWith("_OTP");
   let accepted = false;
   let acceptedReference: string | null = null;
   let submissionStarted = false;
   try {
-    const expiresAt = Date.parse(job.payload.expiresAt || "") || job.created_at.getTime() + 300_000;
-    if (isOtp && (!job.payload.code || !/^\d{6}$/.test(job.payload.code) || expiresAt<=Date.now())) {
+    const expiresAt =
+      Date.parse(job.payload.expiresAt || "") ||
+      job.created_at.getTime() + 300_000;
+    if (
+      isOtp &&
+      (!job.payload.code ||
+        !/^\d{6}$/.test(job.payload.code) ||
+        expiresAt <= Date.now())
+    ) {
       await db()`UPDATE delivery_jobs SET status='FAILED',failure_class='PERMANENT',attempts=5,payload='{}',last_error='Kode OTP kedaluwarsa.',
         attempt_lease=NULL,updated_at=now() WHERE id=${job.id} AND attempt_lease=${job.attempt_lease}`;
       return false;
     }
     const whatsapp = job.channel === "WHATSAPP";
     const message = await prepareMessage(job, isOtp);
-    const provider = whatsapp ? process.env.NOTIFICATION_PROVIDER?.trim().toLowerCase() || "disabled" : process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo";
-    const started = await db().begin(async tx => {
+    const provider = whatsapp
+      ? process.env.NOTIFICATION_PROVIDER?.trim().toLowerCase() || "disabled"
+      : process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo";
+    const started = await db().begin(async (tx) => {
       const [leased] = await tx`SELECT id FROM delivery_jobs WHERE id=${job.id}
         AND status='PROCESSING' AND attempt_lease=${job.attempt_lease} FOR UPDATE`;
       if (!leased) return false;
@@ -147,7 +225,12 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
           WHERE id=${job.id}`;
         return false;
       }
-      if (!whatsapp && provider === "brevo" && process.env.BREVO_API_KEY?.trim() && process.env.BREVO_SENDER_EMAIL?.trim()) {
+      if (
+        !whatsapp &&
+        provider === "brevo" &&
+        process.env.BREVO_API_KEY?.trim() &&
+        process.env.BREVO_SENDER_EMAIL?.trim()
+      ) {
         const retryAt = await reserveBrevoAttempt(tx, job.dispatch_key, isOtp);
         if (retryAt) {
           const expiresWhileWaiting = isOtp && expiresAt <= retryAt.getTime();
@@ -173,11 +256,23 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
     if (!started) return false;
     submissionStarted = true;
     const result = whatsapp
-      ? await providers.notification.sendTemplate({ recipient: job.recipient, reference: job.dispatch_key, template: message.template, variables: message.variables })
-      : await providers.email.send({ recipient: job.recipient, reference: job.dispatch_key, subject: message.subject, html: emailLayout(message.subject, message.html), attachments: message.attachments });
+      ? await providers.notification.sendTemplate({
+          recipient: job.recipient,
+          reference: job.dispatch_key,
+          template: message.template,
+          variables: message.variables,
+        })
+      : await providers.email.send({
+          recipient: job.recipient,
+          reference: job.dispatch_key,
+          subject: message.subject,
+          html: emailLayout(message.subject, message.html),
+          attachments: message.attachments,
+        });
     accepted = true;
     acceptedReference = result.reference;
-    const [acknowledged] = await db()`UPDATE delivery_jobs SET status=CASE WHEN status='PROCESSING' THEN 'SENT' ELSE status END,
+    const [acknowledged] =
+      await db()`UPDATE delivery_jobs SET status=CASE WHEN status='PROCESSING' THEN 'SENT' ELSE status END,
       provider_reference=coalesce(provider_reference,${result.reference}),
       failure_class=CASE WHEN status='PROCESSING' THEN NULL ELSE failure_class END,
       last_error=CASE WHEN status='PROCESSING' THEN NULL ELSE last_error END,
@@ -185,17 +280,38 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
       WHERE id=${job.id} AND dispatch_key=${job.dispatch_key}::uuid
       AND (status IN ('SENT','DELIVERED','READ','UNKNOWN','FAILED') OR (status='PROCESSING' AND attempt_lease=${job.attempt_lease}))
       RETURNING provider_reference`;
-    if (acknowledged && (provider === "dikontak" || provider === "brevo" || provider === "meta")) {
-      await replayDeliveryEvents(provider, job.channel, acknowledged.provider_reference);
+    if (
+      acknowledged &&
+      (provider === "dikontak" || provider === "brevo" || provider === "meta")
+    ) {
+      await replayDeliveryEvents(
+        provider,
+        job.channel,
+        acknowledged.provider_reference,
+      );
     }
     return true;
   } catch (error) {
-    const failureClass = classifyDeliveryFailure(error, submissionStarted, accepted);
+    const failureClass = classifyDeliveryFailure(
+      error,
+      submissionStarted,
+      accepted,
+    );
     const uncertain = failureClass === "UNKNOWN";
-    const message = error instanceof Error ? error.message.slice(0,250) : "Pengiriman gagal.";
+    const message =
+      error instanceof Error
+        ? error.message.slice(0, 250)
+        : "Pengiriman gagal.";
     // Don't persist SQL/blob diagnostics: they may include private storage URLs.
-    const safeError = error instanceof ProviderSendError || /^([A-Z_]+ belum dikonfigurasi\.|.* belum diaktifkan oleh penyelenggara\.)$/.test(message)
-      ? message : uncertain ? "Provider acceptance unknown; reconcile before resending" : "Persiapan pengiriman gagal.";
+    const safeError =
+      error instanceof ProviderSendError ||
+      /^([A-Z_]+ belum dikonfigurasi\.|.* belum diaktifkan oleh penyelenggara\.)$/.test(
+        message,
+      )
+        ? message
+        : uncertain
+          ? "Provider acceptance unknown; reconcile before resending"
+          : "Persiapan pengiriman gagal.";
     await db()`UPDATE delivery_jobs SET status=${uncertain ? "UNKNOWN" : "FAILED"},failure_class=${failureClass},last_error=${safeError},
       provider_reference=coalesce(provider_reference,${acceptedReference}),
       next_attempt_at=now()+(least(attempts,5)*interval '5 minutes'),attempt_lease=NULL,updated_at=now()
@@ -205,33 +321,61 @@ async function processJob(job: DeliveryJob, providers: typeof productionProvider
 }
 
 function appOrigin() {
-  const url = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online");
-  if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid delivery origin");
+  const url = new URL(
+    process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online",
+  );
+  if (url.protocol !== "https:" || url.username || url.password)
+    throw new Error("Invalid delivery origin");
   return url.origin;
 }
 
-async function prepareMessage(job: DeliveryJob, isOtp: boolean): Promise<{
-  template: string; variables: string[]; subject: string; html: string; attachments?: Attachment[];
+async function prepareMessage(
+  job: DeliveryJob,
+  isOtp: boolean,
+): Promise<{
+  template: string;
+  variables: string[];
+  subject: string;
+  html: string;
+  attachments?: Attachment[];
 }> {
-  if (isOtp) return {
-    template: "symphony_otp", variables: [job.payload.code!, "5"], subject: "Kode akses Symphony of Faith",
-    html: `<p>Kode verifikasi Anda: <strong>${escapeHtml(job.payload.code!)}</strong>. Berlaku 5 menit sejak diminta.</p>`,
-  };
+  if (isOtp)
+    return {
+      template: "symphony_otp",
+      variables: [job.payload.code!, "5"],
+      subject: "Kode akses Symphony of Faith",
+      html: `<p>Kode verifikasi Anda: <strong>${escapeHtml(job.payload.code!)}</strong>. Berlaku 5 menit sejak diminta.</p>`,
+    };
   const origin = appOrigin();
   if (job.donation_id) {
-    const [donation] = await db()<DonationReceipt[]>`SELECT id,amount,verified_at FROM donations WHERE id=${job.donation_id}
+    const [donation] = await db()<
+      DonationReceipt[]
+    >`SELECT id,amount,verified_at FROM donations WHERE id=${job.donation_id}
       AND is_demo=false AND status='VERIFIED' AND verified_at IS NOT NULL`;
     if (!donation) throw new Error("Donation no longer verified");
     const token = await createDonationReceiptToken(donation.id);
     const url = `${origin}/api/donations/${donation.id}/receipt?token=${encodeURIComponent(token)}`;
     const amount = `Rp${Number(donation.amount).toLocaleString("id-ID")}`;
     return {
-      template: "symphony_donation", variables: [amount, url], subject: "Bukti donasi Symphony of Faith",
+      template: "symphony_donation",
+      variables: [amount, url],
+      subject: "Bukti donasi Symphony of Faith",
       html: `<p>Terima kasih. Panitia telah memverifikasi donasi Anda sebesar ${amount}.</p><p><a href="${escapeHtml(url)}">Unduh bukti donasi</a> (berlaku 7 hari).</p>`,
-      attachments: job.channel === "EMAIL" ? [{ name: "Bukti-donasi-Symphony-of-Faith.pdf", content: (await renderDonationReceipt(donation)).toString("base64") }] : undefined,
+      attachments:
+        job.channel === "EMAIL"
+          ? [
+              {
+                name: "Bukti-donasi-Symphony-of-Faith.pdf",
+                content: (await renderDonationReceipt(donation)).toString(
+                  "base64",
+                ),
+              },
+            ]
+          : undefined,
     };
   }
-  const [order] = await db()`SELECT id,buyer_name FROM orders WHERE id=${job.order_id} AND status='CONFIRMED' AND is_demo=false`;
+  const [order] =
+    await db()`SELECT id,buyer_name FROM orders WHERE id=${job.order_id} AND status='CONFIRMED' AND is_demo=false`;
   if (!order) throw new Error("Order no longer confirmed");
   const [tickets, stream] = await Promise.all([
     db()`SELECT t.id,t.file_key,coalesce(t.original_name,c.name || '-' || t.id || '.pdf') AS name FROM ticket_inventory t
@@ -240,12 +384,16 @@ async function prepareMessage(job: DeliveryJob, isOtp: boolean): Promise<{
     db()`SELECT 1 FROM stream_entitlements WHERE order_id=${order.id} AND active=true LIMIT 1`,
   ]);
   const streamUrl = stream.length ? `${origin}/livestream` : "";
-  const reference = String(order.id).slice(0,8).toUpperCase();
-  if (!tickets.length && streamUrl) return {
-    template: "symphony_livestream", variables: [reference, streamUrl], subject: "Akses livestream Symphony of Faith",
-    html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, tiket livestream Anda telah aktif.</p><p><a href="${escapeHtml(streamUrl)}">Buka livestream</a> dan masuk dengan email pembelian.</p>`,
-  };
-  if (!tickets.length) throw new Error("Order has no active entitlement or tickets");
+  const reference = String(order.id).slice(0, 8).toUpperCase();
+  if (!tickets.length && streamUrl)
+    return {
+      template: "symphony_livestream",
+      variables: [reference, streamUrl],
+      subject: "Akses livestream Symphony of Faith",
+      html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, tiket livestream Anda telah aktif.</p><p><a href="${escapeHtml(streamUrl)}">Buka livestream</a> dan masuk dengan email pembelian.</p>`,
+    };
+  if (!tickets.length)
+    throw new Error("Order has no active entitlement or tickets");
   const token = await createTicketDownloadToken(order.id, undefined, 1440);
   const ticketUrl = `${origin}/tickets/delivery/${order.id}?token=${encodeURIComponent(token)}`;
   const attachments: Attachment[] = [];
@@ -255,18 +403,33 @@ async function prepareMessage(job: DeliveryJob, isOtp: boolean): Promise<{
       try {
         const blob = await openPrivateObject(ticket.file_key);
         if (!blob?.stream) break;
-        if (totalBytes + blob.size > 7_000_000) { await blob.stream.cancel(); break; }
-        const bytes = Buffer.from(await new Response(blob.stream).arrayBuffer());
+        if (totalBytes + blob.size > 7_000_000) {
+          await blob.stream.cancel();
+          break;
+        }
+        const bytes = Buffer.from(
+          await new Response(blob.stream).arrayBuffer(),
+        );
         totalBytes += bytes.length;
         if (totalBytes > 7_000_000) break;
-        attachments.push({ name: ticket.name, content: bytes.toString("base64") });
-      } catch { break; } // Every PDF remains available through the private link.
+        attachments.push({
+          name: ticket.name,
+          content: bytes.toString("base64"),
+        });
+      } catch {
+        break;
+      } // Every PDF remains available through the private link.
     }
   }
   const resend = job.kind === "TICKET_RESEND";
   return {
-    template: resend ? "symphony_ticket_resend" : "symphony_order_delivery", variables: resend ? [reference, ticketUrl] : [reference, ticketUrl, streamUrl || "-"],
-    subject: resend ? "Klaim tiket Symphony of Faith" : "Pembayaran terverifikasi · Symphony of Faith",
+    template: resend ? "symphony_ticket_resend" : "symphony_order_delivery",
+    variables: resend
+      ? [reference, ticketUrl]
+      : [reference, ticketUrl, streamUrl || "-"],
+    subject: resend
+      ? "Klaim tiket Symphony of Faith"
+      : "Pembayaran terverifikasi · Symphony of Faith",
     html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, ${resend ? "tiket Anda siap diunduh kembali." : "pembayaran Anda telah terverifikasi."} Nomor pesanan: <strong>${reference}</strong>.</p><p><a href="${escapeHtml(ticketUrl)}">Unduh tiket PDF</a> (berlaku 24 jam).</p>${streamUrl ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a> dan masuk dengan email pembelian.</p>` : ""}`,
     attachments,
   };

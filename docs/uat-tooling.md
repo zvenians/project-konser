@@ -37,7 +37,7 @@ A reset atomically:
 
 No PDF rendering, R2 upload or provider call occurs in reset. SQL has a 3-second lock timeout and a 15-second statement timeout; post-write checks run inside the same transaction. Repeating a successful request key returns the original result without another reset.
 
-**After each successful reset, run `node scripts/seed-uat.mjs --seed` to refill the reserve before the next reset.** This creates only another 985 staged identities; it does not replenish or modify allocated active stock. If reserve is insufficient, reset fails before changing data. There is no unlimited background PDF generation and no hidden provider job. A message already submitted to an external provider cannot be recalled; reset revokes its ticket links and prevents an old local worker acknowledgement from reviving dispatch state.
+**Migration 040 adds resumable reserve preparation from `/admin/testing`.** Use **Prepare / resume reserve** to stage missing PDFs, or confirm **Reset preview UAT** to prepare them first and then perform the atomic reset. Work is split into five-PDF requests with persisted IDs, hashes and expiring leases. Conditional R2 uploads never overwrite existing files. Each downloaded PDF is SHA-256 verified before the complete batch enters the reserve ledger. Interrupted requests resume with the same identities. A successful reset request is idempotent, and the next reset prepares fresh reserve again without requiring a terminal. The seed CLI remains an optional bootstrap/recovery tool. Preparation never changes existing orders or active inventory. If reserve is insufficient, reset fails before changing data. There is no unlimited background PDF generation and no hidden provider job. A message already submitted to an external provider cannot be recalled; reset revokes its ticket links and prevents an old local worker acknowledgement from reviving dispatch state.
 
 ## Verification
 
@@ -47,3 +47,13 @@ node scripts/uat-reset-integration.mjs
 ```
 
 The integration rehearsal uses the already-running local PostgreSQL on port 58431, creates a distinct schema in local `sof_uat_dec9`, runs migrations and reapplies 037 twice. It checks staff role refusal, fresh IDs, retained history, request idempotency, reserve exhaustion rollback and an overlapping delivery submission. It does not start a server, contact providers, read original QR data or run a build. Rehearsal schemas are kept for inspection.
+
+## Testing Center and shared inventory
+
+`/admin/testing` is rendered only for an authenticated ADMIN under strict Preview UAT guards. It provides actual stock and reserve counts, database checks with persisted PASS/FAIL evidence, links to normal checkout/claim/donation/check-in flows, and an explicit temporary livestream-to-PDF mapping test. That test uses the real reservation helper inside a rolled-back savepoint; it never saves an official mapping, issues tickets, grants venue admission or opens sales.
+
+Migrations 039 and 042 separate a sales package from its PDF pool, units and admission rights. Venue packages retain their original pool. The seven livestream mappings stay NULL until confirmed by the organizer. Both attendance types then reserve the same original PDF rows atomically. The capacity is 985 in total, never 985 per attendance type. Donations do not use inventory.
+
+Only the approved test WhatsApp and email are accepted before checkout or donation writes. The quota action reads the authenticated production relay's actual rolling dispatch ledger and Brevo attempt budget; it does not claim to report WhatsApp account credit. SENT means provider acceptance; DELIVERED and READ require provider evidence. Never resend an accepted/unknown job to manufacture a success status.
+
+An operator must explicitly authorize a reset of their current UAT transactions. Reset retains history, cancels access and voids old QR identities. Production sales settings, accounts, ticket PDFs and stock are outside this tool's scope.

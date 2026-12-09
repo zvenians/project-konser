@@ -81,8 +81,8 @@ test("regular login cannot bypass demo staff access code", () => {
 
 test("expired demo payment commits stock restoration before surfacing error", async () => {
   const source = await readFile(new URL("../app/actions.ts", import.meta.url), "utf8");
-  const restore = source.indexOf("return { expired: true }");
-  const afterCommitError = source.indexOf("if (result.expired) throw new Error");
+  const restore = source.search(/return\s*\{\s*expired:\s*true\s*\}/);
+  const afterCommitError = source.search(/if\s*\(result\.expired\)\s*throw new Error/);
   assert.ok(restore > 0);
   assert.ok(afterCommitError > restore);
 });
