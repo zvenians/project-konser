@@ -62,11 +62,14 @@
 .ops-page .metric-grid a { display: grid; gap: .45rem; text-decoration: none; }
 
 .ops-content .table-scroll {
+  color: var(--brand-charcoal);
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   margin-block: 1rem;
 }
+.ops-content .panel { color: var(--brand-charcoal); }
+.ops-content .panel.ops-links label { color: var(--brand-charcoal); }
 .ops-content table {
   width: 100%;
   border-collapse: collapse;

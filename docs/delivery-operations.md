@@ -146,6 +146,8 @@ The owner confirmed QRIS receipt; no transfer was repeated. The existing Rp750,0
 
 ## Current manual support policy, 9 December 2026
 
+Latest real callback verification: the new structured Utility test `6954066d-eea8-45f1-9d0f-f5bc3ceb2ef1` was accepted as provider message `420f6bc1-8c6f-46e7-90ee-c73072db7113`. Actual authenticated SENT and DELIVERED callbacks arrived and correlated automatically. Production Utility configuration now uses `DIKONTAK_API_MODE=structured` (`/api/v3/waba/template` with `reference_id`). Keep `DIKONTAK_OTP_API_MODE=shared` and the validated body/button override for OTP. This proves automatic delivery callbacks for this new real Utility message; it does not retrospectively certify older legacy Shared messages or prove a real READ callback. Finance reconciliation remains available for missing receipts. Diagnostic sending is disabled after the test.
+
 ## Refunds and ticket changes
 
 All refund and ticket-change requests go directly to the Symphony of Faith organizer via official WhatsApp [0823-7921-9493 (+6282379219493)](https://wa.me/6282379219493). The organizer decides each request; submission does not guarantee approval. The website does not promise an automatic refund, request form or payment reversal. Existing internal refund and access-revocation controls remain available for authorized staff after the organizer's decision.
