@@ -1,5 +1,6 @@
 "use server";
 
+import { productionReadiness } from "@/lib/production-readiness";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireStreamOperator } from "@/lib/auth";
@@ -50,8 +51,16 @@ export async function updateLivestreamOperations(form: FormData) {
   );
   if (viewerAccess && !streamingReady)
     redirect("/admin/livestream?error=video");
+  if (
+    !operator.is_demo &&
+    viewerAccess &&
+    fields.state === "LIVE" &&
+    !(await productionReadiness("LIVESTREAM", "playback")).ready
+  )
+    redirect("/admin/livestream?error=readiness");
   await db().begin(async (tx) => {
-    const [stored] = await tx`SELECT value FROM site_settings WHERE key='stream' FOR UPDATE`;
+    const [stored] =
+      await tx`SELECT value FROM site_settings WHERE key='stream' FOR UPDATE`;
     const next = { ...settingValue(stored?.value), ...value };
     await tx`INSERT INTO site_settings(key,value) VALUES ('stream',${tx.json(next)})
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`;

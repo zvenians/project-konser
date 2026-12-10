@@ -1,3 +1,5 @@
+import { brevoQuotaConfiguration } from "../lib/brevo-quota-policy.ts";
+import { ticketAvailability } from "../lib/ticket-availability.ts";
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { z } from "zod";
@@ -34,6 +36,7 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
     "../lib/production-readiness.ts",
     {
       "server-only": {},
+      "@/lib/brevo-quota-policy": {brevoQuotaConfiguration},
       "@/lib/db": { db: () => tx },
       "@/lib/providers": { realTransactionsEnabled: () => true },
       "@/lib/readiness-policy": policy,
@@ -136,6 +139,7 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
     "@/lib/payment-proof-cleanup": {},
     "@/lib/buyer-order": {},
     "@/lib/production-readiness": { requireSalesReady: async () => {} },
+    "@/lib/ticket-availability": {ticketAvailability},
     "@/lib/uat-contact": { assertUatBuyerContact() {} },
     "@/lib/shared-inventory": { reservePdfPool },
     "@/lib/security-rate-limit": { consumeRateLimit: async () => true },

@@ -18,6 +18,10 @@ import {
 import { getLocale, formatEventDate, translate } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { expireReservations } from "@/lib/orders";
+import {
+  ticketAvailability,
+  type TicketCatalogRow,
+} from "@/lib/ticket-availability";
 import { productionReadiness } from "@/lib/production-readiness";
 
 export const dynamic = "force-dynamic";
@@ -40,13 +44,13 @@ const messages = {
       "Pilih kategori tiket dan nikmati konsernya langsung di Tiara Convention Hall.",
     livestreamPackages: "Paket livestream",
     livestreamPackagesText:
-      "Nonton dari mana saja lewat akses digital yang disiapkan khusus untuk konser ini.",
+      "Pilihan paket dengan akses livestream. Lihat detail tiket untuk hak masuk venue.",
     contributionProgram: "Program kontribusi",
     share: "Bagikan",
     about: "Tentang acara",
     details: "Informasi acara",
     ticketInfo:
-      "Tiket venue akan terbit setelah pembayaran terverifikasi. Untuk livestream, akses menonton akan terbuka saat siaran diaktifkan.",
+      "Tiket PDF diterbitkan setelah pembayaran terverifikasi. Pembeli paket livestream dapat masuk ruang tunggu sebelum siaran dimulai.",
     venueInfo: "Lokasi",
     directions: "Buka peta",
     organizer: "Penyelenggara",
@@ -74,13 +78,13 @@ const messages = {
       "Choose your seat for an in-person experience at Tiara Convention Hall.",
     livestreamPackages: "Livestream packages",
     livestreamPackagesText:
-      "Join the concert from anywhere with separate digital access.",
+      "Packages with livestream access. Check ticket details for venue admission.",
     contributionProgram: "Contribution program",
     share: "Share",
     about: "About the event",
     details: "Event information",
     ticketInfo:
-      "Venue tickets are issued after payment verification. Livestream tickets grant access when the organizer activates the broadcast.",
+      "PDF tickets are issued after payment verification. Livestream buyers can enter the waiting room before the broadcast starts.",
     venueInfo: "Location",
     directions: "Open map",
     organizer: "Organizer",
@@ -123,11 +127,12 @@ export default async function EventPage() {
       href: organizerSupport.whatsappUrl,
     },
   ];
-  const classes =
-    await db()`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.purchase_limit,c.sale_enabled,e.streaming_ready,
+  const classes = await db()<
+    TicketCatalogRow[]
+  >`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.purchase_limit,c.sale_enabled,
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS inventory_available,
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')),0) AS stream_reserved
-      FROM ticket_classes c JOIN events e ON e.id=c.event_id LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id GROUP BY c.id,e.streaming_ready ORDER BY c.price DESC`;
+      FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id GROUP BY c.id ORDER BY c.price DESC`;
   const optionsFor = (
     mode: "VENUE" | "LIVESTREAM",
     catalogue: ReadonlyArray<{
@@ -144,35 +149,18 @@ export default async function EventPage() {
           : row?.purchase_limit == null
             ? null
             : Number(row?.purchase_limit);
-      const sharedAvailable = row?.pdf_class_id
-        ? Math.floor(
-            Number(row.inventory_available ?? 0) /
-              Number(row.pdf_units_per_unit || 1),
-          )
-        : 0;
-      const available =
-        mode === "LIVESTREAM" && capacity !== null
-          ? Math.min(
-              sharedAvailable,
-              Math.max(0, capacity - Number(row?.stream_reserved ?? 0)),
-            )
-          : sharedAvailable;
+      const availability = row
+        ? ticketAvailability(row, ready[mode])
+        : { available: 0, active: false, soldOut: false };
       return {
         id: String(row?.id ?? ""),
         name: item.name,
         mode,
         price: Number(row?.price ?? item.price),
         capacity,
-        available,
-        active:
-          ready[mode] &&
-          Boolean(row?.sale_enabled) &&
-          available > 0 &&
-          (mode === "VENUE" ||
-            (Boolean(row?.streaming_ready) &&
-              Boolean(row?.pdf_units_per_unit) &&
-              row?.venue_admission !== null)),
-        soldOut: Boolean(row?.sale_enabled) && available === 0,
+        ...availability,
+        venueAdmission: row?.venue_admission === true,
+        pdfUnits: row?.pdf_units_per_unit ?? undefined,
       };
     });
   const venueOptions = optionsFor("VENUE", venueClasses);

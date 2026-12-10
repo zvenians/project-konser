@@ -1,3 +1,7 @@
+import { LivestreamPackageForm } from "@/components/livestream-package-form";
+import { ticketAvailability } from "@/lib/ticket-availability";
+import { productionReadiness } from "@/lib/production-readiness";
+import { readinessLabel } from "@/lib/readiness-labels";
 import { staffPage } from "@/lib/admin-access";
 import { setTicketSale, verifyTicket } from "@/app/actions";
 import { db } from "@/lib/db";
@@ -12,8 +16,11 @@ export default async function Inventory() {
   const en = locale === "en";
   const t = secondaryMessages(locale).admin;
   const demo = demoModeEnabled();
+  const readiness = demo
+    ? { ready: true, missing: [] }
+    : await productionReadiness("LIVESTREAM");
   const [stock, review, batches] = await Promise.all([
-    db()`SELECT c.id,c.name,c.mode,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.sales_target,c.purchase_limit,c.sale_enabled,
+    db()`SELECT c.id,c.name,c.mode,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.sales_target,c.purchase_limit,c.sale_enabled,
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo}) AS available,
       count(t.id) FILTER(WHERE t.status='RESERVED' AND t.is_demo=${demo}) AS reserved,
       count(t.id) FILTER(WHERE t.status='SOLD' AND t.is_demo=${demo}) AS sold,
@@ -68,14 +75,21 @@ export default async function Inventory() {
                   <td>{row.sales_target ?? "—"}</td>
                   <td>{row.purchase_limit ?? "—"}</td>
                   <td>
-                    {row.pdf_class_id
-                      ? Math.floor(
-                          Number(row.available) /
-                            Number(row.pdf_units_per_unit || 1),
-                        )
-                      : en
-                        ? "Mapping unconfirmed"
-                        : "Pemetaan belum dikonfirmasi"}
+                    {row.mode === "LIVESTREAM"
+                      ? ticketAvailability(
+                          {
+                            mode: row.mode,
+                            sale_enabled: row.sale_enabled,
+                            pdf_class_id: row.pdf_class_id,
+                            pdf_units_per_unit: row.pdf_units_per_unit,
+                            venue_admission: row.venue_admission,
+                            purchase_limit: row.purchase_limit,
+                            stream_reserved: row.stream_reserved,
+                            inventory_available: row.available,
+                          },
+                          readiness.ready,
+                        ).available
+                      : row.available}
                   </td>
                   <td>
                     {row.mode === "VENUE" ? row.reserved : row.stream_reserved}
@@ -83,7 +97,7 @@ export default async function Inventory() {
                   <td>{row.mode === "VENUE" ? row.sold : row.stream_sold}</td>
                   <td>{row.mode === "VENUE" ? row.voided : "—"}</td>
                   <td>
-                    {user.role === "ADMIN" ? (
+                    {user.role === "ADMIN" && row.mode === "VENUE" ? (
                       <form action={setTicketSale}>
                         <input type="hidden" name="classId" value={row.id} />
                         <input
@@ -106,6 +120,81 @@ export default async function Inventory() {
             </tbody>
           </table>
         </div>
+        <section className="dashboard-section" id="livestream-packages">
+          <h2>
+            {en
+              ? "Livestream package terms and sales"
+              : "Ketentuan dan penjualan paket livestream"}
+          </h2>
+          <p>
+            {en
+              ? "Sales readiness is separate from activating the video. Each package uses the same official PDF pool. Unconfirmed packages stay closed independently."
+              : "Kesiapan penjualan terpisah dari aktivasi tayangan. Setiap paket memakai stok PDF resmi yang sama. Paket yang belum lengkap tetap ditutup tanpa mengunci paket lain."}
+          </p>
+          {readiness.missing.length > 0 && (
+            <ul>
+              {readiness.missing.map((key) => (
+                <li key={key}>{readinessLabel(key, locale)}</li>
+              ))}
+            </ul>
+          )}
+          {stock
+            .filter((row) => row.mode === "LIVESTREAM")
+            .map((row) => {
+              const state = ticketAvailability(
+                {
+                  mode: row.mode,
+                  sale_enabled: row.sale_enabled,
+                  pdf_class_id: row.pdf_class_id,
+                  pdf_units_per_unit: row.pdf_units_per_unit,
+                  venue_admission: row.venue_admission,
+                  purchase_limit: row.purchase_limit,
+                  stream_reserved: row.stream_reserved,
+                  inventory_available: row.available,
+                },
+                readiness.ready,
+              );
+              return (
+                <section key={row.id} className="dashboard-section">
+                  <h3>{row.name}</h3>
+                  <p>
+                    {state.active
+                      ? en
+                        ? "Sales ready and open"
+                        : "Siap dijual dan dibuka"
+                      : en
+                        ? "Not available for purchase"
+                        : "Belum dapat dibeli"}
+                  </p>
+                  {state.blockers.length > 0 && (
+                    <ul>
+                      {state.blockers.map((key) => (
+                        <li key={key}>{readinessLabel(key, locale)}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <LivestreamPackageForm
+                    row={{
+                      id: String(row.id),
+                      name: String(row.name),
+                      pdf_class_id: row.pdf_class_id,
+                      pdf_units_per_unit: row.pdf_units_per_unit,
+                      venue_admission: row.venue_admission,
+                      purchase_limit: row.purchase_limit,
+                      sale_enabled: row.sale_enabled,
+                    }}
+                    pools={stock
+                      .filter((pool) => pool.mode === "VENUE")
+                      .map((pool) => ({
+                        id: String(pool.id),
+                        name: String(pool.name),
+                      }))}
+                    locale={locale}
+                  />
+                </section>
+              );
+            })}
+        </section>
         {user.role === "ADMIN" && !demo && (
           <>
             <BatchImport

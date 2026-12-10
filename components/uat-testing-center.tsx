@@ -209,6 +209,9 @@ export function UatTestingCenter({
           <Link href="/claim-ticket">
             {en ? "Claim ticket" : "Klaim tiket"}
           </Link>
+          <Link href="/livestream">
+            {en ? "Livestream waiting room" : "Ruang tunggu livestream"}
+          </Link>
           <Link href="/donate">{en ? "Donate" : "Donasi"}</Link>
           <Link href="/admin/check-in">Check-in</Link>
           <Link href="/admin/transactions">

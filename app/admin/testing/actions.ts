@@ -1,5 +1,6 @@
 "use server";
 
+import { productionReadiness } from "@/lib/production-readiness";
 import { getLocale } from "@/lib/i18n";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
@@ -179,8 +180,10 @@ export async function runUatChecksAction(): Promise<{
       const [reserve] =
         await tx`SELECT count(*)::int AS short FROM ticket_classes c WHERE mode='VENUE'
         AND (SELECT count(*) FROM uat_stock_reserve r WHERE r.class_id=c.id AND r.activated_at IS NULL)<c.capacity`;
+      const sales = await productionReadiness("LIVESTREAM", "sales", tx);
       const [streams] =
-        await tx`SELECT count(*)::int AS open FROM ticket_classes WHERE mode='LIVESTREAM' AND sale_enabled`;
+        await tx`SELECT count(*)::int AS open FROM ticket_classes WHERE mode='LIVESTREAM' AND sale_enabled
+        AND (pdf_class_id IS NULL OR pdf_units_per_unit IS NULL OR venue_admission IS NULL OR NOT ${sales.ready})`;
       const checks = [
         {
           name: "Venue catalog (five classes / 985 capacity)",
@@ -198,7 +201,7 @@ export async function runUatChecksAction(): Promise<{
           observed: Number(reserve.short),
         },
         {
-          name: "Unconfirmed livestream sales: open packages",
+          name: "Open livestream packages missing confirmed sales requirements",
           result: streams.open === 0 ? "PASS" : "FAIL",
           observed: Number(streams.open),
         },

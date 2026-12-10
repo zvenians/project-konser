@@ -1,3 +1,4 @@
+import { ticketAvailability } from "../lib/ticket-availability.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -147,6 +148,7 @@ async function homepage({
       livestreamPackages,
     },
     "@/lib/db": { db: () => async () => rows },
+    "@/lib/ticket-availability": {ticketAvailability},
     "@/lib/i18n": {
       getLocale: async () => locale,
       formatEventDate: () => "date",
@@ -240,7 +242,7 @@ test("homepage livestream availability is bounded by shared PDF stock and option
       [{ streamAvailable: 3, streamLimit: 2 }, 2, true],
       [{ streamAvailable: 3, streamLimit: 2, streamReserved: 2 }, 0, false],
       [{ streamAvailable: 3, streamLimit: 2, streamReserved: 5 }, 0, false],
-      [{ streamAvailable: 3, streamingReady: false }, 3, false],
+      [{ streamAvailable: 3, streamingReady: false }, 3, true],
       [{ streamAvailable: 3, streamSaleEnabled: false }, 3, false],
     ]) {
       const { tree } = await homepage({ locale, ...state });

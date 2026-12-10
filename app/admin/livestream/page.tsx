@@ -1,3 +1,6 @@
+import { productionReadiness } from "@/lib/production-readiness";
+import { readinessLabel } from "@/lib/readiness-labels";
+import { brevoQuotaConfiguration } from "@/lib/brevo-quota-policy";
 import Link from "next/link";
 import { staffPage } from "@/lib/admin-access";
 import { db } from "@/lib/db";
@@ -77,6 +80,16 @@ export default async function LivestreamOperations({
         AND coalesce(u.is_demo,(l.details->>'demo')::boolean,false)=${demo}
       ORDER BY l.created_at DESC LIMIT 30`,
   ]);
+  const [salesReadiness, playbackReadiness] = demo
+    ? [
+        { ready: true, missing: [] },
+        { ready: true, missing: [] },
+      ]
+    : await Promise.all([
+        productionReadiness("LIVESTREAM"),
+        productionReadiness("LIVESTREAM", "playback"),
+      ]);
+  const quota = brevoQuotaConfiguration();
   const config = normalizeStreamConfig(settingValue(settings[0]?.value));
   const youtubeId =
     config.provider === "youtube"
@@ -115,6 +128,9 @@ export default async function LivestreamOperations({
     schedule: en
       ? "The end must be after the start."
       : "Waktu selesai harus setelah waktu mulai.",
+    readiness: en
+      ? "Playback was not activated. Complete the verified playback checks below."
+      : "Tayangan belum diaktifkan. Lengkapi verifikasi penayangan di bawah.",
     access: en
       ? "The session or access has already changed."
       : "Sesi atau hak akses sudah berubah.",
@@ -167,14 +183,74 @@ export default async function LivestreamOperations({
         </div>
       </div>
 
+      <section
+        className="panel"
+        aria-label={
+          en
+            ? "Sales and playback readiness"
+            : "Kesiapan penjualan dan penayangan"
+        }
+      >
+        <h2>
+          {en
+            ? "Presales and broadcast activation"
+            : "Prapenjualan dan aktivasi siaran"}
+        </h2>
+        {[
+          {
+            title: en ? "Common sales checks" : "Persyaratan umum penjualan",
+            value: salesReadiness,
+          },
+          {
+            title: en ? "Playback readiness" : "Kesiapan penayangan",
+            value: playbackReadiness,
+          },
+        ].map((item) => (
+          <div key={item.title}>
+            <h3>
+              {item.title} ·{" "}
+              {item.value.ready
+                ? en
+                  ? "Ready"
+                  : "Siap"
+                : en
+                  ? "Incomplete"
+                  : "Belum lengkap"}
+            </h3>
+            <ul>
+              {item.value.missing.map((key) => (
+                <li key={key}>{readinessLabel(key, locale)}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+        <p>
+          {en
+            ? `Configured email allowance: ${quota.dailyLimit}/24 hours, including ${quota.otpReserve} reserved for OTP. 1,000 viewers need at least 1,000 OTP sends, before retries and other mail. Configuration does not upgrade the provider plan.`
+            : `Kuota email terkonfigurasi: ${quota.dailyLimit}/24 jam, termasuk ${quota.otpReserve} cadangan OTP. 1.000 penonton memerlukan sedikitnya 1.000 pengiriman OTP, sebelum percobaan ulang dan email lain. Konfigurasi tidak menaikkan paket provider.`}
+        </p>
+        {user.role === "ADMIN" && (
+          <Link href="/admin/inventory#livestream-packages">
+            {en
+              ? "Manage PDF mapping and package sales"
+              : "Kelola mapping PDF dan penjualan paket"}
+          </Link>
+        )}
+      </section>
       <section className="dashboard-section" aria-labelledby="playback-heading">
         <h2 id="playback-heading">{label("Tayangan", "Playback")}</h2>
         <p role="status">
-          {label("Status tersimpan", "Saved state")}: {enabledStates[config.state][en ? 1 : 0]} · {config.viewerAccess
+          {label("Status tersimpan", "Saved state")}:{" "}
+          {enabledStates[config.state][en ? 1 : 0]} ·{" "}
+          {config.viewerAccess
             ? label("Tayangan situs diizinkan", "Website playback allowed")
             : label("Tayangan situs ditutup", "Website playback disabled")}
         </p>
-        <form key={JSON.stringify(config)} className="panel admin-form" action={updateLivestreamOperations}>
+        <form
+          key={JSON.stringify(config)}
+          className="panel admin-form"
+          action={updateLivestreamOperations}
+        >
           <label>
             {label("Penyedia", "Provider")}
             <select name="provider" defaultValue={config.provider}>
@@ -298,7 +374,10 @@ export default async function LivestreamOperations({
                 </div>
                 <form action={endViewerSession}>
                   <input type="hidden" name="sessionId" value={session.id} />
-                  <AdminSubmitButton className="secondary-button" pendingLabel={label("Mengakhiri…", "Ending…")}>
+                  <AdminSubmitButton
+                    className="secondary-button"
+                    pendingLabel={label("Mengakhiri…", "Ending…")}
+                  >
                     {label("Akhiri sesi", "End session")}
                   </AdminSubmitButton>
                 </form>
@@ -335,7 +414,12 @@ export default async function LivestreamOperations({
           </button>
         </form>
         {buyers.length ? (
-          <div className="table-scroll" tabIndex={0} role="region" aria-labelledby="buyers-heading">
+          <div
+            className="table-scroll"
+            tabIndex={0}
+            role="region"
+            aria-labelledby="buyers-heading"
+          >
             <table>
               <thead>
                 <tr>
@@ -369,7 +453,10 @@ export default async function LivestreamOperations({
                             name="entitlementId"
                             value={buyer.entitlement_id}
                           />
-                          <AdminSubmitButton className="secondary-button" pendingLabel={label("Mencabut…", "Revoking…")}>
+                          <AdminSubmitButton
+                            className="secondary-button"
+                            pendingLabel={label("Mencabut…", "Revoking…")}
+                          >
                             {label("Cabut akses", "Revoke access")}
                           </AdminSubmitButton>
                         </form>

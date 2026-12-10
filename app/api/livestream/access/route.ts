@@ -1,3 +1,4 @@
+import { productionReadiness } from "@/lib/production-readiness";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { currentUser } from "@/lib/auth";
@@ -113,12 +114,15 @@ export async function POST(request: NextRequest) {
   if ("error" in result) return denied(result.error!, result.status);
   const { config } = result;
   const now = Date.now();
-  const canPlay =
+  const playbackRequested =
     playbackAllowed(config, now, demo) &&
     (demo || config.provider !== "simulation");
+  const canPlay =
+    playbackRequested &&
+    (demo || (await productionReadiness("LIVESTREAM", "playback")).ready);
   const viewerConfig = viewerStreamConfig(config, now, demo);
   let playback;
-  let playbackError = false;
+  let playbackError = playbackRequested && !canPlay;
   const retainPlayback =
     canPlay &&
     config.provider === "cloudflare" &&

@@ -2,6 +2,7 @@ import { staffPage } from "@/lib/admin-access";
 import { getLocale } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { DemoReset } from "@/components/demo-reset";
+import { readinessLabel } from "@/lib/readiness-labels";
 import { productionReadiness } from "@/lib/production-readiness";
 import { readinessChecks, readinessValidityDays, readinessReviewState } from "@/lib/readiness-policy";
 import { recordReadiness } from "@/lib/readiness-actions";
@@ -25,7 +26,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       <h2>{en?"Production readiness":"Kesiapan production"}</h2>
       <p>{en?"Each purchase type requires valid verification. A reminder appears seven days before expiry. Renew based on actual evidence; existing expiry dates are preserved. Livestream checks do not block venue tickets.":"Setiap jenis pembelian memerlukan verifikasi yang masih berlaku. Pengingat muncul tujuh hari sebelum berakhir. Perpanjang berdasarkan bukti nyata; tanggal kedaluwarsa sebelumnya tetap berlaku. Pemeriksaan livestream tidak menghambat tiket fisik."}</p>
       <div className="table-scroll"><table><thead><tr><th>{en?"Purchase type":"Jenis pembelian"}</th><th>Status</th><th>{en?"Open checks":"Pemeriksaan tertunda"}</th></tr></thead><tbody>
-        {readiness.map((item,index)=><tr key={index}><th>{[en?"Venue tickets":"Tiket fisik","Livestream",en?"Donations":"Donasi"][index]}</th><td>{item.ready?(en?"Ready":"Siap"):(en?"Blocked":"Tertutup")}</td><td>{item.missing.length}</td></tr>)}
+        {readiness.map((item,index)=><tr key={index}><th>{[en?"Venue tickets":"Tiket fisik","Livestream",en?"Donations":"Donasi"][index]}</th><td>{item.ready?(en?"Ready":"Siap"):(en?"Blocked":"Tertutup")}</td><td>{item.missing.length ? <ul>{item.missing.map(key=><li key={key}>{readinessLabel(key,locale)}</li>)}</ul> : "—"}</td></tr>)}
       </tbody></table></div>
       <p>{en?"Provider configuration and the production transaction switch are also checked by the server. A checkbox alone cannot open sales.":"Server juga memeriksa konfigurasi provider dan aktivasi transaksi production. Centang verifikasi saja tidak membuka penjualan."}</p>
       {Object.entries(readinessChecks).map(([key,label])=>{

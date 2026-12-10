@@ -12,6 +12,7 @@ import { formatRupiah, type Locale } from "@/lib/locale-format";
 import { Minus, Plus, ArrowRight } from "lucide-react";
 
 type Option = {
+  venueAdmission?: boolean;
   id: string;
   name: string;
   mode: "VENUE" | "LIVESTREAM";
@@ -99,7 +100,7 @@ export function CheckoutCart({
                   ? locale === "id"
                     ? "Hadir langsung"
                     : "In person"
-                  : "Livestream"}
+                  : option.venueAdmission ? (locale === "id" ? "Livestream + hadir langsung" : "Livestream + venue entry") : "Livestream"}
               </p>
               {!option.active && (
                 <p className="checkout-warning">

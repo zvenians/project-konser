@@ -1,13 +1,22 @@
 import "server-only";
+import type { Sql, TransactionSql } from "postgres";
+import { brevoQuotaConfiguration } from "@/lib/brevo-quota-policy";
 import { db } from "@/lib/db";
 import { realTransactionsEnabled } from "@/lib/providers";
-import { readinessMissing, type SaleMode } from "@/lib/readiness-policy";
+import {
+  readinessMissing,
+  type SaleMode,
+  type ReadinessPurpose,
+} from "@/lib/readiness-policy";
 import { venueClasses } from "@/lib/event";
 import { storageConfigured } from "@/lib/private-storage";
 import { isUatMode } from "@/lib/uat-policy";
 
-export async function productionReadiness(mode: SaleMode) {
-  const sql = db();
+export async function productionReadiness(
+  mode: SaleMode,
+  purpose: ReadinessPurpose = "sales",
+  sql: Sql | TransactionSql = db(),
+) {
   const checks = await sql<
     {
       key: string;
@@ -15,8 +24,8 @@ export async function productionReadiness(mode: SaleMode) {
       expires_at: Date | null;
       evidence: string;
     }[]
-  >`SELECT key,verified,expires_at,evidence FROM production_readiness ORDER BY key`;
-  const missing = readinessMissing(mode, checks);
+  >`SELECT key,verified,expires_at,evidence FROM production_readiness ORDER BY key FOR SHARE`;
+  const missing = readinessMissing(mode, checks, Date.now(), purpose);
   if (!realTransactionsEnabled()) missing.push("real_transactions_disabled");
   if (process.env.PAYMENT_PROVIDER !== "static_qris")
     missing.push("static_qris");
@@ -30,10 +39,11 @@ export async function productionReadiness(mode: SaleMode) {
       missing.push("whatsapp_configuration");
   }
   if (!storageConfigured()) missing.push("private_storage");
-  if (mode === "VENUE") {
+  if (mode === "VENUE" || (mode === "LIVESTREAM" && purpose === "sales")) {
     const rows =
       await sql`SELECT c.name,c.capacity,count(t.id) FILTER(WHERE t.is_demo=false AND t.status IN ('AVAILABLE','RESERVED','SOLD','VOIDED') AND (${!isUatMode()} OR t.status<>'VOIDED') AND t.file_hash ~ '^[a-f0-9]{64}$' AND t.barcode IS NOT NULL) AS count FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.id WHERE c.mode='VENUE' GROUP BY c.id`;
     if (
+      rows.length !== venueClasses.length ||
       venueClasses.some(
         (tier) =>
           !rows.some(
@@ -49,18 +59,20 @@ export async function productionReadiness(mode: SaleMode) {
       await sql`SELECT count(*)::int AS count FROM ticket_inventory WHERE is_demo=false AND status IN ('AVAILABLE','RESERVED','SOLD') AND file_key NOT LIKE 'r2:%'`;
     if (legacy.count > 0) missing.push("storage_migration");
   }
-  if (mode === "LIVESTREAM") {
+  if (mode === "LIVESTREAM" && purpose === "playback") {
     const [event] =
       await sql`SELECT streaming_ready FROM events ORDER BY starts_at LIMIT 1`;
     if (!event?.streaming_ready) missing.push("streaming_configuration");
-    const [mapping] =
-      await sql`SELECT count(*)::int AS missing FROM ticket_classes WHERE mode='LIVESTREAM' AND (pdf_class_id IS NULL OR pdf_units_per_unit IS NULL OR venue_admission IS NULL)`;
-    if (mapping.missing) missing.push("livestream_pdf_mapping");
+    if (brevoQuotaConfiguration().dailyLimit < 1000)
+      missing.push("livestream_email_capacity");
   }
   return { ready: missing.length === 0, missing, checks };
 }
 
-export async function requireSalesReady(mode: SaleMode) {
-  if (!(await productionReadiness(mode)).ready)
+export async function requireSalesReady(
+  mode: SaleMode,
+  sql?: Sql | TransactionSql,
+) {
+  if (!(await productionReadiness(mode, "sales", sql)).ready)
     throw new Error("SALES_NOT_READY");
 }

@@ -48,6 +48,10 @@ import {
 import { validatePaymentProof } from "@/lib/payment-proof";
 import { cleanupUnreferencedPaymentProof } from "@/lib/payment-proof-cleanup";
 import { orderAccessToken } from "@/lib/buyer-order";
+import {
+  ticketAvailability,
+  type TicketCatalogRow,
+} from "@/lib/ticket-availability";
 import { requireSalesReady } from "@/lib/production-readiness";
 import { reservePdfPool } from "@/lib/shared-inventory";
 import { assertUatBuyerContact } from "@/lib/uat-contact";
@@ -227,11 +231,6 @@ export async function reserve(form: FormData) {
       `/orders/${recovered.id}?access=${encodeURIComponent(guestToken)}`,
     );
   }
-  if (!demo) {
-    const modes =
-      await sql`SELECT DISTINCT mode FROM ticket_classes WHERE id IN ${sql(items.map((item) => item.classId))}`;
-    for (const row of modes) await requireSalesReady(row.mode);
-  }
   let createdOrderId = "";
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${"checkout-key:" + key}))`;
@@ -261,16 +260,21 @@ export async function reserve(form: FormData) {
       mode: string;
     }[] = [];
     await tx`SELECT id FROM ticket_classes WHERE id IN ${tx(items.map((item) => item.classId))} ORDER BY id FOR UPDATE`;
+    const checkedModes = new Set<string>();
     for (const item of [...items].sort((a, b) =>
       a.classId.localeCompare(b.classId),
     )) {
       const [ticketClass] =
-        await tx`SELECT c.*, e.streaming_ready FROM ticket_classes c JOIN events e ON e.id=c.event_id WHERE c.id=${item.classId} FOR UPDATE OF c`;
+        await tx`SELECT c.* FROM ticket_classes c WHERE c.id=${item.classId} FOR UPDATE OF c`;
       if (
         !ticketClass?.sale_enabled ||
         item.quantity > ticketClass.max_per_order
       )
         throw new Error("Kelas tiket belum tersedia.");
+      if (!demo && !checkedModes.has(ticketClass.mode)) {
+        await requireSalesReady(ticketClass.mode, tx);
+        checkedModes.add(ticketClass.mode);
+      }
       const official = officialCatalog.get(
         `${ticketClass.mode}:${ticketClass.name}`,
       );
@@ -282,8 +286,7 @@ export async function reserve(form: FormData) {
           Number("capacity" in official ? official.capacity : 0)
       )
         throw new Error("Kapasitas tiket tidak sesuai konfigurasi resmi.");
-      if (ticketClass.mode === "LIVESTREAM" && !ticketClass.streaming_ready)
-        throw new Error("Akses livestream belum tersedia.");
+
       if (ticketClass.mode === "LIVESTREAM") {
         if (ticketClass.purchase_limit !== null) {
           const [usage] =
@@ -938,22 +941,28 @@ export async function setTicketSale(form: FormData) {
   const admin = await requireAdmin();
   const id = z.uuid().parse(form.get("classId"));
   const enabled = form.get("enabled") === "true";
-  if (enabled && !demoModeEnabled()) {
-    const [target] = await db()`SELECT mode FROM ticket_classes WHERE id=${id}`;
-    if (!target) throw new Error("Kelas tiket tidak ditemukan.");
-    await requireSalesReady(target.mode);
-  }
   await db().begin(async (tx) => {
     const [row] =
-      await tx`SELECT c.mode,e.streaming_ready FROM ticket_classes c JOIN events e ON e.id=c.event_id WHERE c.id=${id} FOR UPDATE OF c`;
+      await tx`SELECT c.mode FROM ticket_classes c WHERE c.id=${id} FOR UPDATE OF c`;
     if (!row) throw new Error("Kelas tiket tidak ditemukan.");
+    if (enabled && !demoModeEnabled()) await requireSalesReady(row.mode, tx);
     if (enabled && row.mode === "VENUE") {
       const [stock] =
         await tx`SELECT count(*)::integer AS total FROM ticket_inventory WHERE class_id=${id} AND status='AVAILABLE' AND is_demo=${demoModeEnabled()}`;
       if (stock.total === 0) throw new Error("Belum ada PDF terverifikasi.");
     }
-    if (enabled && row.mode === "LIVESTREAM" && !row.streaming_ready)
-      throw new Error("Siaran belum dikonfigurasi.");
+    if (enabled && row.mode === "LIVESTREAM") {
+      const [mapping] = await tx<
+        TicketCatalogRow[]
+      >`SELECT c.*, (SELECT count(*)::int FROM ticket_inventory WHERE class_id=c.pdf_class_id AND status='AVAILABLE' AND is_demo=${demoModeEnabled()}) AS inventory_available,
+        (SELECT coalesce(sum(i.quantity),0)::int FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demoModeEnabled()} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')) AS stream_reserved FROM ticket_classes c WHERE c.id=${id}`;
+      const availability = ticketAvailability(
+        { ...mapping, sale_enabled: true },
+        true,
+      );
+      if (!availability.active)
+        throw new Error(availability.blockers.join(","));
+    }
     await tx`UPDATE ticket_classes SET sale_enabled=${enabled} WHERE id=${id}`;
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id) VALUES (${admin.id},${enabled ? "OPEN_SALE" : "CLOSE_SALE"},${id})`;
   });

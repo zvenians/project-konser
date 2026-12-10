@@ -5,7 +5,7 @@ import { readinessChecks, readinessReviewState, requiredReadiness } from "@/lib/
 
 export async function ReadinessAlert({ locale, role }: { locale: "id"|"en"; role: string }) {
   if (demoModeEnabled() || !["ADMIN", "FINANCE"].includes(role)) return null;
-  const rows = await db()`SELECT key,verified,expires_at FROM production_readiness WHERE key IN ${db()(requiredReadiness("VENUE"))} ORDER BY expires_at NULLS FIRST`;
+  const rows = await db()`SELECT key,verified,expires_at FROM production_readiness WHERE (key IN ${db()(requiredReadiness("VENUE"))} OR (key IN ${db()(requiredReadiness("LIVESTREAM"))} AND EXISTS(SELECT 1 FROM ticket_classes WHERE mode='LIVESTREAM' AND sale_enabled))) ORDER BY expires_at NULLS FIRST`;
   const attention = rows.filter(row => readinessReviewState({ verified: Boolean(row.verified), expires_at: row.expires_at }) !== "verified");
   if (!attention.length) return null;
   const en = locale === "en";

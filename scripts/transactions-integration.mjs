@@ -280,7 +280,6 @@ try {
   );
 } finally {
   await browser.close();
-  await sql`UPDATE ticket_classes SET pdf_class_id=${originalMapping.pdf_class_id},pdf_units_per_unit=${originalMapping.pdf_units_per_unit},venue_admission=${originalMapping.venue_admission} WHERE id=${streamClass.id}`;
   const ids = [...orderIds, ...donationIds];
   if (ids.length) {
     await sql`DELETE FROM bank_receipts WHERE source_id IN ${sql(ids)}`;
@@ -295,6 +294,7 @@ try {
     await sql`DELETE FROM order_items WHERE order_id IN ${sql(orderIds)}`;
     await sql`DELETE FROM orders WHERE id IN ${sql(orderIds)}`;
   }
+  await sql`UPDATE ticket_classes SET pdf_class_id=${originalMapping.pdf_class_id},pdf_units_per_unit=${originalMapping.pdf_units_per_unit},venue_admission=${originalMapping.venue_admission} WHERE id=${streamClass.id}`;
   if (ticketIds.length)
     await sql`DELETE FROM ticket_inventory WHERE id IN ${sql(ticketIds)}`;
   if (donationIds.length) {
