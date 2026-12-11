@@ -24,6 +24,7 @@ const kinds: Record<string, [string, string]> = {
   ],
   DONATION_FULFILLMENT: ["Donasi", "Donation"],
   LIVESTREAM_DELIVERY: ["Livestream", "Livestream"],
+  STREAM_ACCESS_RESEND: ["Kirim ulang kode livestream", "Resend livestream access code"],
 };
 const statuses = [
   "PENDING",
