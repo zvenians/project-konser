@@ -2,6 +2,8 @@
 
 Open `/admin/login` for staff access. Buyer checkout and ticket claims remain separate. Admins manage staff accounts; Finance reviews QRIS and deliveries; Check-in scans venue tickets; Stream Operator manages viewer access.
 
+Staff can sign in with their assigned username or existing email. Usernames are unique, case-insensitive, 3–32 characters, and begin with a letter; remaining characters may include letters, numbers, `.`, `_`, or `-`. Migration 044 adds the nullable username without replacing accounts. Email and username share the account lockout. Password resets revoke all sessions; passwords and credential files stay outside the repository. Keep UAT and production passwords separate.
+
 ## Verify before releasing
 
 1. Create a disposable PostgreSQL database on loopback (for example `sof_operations_test`) and apply `npm run db:migrate`. Never use a production database for tests.

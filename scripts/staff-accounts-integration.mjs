@@ -18,6 +18,7 @@ const email = (name) => label + "+" + name + "@example.test";
 const initialSecret = "synthetic-" + label;
 const replacementSecret = "replacement-" + label;
 const createdName = "Staff " + label;
+const username = "staff-" + label.slice(0, 16);
 const seeded = [];
 const emailAddresses = [email("admin"), email("finance"), email("created")];
 const base = app.origin;
@@ -87,6 +88,7 @@ try {
     .locator("form");
   await creation.locator('[name="name"]').fill(createdName);
   await creation.locator('[name="email"]').fill(email("created"));
+  await creation.locator('[name="username"]').fill(username.toUpperCase());
   await creation.locator('[name="role"]').selectOption("CHECK_IN");
   await creation.locator('[name="password"]').fill(initialSecret);
   await creation.locator('[name="confirmation"]').fill(initialSecret);
@@ -95,19 +97,69 @@ try {
   console.log("Admin created the synthetic staff member.");
 
   const [created] =
-    await sql`SELECT id,role,password_hash FROM users WHERE email=${email("created")}`;
+    await sql`SELECT id,role,username,password_hash FROM users WHERE email=${email("created")}`;
   assert.equal(created.role, "CHECK_IN");
+  assert.equal(created.username, username);
   assert.equal(await compare(initialSecret, created.password_hash), true);
   assert.notEqual(created.password_hash, initialSecret);
+  await assert.rejects(
+    sql`INSERT INTO users(name,email,username,role,password_hash)
+      VALUES ('Duplicate username',${email("duplicate")},${username},'FINANCE',${created.password_hash})`,
+    (error) => error.code === "23505",
+  );
+  await assert.rejects(
+    sql`UPDATE users SET role='CUSTOMER' WHERE id=${created.id}`,
+    (error) => error.code === "23514",
+  );
 
   const memberPage = await openStaffPage();
   await memberPage.goto(base + "/admin/login", {
     waitUntil: "domcontentloaded",
   });
-  await memberPage.locator('[name="email"]').fill(email("created"));
+  await memberPage.locator('[name="email"]').fill(username.toUpperCase());
   await memberPage.locator('[name="password"]').fill(initialSecret);
   await memberPage.getByRole("button", { name: "Masuk", exact: true }).click();
   await memberPage.waitForURL("**/admin/check-in");
+
+  const lockedPage = await openStaffPage();
+  await sql`INSERT INTO login_attempts(email,attempts,window_started_at) VALUES (${email("created")},9,now())`;
+  await lockedPage.goto(base + "/admin/login");
+  await lockedPage.locator('[name="email"]').fill(username);
+  await lockedPage
+    .locator('[name="password"]')
+    .fill("incorrect-synthetic-password");
+  await lockedPage.getByRole("button", { name: "Masuk", exact: true }).click();
+  await lockedPage.waitForURL("**/admin/login?status=invalid");
+  const [attempt] =
+    await sql`SELECT attempts,locked_until FROM login_attempts WHERE email=${email("created")}`;
+  assert.equal(attempt.attempts, 10);
+  assert.ok(attempt.locked_until > new Date());
+  assert.equal(
+    (await sql`SELECT 1 FROM login_attempts WHERE email=${username}`).length,
+    0,
+  );
+  await lockedPage.locator('[name="email"]').fill(email("created"));
+  await lockedPage.locator('[name="password"]').fill(initialSecret);
+  await Promise.all([
+    lockedPage.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/admin/login",
+    ),
+    lockedPage.getByRole("button", { name: "Masuk", exact: true }).click(),
+  ]);
+  await lockedPage.waitForURL("**/admin/login?status=invalid");
+  assert.equal(
+    (
+      await sql`SELECT attempts FROM login_attempts WHERE email=${email("created")}`
+    )[0].attempts,
+    10,
+  );
+  await sql`DELETE FROM login_attempts WHERE email=${email("created")}`;
+  await lockedPage.close();
+  console.log(
+    "Username and email share the lockout; changing the identity cannot bypass it.",
+  );
 
   await page.locator('[name="q"]').fill(label);
   await page.getByRole("button", { name: "Cari" }).click();

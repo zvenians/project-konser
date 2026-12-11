@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { staffUsername } from "../../../lib/staff-identity.ts";
 
 export const accountRoles = [
   "ADMIN",
@@ -24,6 +25,11 @@ export const createAccountInput = z
   .object({
     name: z.string().trim().min(2).max(100),
     email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+    username: z.preprocess(
+      (value) =>
+        value === undefined || value === null || value === "" ? null : value,
+      staffUsername.nullable(),
+    ),
     role,
     ...passwordFields,
   })

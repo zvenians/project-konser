@@ -9,7 +9,13 @@ import { getRoleName } from "./messages";
 
 const pageSize = 20;
 
-type StaffRow = { id: string; name: string; email: string; role: AccountRole };
+type StaffRow = {
+  id: string;
+  name: string;
+  email: string;
+  username: string | null;
+  role: AccountRole;
+};
 type AuditRow = {
   id: string;
   actor: string | null;
@@ -31,9 +37,9 @@ export default async function UsersPage({
 
   const [staff, history] = await Promise.all([
     db()<StaffRow[]>`
-      SELECT id,name,email,role FROM users
+      SELECT id,name,email,username,role FROM users
       WHERE is_demo=${demo} AND role<>'CUSTOMER' AND (${role}='' OR role=${role})
-        AND (${q}='' OR name ILIKE ${pattern} OR email ILIKE ${pattern})
+        AND (${q}='' OR name ILIKE ${pattern} OR email ILIKE ${pattern} OR username ILIKE ${pattern})
       ORDER BY created_at DESC,id
       LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`,
     db()<AuditRow[]>`
@@ -78,7 +84,7 @@ export default async function UsersPage({
         </h2>
         <form action="/admin/users" method="get" className="order-filter">
           <label>
-            {en ? "Name or email" : "Nama atau email"}
+            {en ? "Name, username or email" : "Nama, username, atau email"}
             <input name="q" defaultValue={q} maxLength={100} />
           </label>
           <label>
@@ -119,7 +125,14 @@ export default async function UsersPage({
               <tbody>
                 {staff.slice(0, pageSize).map((user) => (
                   <tr key={user.id}>
-                    <th scope="row">{user.name}</th>
+                    <th scope="row">
+                      {user.name}
+                      {user.username && (
+                        <div>
+                          <small>{user.username}</small>
+                        </div>
+                      )}
+                    </th>
                     <td>{user.email}</td>
                     <td>{getRoleName(user.role, locale)}</td>
                     <td>

@@ -35,7 +35,7 @@ const notices: Record<
     forbidden: "Tindakan ini hanya dapat dilakukan oleh admin.",
     invalid:
       "Periksa isian. Kata sandi harus sama dan minimal 12 karakter (maksimal 72 byte).",
-    duplicate: "Alamat email ini sudah terdaftar.",
+    duplicate: "Email atau username ini sudah terdaftar.",
     missing: "Akun panitia tidak ditemukan.",
     self: "Kamu tidak dapat mengubah peran akun sendiri.",
     lastAdmin: "Admin terakhir tidak dapat diturunkan.",
@@ -50,7 +50,7 @@ const notices: Record<
     forbidden: "Only administrators can perform this action.",
     invalid:
       "Check the fields. Passwords must match and be at least 12 characters (up to 72 bytes).",
-    duplicate: "This email address is already registered.",
+    duplicate: "This email address or username is already registered.",
     missing: "Staff account not found.",
     self: "You cannot change your own role.",
     lastAdmin: "The last administrator cannot be demoted.",

@@ -7,6 +7,50 @@ import {
   createAccountInput,
   resetPasswordInput,
 } from "../app/admin/users/account-input.ts";
+import { staffLoginInput, staffUsername } from "../lib/staff-identity.ts";
+
+test("staff identities accept normalized usernames and existing email login", () => {
+  for (const [identity, expected] of [
+    [" Admin ", "admin"],
+    [" FINANCE@EXAMPLE.TEST ", "finance@example.test"],
+    ["check-in.1", "check-in.1"],
+  ]) {
+    assert.equal(
+      staffLoginInput.parse({ email: identity, password: "synthetic-password" })
+        .email,
+      expected,
+    );
+  }
+  for (const value of [
+    "",
+    "ab",
+    "space name",
+    "a".repeat(33),
+    "a@",
+    "../admin",
+    "1admin",
+  ]) {
+    assert.equal(staffUsername.safeParse(value).success, false);
+    assert.equal(
+      staffLoginInput.safeParse({
+        email: value,
+        password: "synthetic-password",
+      }).success,
+      false,
+    );
+  }
+  for (const password of [
+    "",
+    "a".repeat(73),
+    "é".repeat(37),
+    "bad\0password",
+  ]) {
+    assert.equal(
+      staffLoginInput.safeParse({ email: "admin", password }).success,
+      false,
+    );
+  }
+});
 
 test("staff creation normalizes email and rejects customer roles", () => {
   const input = {
@@ -19,6 +63,16 @@ test("staff creation normalizes email and rejects customer roles", () => {
   const valid = createAccountInput.parse(input);
   assert.equal(valid.email, "finance@example.test");
   assert.equal(valid.name, "Test Staff");
+  assert.equal(valid.username, null);
+  assert.equal(
+    createAccountInput.parse({ ...input, username: " Checkin " }).username,
+    "checkin",
+  );
+  assert.equal(
+    createAccountInput.safeParse({ ...input, username: "invalid name" })
+      .success,
+    false,
+  );
   assert.equal(
     createAccountInput.safeParse({ ...input, role: "CUSTOMER" }).success,
     false,

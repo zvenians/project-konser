@@ -98,6 +98,23 @@ export function CreateStaffForm({ locale }: { locale: AccountLocale }) {
             maxLength={254}
           />
         </label>
+        <label>
+          {en ? "Username (optional)" : "Username (opsional)"}
+          <input
+            name="username"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            minLength={3}
+            maxLength={32}
+            pattern="[a-zA-Z][a-zA-Z0-9._\-]{2,31}"
+          />
+          <small>
+            {en
+              ? "3–32 letters, numbers, dots, underscores or hyphens."
+              : "3–32 huruf, angka, titik, garis bawah, atau tanda hubung."}
+          </small>
+        </label>
         <RoleControl role="CHECK_IN" locale={locale} />
         <PasswordFields locale={locale} />
         <button disabled={pending}>

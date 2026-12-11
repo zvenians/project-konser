@@ -123,6 +123,7 @@ test("staff login throttles before credential lookup and password work", async (
   const destinations = [];
   const { staffLogin } = await load("../app/admin/login/actions.ts", {
     z,
+    staffLoginInput: (await import("../lib/staff-identity.ts")).staffLoginInput,
     demoModeEnabled: () => false,
     redirect: (location) => {
       throw new Error(location);

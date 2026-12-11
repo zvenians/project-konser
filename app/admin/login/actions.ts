@@ -2,32 +2,43 @@
 
 import { compare } from "bcryptjs";
 import { redirect } from "next/navigation";
-import { z } from "zod";
 import { createSession, endSession, consumeLoginRateLimits } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { staffHome } from "@/lib/admin-routes";
+import { staffLoginInput } from "@/lib/staff-identity";
 
-const inputs = z.object({
-  email: z.email().trim().max(254),
-  password: z.string().min(1).refine((value) => Buffer.byteLength(value, "utf8") <= 72),
-});
-const dummyHash = "$2b$12$Z2Yuj0G3dJLr6U943rD1x.rPms9VE4oBTrJbrt1R5DReOQugPAdky";
+const dummyHash =
+  "$2b$12$Z2Yuj0G3dJLr6U943rD1x.rPms9VE4oBTrJbrt1R5DReOQugPAdky";
 
 export async function staffLogin(form: FormData) {
-  const input = inputs.safeParse(Object.fromEntries(form));
+  const input = staffLoginInput.safeParse(Object.fromEntries(form));
   if (!input.success) redirect("/admin/login?status=invalid");
-  const email = input.data.email.toLowerCase();
+  const identity = input.data.email;
   if (demoModeEnabled()) redirect("/admin/login?status=invalid");
-  if (!(await consumeLoginRateLimits(email))) redirect("/admin/login?status=invalid");
+  if (!(await consumeLoginRateLimits(identity)))
+    redirect("/admin/login?status=invalid");
   const user = await db().begin(async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${"staff-login:" + email}, 0))`;
-    const [attempt] = await tx`SELECT locked_until FROM login_attempts WHERE email=${email}`;
-    if (attempt?.locked_until && new Date(attempt.locked_until).getTime() > Date.now()) return null;
-    const [staff] = await tx`SELECT id,role,password_hash FROM users
-      WHERE email=${email} AND is_demo=false
+    const [account] = await tx`SELECT id,email FROM users
+      WHERE (email=${identity} OR username=${identity}) AND is_demo=false
       AND role IN ('ADMIN','FINANCE','CHECK_IN','STREAM_OPERATOR')`;
-    const verified = await compare(input.data.password, staff?.password_hash ?? dummyHash);
+    // Username and email share the same account lock and failed-attempt budget.
+    const email = account ? String(account.email) : identity;
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${"staff-login:" + email}, 0))`;
+    const [attempt] =
+      await tx`SELECT locked_until FROM login_attempts WHERE email=${email}`;
+    if (
+      attempt?.locked_until &&
+      new Date(attempt.locked_until).getTime() > Date.now()
+    )
+      return null;
+    const [staff] = await tx`SELECT id,role,password_hash FROM users
+      WHERE email=${email} AND (email=${identity} OR username=${identity}) AND is_demo=false
+      AND role IN ('ADMIN','FINANCE','CHECK_IN','STREAM_OPERATOR') FOR SHARE`;
+    const verified = await compare(
+      input.data.password,
+      staff?.password_hash ?? dummyHash,
+    );
     if (staff && verified) {
       await tx`DELETE FROM login_attempts WHERE email=${email}`;
       return staff;
@@ -40,7 +51,14 @@ export async function staffLogin(form: FormData) {
     return null;
   });
   const home = user && staffHome(user.role);
-  if (!home || !user || !(await createSession(user.id, { role: user.role, passwordHash: user.password_hash }))) {
+  if (
+    !home ||
+    !user ||
+    !(await createSession(user.id, {
+      role: user.role,
+      passwordHash: user.password_hash,
+    }))
+  ) {
     redirect("/admin/login?status=invalid");
   }
   redirect(home);

@@ -50,12 +50,12 @@ export async function createStaffAccount(
   return manageAccount("CREATE_STAFF_ACCOUNT", async (tx, actorId, demo) => {
     const parsed = createAccountInput.safeParse(Object.fromEntries(form));
     if (!parsed.success) return "invalid";
-    const { name, email, password, role } = parsed.data;
+    const { name, email, username, password, role } = parsed.data;
     const passwordHash = await hash(password, 12);
     const [user] = await tx`
-      INSERT INTO users(name,email,role,password_hash,is_demo)
-      VALUES (${name},${email},${role},${passwordHash},${demo})
-      ON CONFLICT(email) DO NOTHING RETURNING id`;
+      INSERT INTO users(name,email,username,role,password_hash,is_demo)
+      VALUES (${name},${email},${username},${role},${passwordHash},${demo})
+      ON CONFLICT DO NOTHING RETURNING id`;
     if (!user) return "duplicate";
     await tx`
       INSERT INTO audit_logs(actor_id,action,resource_id,details)
