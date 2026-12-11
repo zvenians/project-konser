@@ -39,7 +39,7 @@ export async function productionReadiness(
       missing.push("whatsapp_configuration");
   }
   if (!storageConfigured()) missing.push("private_storage");
-  if (mode === "VENUE" || (mode === "LIVESTREAM" && purpose === "sales")) {
+  if (mode === "VENUE") {
     const rows =
       await sql`SELECT c.name,c.capacity,count(t.id) FILTER(WHERE t.is_demo=false AND t.status IN ('AVAILABLE','RESERVED','SOLD','VOIDED') AND (${!isUatMode()} OR t.status<>'VOIDED') AND t.file_hash ~ '^[a-f0-9]{64}$' AND t.barcode IS NOT NULL) AS count FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.id WHERE c.mode='VENUE' GROUP BY c.id`;
     if (

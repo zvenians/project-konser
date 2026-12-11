@@ -100,7 +100,7 @@ export function CheckoutCart({
                   ? locale === "id"
                     ? "Hadir langsung"
                     : "In person"
-                  : option.venueAdmission ? (locale === "id" ? "Livestream + hadir langsung" : "Livestream + venue entry") : "Livestream"}
+                  : "Livestream"}
               </p>
               {!option.active && (
                 <p className="checkout-warning">

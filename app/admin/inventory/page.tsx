@@ -20,14 +20,14 @@ export default async function Inventory() {
     ? { ready: true, missing: [] }
     : await productionReadiness("LIVESTREAM");
   const [stock, review, batches] = await Promise.all([
-    db()`SELECT c.id,c.name,c.mode,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.sales_target,c.purchase_limit,c.sale_enabled,
+    db()`SELECT c.id,c.name,c.mode,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.sales_target,c.purchase_limit,c.sale_enabled,c.email_only,
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo}) AS available,
       count(t.id) FILTER(WHERE t.status='RESERVED' AND t.is_demo=${demo}) AS reserved,
       count(t.id) FILTER(WHERE t.status='SOLD' AND t.is_demo=${demo}) AS sold,
       count(t.id) FILTER(WHERE t.status='VOIDED' AND t.is_demo=${demo}) AS voided,
       COALESCE((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED')),0) AS stream_reserved,
       COALESCE((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status='CONFIRMED'),0) AS stream_sold
-      FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id GROUP BY c.id ORDER BY c.mode,c.price DESC`,
+      FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id AND NOT c.email_only GROUP BY c.id ORDER BY c.mode,c.price DESC`,
     db()`SELECT t.id,c.name,t.barcode,t.original_name FROM ticket_inventory t JOIN ticket_classes c ON c.id=t.class_id WHERE t.status='NEEDS_REVIEW' AND t.is_demo=${demo} ORDER BY t.id LIMIT 50`,
     db()`SELECT b.id,b.created_at,count(t.id)::integer AS total,count(t.id) FILTER(WHERE t.status='NEEDS_REVIEW')::integer AS review FROM ticket_import_batches b JOIN ticket_inventory t ON t.batch_id=b.id AND t.is_demo=${demo} GROUP BY b.id ORDER BY b.created_at DESC LIMIT 20`,
   ]);
@@ -37,8 +37,8 @@ export default async function Inventory() {
         <h1 id="inventory-heading">{t.ticketClassesOriginals}</h1>
         <p>
           {en
-            ? "985 official PDFs shared by venue and livestream packages. A PDF can be allocated once only. Package rows do not add capacity."
-            : "985 PDF resmi digunakan bersama oleh paket hadir langsung dan livestream. Satu PDF hanya dapat dialokasikan sekali. Baris paket tidak menambah kapasitas."}
+            ? "985 official venue PDFs. New livestream purchases use email access codes and do not reduce PDF stock. Existing issued tickets remain valid."
+            : "985 PDF resmi untuk tiket venue. Pembelian livestream baru memakai kode akses email dan tidak mengurangi stok PDF. Tiket lama yang sudah terbit tetap berlaku."}
         </p>
         <div
           className="table-scroll"
@@ -79,6 +79,7 @@ export default async function Inventory() {
                       ? ticketAvailability(
                           {
                             mode: row.mode,
+                            email_only: row.email_only,
                             sale_enabled: row.sale_enabled,
                             pdf_class_id: row.pdf_class_id,
                             pdf_units_per_unit: row.pdf_units_per_unit,
@@ -128,8 +129,8 @@ export default async function Inventory() {
           </h2>
           <p>
             {en
-              ? "Sales readiness is separate from activating the video. Each package uses the same official PDF pool. Unconfirmed packages stay closed independently."
-              : "Kesiapan penjualan terpisah dari aktivasi tayangan. Setiap paket memakai stok PDF resmi yang sama. Paket yang belum lengkap tetap ditutup tanpa mengunci paket lain."}
+              ? "Sales readiness is separate from activating the video. New livestream purchases use email access codes and do not allocate a PDF."
+              : "Kesiapan penjualan terpisah dari aktivasi tayangan. Pembelian livestream baru memakai kode akses email dan tidak mengalokasikan PDF."}
           </p>
           {readiness.missing.length > 0 && (
             <ul>

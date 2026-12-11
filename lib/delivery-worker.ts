@@ -16,6 +16,11 @@ import {
 import type { TransactionSql } from "postgres";
 import { reserveBrevoAttempt } from "@/lib/brevo-quota";
 import { replayDeliveryEvents } from "@/lib/delivery-events";
+import {
+  issueStreamAccessCode,
+  streamCodeSecret,
+} from "@/lib/stream-access-codes";
+import { decryptStreamAccessCode } from "@/lib/stream-access-code-crypto";
 
 type DeliveryScope = { orderId?: string; donationId?: string; jobId?: string };
 type DeliveryJob = {
@@ -385,12 +390,34 @@ async function prepareMessage(
   ]);
   const streamUrl = stream.length ? `${origin}/livestream` : "";
   const reference = String(order.id).slice(0, 8).toUpperCase();
-  if (!tickets.length && streamUrl)
+  let streamCode = "";
+  if (streamUrl) {
+    const row = await db().begin(async (tx) => {
+      await tx`SELECT id FROM orders WHERE id=${order.id} FOR UPDATE`;
+      await issueStreamAccessCode(tx, order.id);
+      const [access] =
+        await tx`SELECT code_encrypted FROM stream_access_codes WHERE order_id=${order.id} AND expires_at>now()`;
+      return access;
+    });
+    if (!row) throw new Error("Stream access code has expired");
+    streamCode = decryptStreamAccessCode(
+      row.code_encrypted,
+      streamCodeSecret(),
+      order.id,
+    );
+  }
+  const streamInstructions = streamUrl
+    ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a>. Masukkan email pembelian dan kode akses <strong>${streamCode}</strong>. Kode berlaku hingga 7 Februari 2027 pukul 22.00 WIB. Simpan kode ini dan jangan bagikan kepada orang lain.</p>`
+    : "";
+  if (streamUrl && (!tickets.length || job.kind === "STREAM_ACCESS_RESEND"))
     return {
       template: "symphony_livestream",
-      variables: [reference, streamUrl],
+      variables: [
+        `${reference} (kode akses: ${streamCode}, berlaku sampai 7 Februari 2027 pukul 22.00 WIB)`,
+        streamUrl,
+      ],
       subject: "Akses livestream Symphony of Faith",
-      html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, tiket livestream Anda telah aktif.</p><p><a href="${escapeHtml(streamUrl)}">Buka livestream</a> dan masuk dengan email pembelian.</p>`,
+      html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, akses livestream Anda telah aktif.</p>${streamInstructions}`,
     };
   if (!tickets.length)
     throw new Error("Order has no active entitlement or tickets");
@@ -426,11 +453,17 @@ async function prepareMessage(
     template: resend ? "symphony_ticket_resend" : "symphony_order_delivery",
     variables: resend
       ? [reference, ticketUrl]
-      : [reference, ticketUrl, streamUrl || "-"],
+      : [
+          streamCode
+            ? `${reference} (kode livestream: ${streamCode})`
+            : reference,
+          ticketUrl,
+          streamUrl || "-",
+        ],
     subject: resend
       ? "Klaim tiket Symphony of Faith"
       : "Pembayaran terverifikasi · Symphony of Faith",
-    html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, ${resend ? "tiket Anda siap diunduh kembali." : "pembayaran Anda telah terverifikasi."} Nomor pesanan: <strong>${reference}</strong>.</p><p><a href="${escapeHtml(ticketUrl)}">Unduh tiket PDF</a> (berlaku 24 jam).</p>${streamUrl ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a> dan masuk dengan email pembelian.</p>` : ""}`,
+    html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, ${resend ? "tiket Anda siap diunduh kembali." : "pembayaran Anda telah terverifikasi."} Nomor pesanan: <strong>${reference}</strong>.</p><p><a href="${escapeHtml(ticketUrl)}">Unduh tiket PDF</a> (berlaku 24 jam).</p>${streamInstructions}`,
     attachments,
   };
 }

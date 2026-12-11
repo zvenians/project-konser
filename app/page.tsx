@@ -44,7 +44,7 @@ const messages = {
       "Pilih kategori tiket dan nikmati konsernya langsung di Tiara Convention Hall.",
     livestreamPackages: "Paket livestream",
     livestreamPackagesText:
-      "Pilihan paket dengan akses livestream. Lihat detail tiket untuk hak masuk venue.",
+      "Pilih paket livestream. Akses menggunakan email pembelian dan kode 6 digit, tanpa tiket PDF atau akses venue.",
     contributionProgram: "Program kontribusi",
     share: "Bagikan",
     about: "Tentang acara",
@@ -78,7 +78,7 @@ const messages = {
       "Choose your seat for an in-person experience at Tiara Convention Hall.",
     livestreamPackages: "Livestream packages",
     livestreamPackagesText:
-      "Packages with livestream access. Check ticket details for venue admission.",
+      "Choose a livestream package. Access uses your purchase email and a 6-digit code, without a PDF ticket or venue entry.",
     contributionProgram: "Contribution program",
     share: "Share",
     about: "About the event",
@@ -129,7 +129,7 @@ export default async function EventPage() {
   ];
   const classes = await db()<
     TicketCatalogRow[]
-  >`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.purchase_limit,c.sale_enabled,
+  >`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.purchase_limit,c.sale_enabled,c.email_only,
       count(t.id) FILTER(WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS inventory_available,
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')),0) AS stream_reserved
       FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id GROUP BY c.id ORDER BY c.price DESC`;
@@ -159,8 +159,10 @@ export default async function EventPage() {
         price: Number(row?.price ?? item.price),
         capacity,
         ...availability,
-        venueAdmission: row?.venue_admission === true,
-        pdfUnits: row?.pdf_units_per_unit ?? undefined,
+        venueAdmission: !row?.email_only && row?.venue_admission === true,
+        pdfUnits: row?.email_only
+          ? undefined
+          : (row?.pdf_units_per_unit ?? undefined),
       };
     });
   const venueOptions = optionsFor("VENUE", venueClasses);

@@ -10,6 +10,7 @@ import {
 } from "./s3-test-server.mjs";
 import { browserLaunchOptions } from "./browser-launch.mjs";
 import { mkdir } from "node:fs/promises";
+import { decryptStreamAccessCode } from "../lib/stream-access-code-crypto.ts";
 
 const { app: base, database, endpoint } = assertIntegrationEnvironment();
 await assertTestStorage(endpoint);
@@ -109,12 +110,11 @@ try {
     VALUES (${orderId},${randomUUID()},${total},now()+interval '1 day','QRIS Test','+6281200000000','test@example.test',${hash(guestToken)},'PENDING')`;
   for (const category of classes) {
     const [item] =
-      await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price)
-      VALUES (${orderId},${category.id},1,${category.price}) RETURNING id`;
+      await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price,email_only)
+      VALUES (${orderId},${category.id},1,${category.price},${category.mode === "LIVESTREAM"}) RETURNING id`;
     if (category.mode === "VENUE")
       await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticketId},${item.id})`;
     else {
-      await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${streamTicketId},${item.id})`;
       await sql`INSERT INTO stream_entitlements(user_id,event_id,order_id) VALUES (NULL,${category.event_id},${orderId})`;
     }
   }
@@ -223,6 +223,57 @@ try {
   assert.equal(
     (await sql`SELECT status FROM orders WHERE id=${orderId}`)[0].status,
     "CONFIRMED",
+  );
+  assert.equal(
+    (
+      await sql`SELECT count(*)::int n FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id WHERE i.order_id=${orderId}`
+    )[0].n,
+    1,
+  );
+  const [access] =
+    await sql`SELECT code_encrypted,expires_at FROM stream_access_codes WHERE order_id=${orderId}`;
+  assert.equal(
+    new Date(access.expires_at).toISOString(),
+    "2027-02-07T15:00:00.000Z",
+  );
+  const accessCode = decryptStreamAccessCode(
+    access.code_encrypted,
+    process.env.STREAM_ACCESS_CODE_SECRET || process.env.CRON_SECRET,
+    orderId,
+  );
+  assert.match(accessCode, /^\d{6}$/);
+  const streamGuest = await guestContext.newPage();
+  await streamGuest.goto(base.origin + "/livestream");
+  await streamGuest.locator("[name=destination]").fill("wrong@example.test");
+  await streamGuest.locator("[name=code]").fill(accessCode);
+  await streamGuest
+    .getByRole("button", { name: "Buka ruang tayang", exact: true })
+    .click();
+  await streamGuest.waitForURL("**invalid=1");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await streamGuest.goto(base.origin + "/livestream");
+    await streamGuest.locator("[name=destination]").fill("test@example.test");
+    await streamGuest.locator("[name=code]").fill(accessCode);
+    await streamGuest
+      .getByRole("button", { name: "Buka ruang tayang", exact: true })
+      .click();
+    await streamGuest.waitForSelector(".stream-room");
+    assert.ok(
+      (await guestContext.cookies()).some((c) => c.name === "sof_stream_claim"),
+    );
+    await guestContext.clearCookies({ name: "sof_stream_claim" });
+  }
+  await sql`UPDATE stream_entitlements SET active=false,revoked_at=now() WHERE order_id=${orderId}`;
+  await streamGuest.goto(base.origin + "/livestream");
+  await streamGuest.locator("[name=destination]").fill("test@example.test");
+  await streamGuest.locator("[name=code]").fill(accessCode);
+  await streamGuest
+    .getByRole("button", { name: "Buka ruang tayang", exact: true })
+    .click();
+  await streamGuest.waitForURL("**invalid=1");
+  await sql`UPDATE stream_entitlements SET active=true,revoked_at=NULL WHERE order_id=${orderId}`;
+  console.log(
+    "Email-bound reusable six-digit stream code, event-end expiry, revoked access denial and no livestream PDF allocation passed.",
   );
   assert.equal(
     (

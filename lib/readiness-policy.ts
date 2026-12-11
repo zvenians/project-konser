@@ -18,7 +18,10 @@ export const readinessChecks = {
     "Persetujuan panitia untuk prapenjualan livestream",
     "Organizer approval for livestream presales",
   ],
-  livestream_access: ["OTP email dan entitlement", "Email OTP and entitlement"],
+  livestream_access: [
+    "Kode akses email dan hak menonton",
+    "Email access code and viewing entitlement",
+  ],
   livestream_capacity: ["Beban 1.000 viewer", "1,000-viewer load"],
   livestream_playback_3h: [
     "Playback nyata tiga jam",
@@ -66,12 +69,7 @@ export function requiredReadiness(
           "livestream_capacity",
           "livestream_playback_3h",
         ]
-      : [
-          ...common,
-          "venue_pdf_download",
-          "livestream_access",
-          "livestream_sales_approval",
-        ];
+      : [...common, "livestream_access", "livestream_sales_approval"];
   return mode === "VENUE" ? [...common, "venue_pdf_download"] : common;
 }
 export function readinessMissing(

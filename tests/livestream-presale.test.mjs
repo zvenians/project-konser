@@ -9,7 +9,7 @@ test("livestream presales require real access and operational approval, independ
   const sales = requiredReadiness("LIVESTREAM");
   assert.ok(sales.includes("livestream_sales_approval"));
   assert.ok(sales.includes("livestream_access"));
-  assert.ok(sales.includes("venue_pdf_download"));
+  assert.ok(!sales.includes("venue_pdf_download"));
   assert.ok(!sales.includes("livestream_capacity"));
   assert.ok(!sales.includes("livestream_playback_3h"));
   const checks = sales.map((key) => ({

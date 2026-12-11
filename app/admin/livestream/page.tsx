@@ -232,8 +232,8 @@ export default async function LivestreamOperations({
         {user.role === "ADMIN" && (
           <Link href="/admin/inventory#livestream-packages">
             {en
-              ? "Manage PDF mapping and package sales"
-              : "Kelola mapping PDF dan penjualan paket"}
+              ? "Manage livestream packages and sales"
+              : "Kelola paket dan penjualan livestream"}
           </Link>
         )}
       </section>

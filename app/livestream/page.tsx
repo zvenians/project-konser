@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { currentUser } from "@/lib/auth";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { currentClaim } from "@/lib/guest";
@@ -23,38 +22,32 @@ export default async function LivestreamPage({
   if (claim || demoUser?.role === "CUSTOMER")
     return <StreamViewingRoom locale={locale} />;
   const label = (id: string, en: string) => (locale === "en" ? en : id);
-  const otp = query.otp === "1";
   return (
     <main className="claim-page event-container">
-      <h1>
-        {otp
-          ? label("Verifikasi email", "Verify email")
-          : label("Masuk ke livestream", "Watch the livestream")}
-      </h1>
-      {otp ? (
-        <p>
+      <h1>{label("Masuk ke livestream", "Watch the livestream")}</h1>
+      <p>
+        {label(
+          "Masukkan email pembelian dan kode akses 6 digit yang dikirim setelah pembayaran disetujui. Kode dapat digunakan kembali hingga 7 Februari 2027 pukul 22.00 WIB.",
+          "Enter your purchase email and the 6-digit access code sent after payment approval. You can reuse the code until February 7, 2027 at 22:00 WIB.",
+        )}
+      </p>
+      {query.otp === "1" && query.invalid !== "1" && (
+        <p role="status">
           {label(
-            "Jika email cocok dengan pesanan terkonfirmasi, kode dikirim dan berlaku 5 menit.",
-            "If the email matches a confirmed order, a code will be sent and is valid for 5 minutes.",
-          )}
-        </p>
-      ) : (
-        <p>
-          {label(
-            "Gunakan email yang tercatat pada pembelian livestream.",
-            "Use the email on your livestream order.",
+            "Jika email cocok dengan pesanan terkonfirmasi, kode akses akan dikirim ulang ke email tersebut.",
+            "If the email matches a confirmed order, the access code will be resent to that address.",
           )}
         </p>
       )}
       {query.invalid === "1" && (
         <p role="alert" className="checkout-warning">
           {label(
-            "Kode tidak valid, sudah dipakai, atau kedaluwarsa.",
-            "The code is invalid, already used, or expired.",
+            "Email atau kode akses tidak cocok, akses dicabut, atau kode sudah kedaluwarsa.",
+            "The email or access code does not match, access has been revoked, or the code has expired.",
           )}
         </p>
       )}
-      <form action={otp ? verifyClaim : requestClaim} className="claim-form">
+      <form action={verifyClaim} className="claim-form">
         <input type="hidden" name="channel" value="EMAIL" />
         <input type="hidden" name="scope" value="LIVESTREAM" />
         <label>
@@ -67,29 +60,22 @@ export default async function LivestreamPage({
             required
           />
         </label>
-        {otp && (
-          <label>
-            {label("Kode 6 digit", "6-digit code")}
-            <input
-              name="code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              required
-            />
-          </label>
-        )}
+        <label>
+          {label("Kode akses 6 digit", "6-digit access code")}
+          <input
+            name="code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="[0-9]{6}"
+            maxLength={6}
+          />
+        </label>
         <button type="submit">
-          {otp
-            ? label("Buka ruang tayang", "Open viewing room")
-            : label("Kirim kode email", "Send email code")}
+          {label("Buka ruang tayang", "Open viewing room")}
         </button>
-        {otp && (
-          <Link href="/livestream">
-            {label("Minta kode baru", "Request a new code")}
-          </Link>
-        )}
+        <button type="submit" formAction={requestClaim}>
+          {label("Kirim ulang kode ke email", "Resend code to email")}
+        </button>
       </form>
     </main>
   );

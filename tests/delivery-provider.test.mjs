@@ -60,6 +60,8 @@ async function worker({ sql, reserve, clock, providers }) {
         },
         "@/lib/brevo-quota": { reserveBrevoAttempt: reserve },
         "@/lib/delivery-events": { replayDeliveryEvents: async () => [] },
+        "@/lib/stream-access-codes": { issueStreamAccessCode: async () => {}, streamCodeSecret: () => "test-secret" },
+        "@/lib/stream-access-code-crypto": { decryptStreamAccessCode: () => "123456" },
       };
       if (name in imports) return imports[name];
       throw Error(`Unexpected import ${name}`);
@@ -152,6 +154,7 @@ test("email failure does not prevent independent WhatsApp acceptance or change t
       return [{ id: "order", buyer_name: "Buyer" }];
     if (query.includes("FROM ticket_inventory")) return [];
     if (query.includes("FROM stream_entitlements")) return [{ active: true }];
+    if (query.includes("FROM stream_access_codes")) return [{ code_encrypted: "fixture" }];
     return [];
   };
   const providers = {

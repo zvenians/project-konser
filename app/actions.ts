@@ -54,6 +54,7 @@ import {
 } from "@/lib/ticket-availability";
 import { requireSalesReady } from "@/lib/production-readiness";
 import { reservePdfPool } from "@/lib/shared-inventory";
+import { issueStreamAccessCode } from "@/lib/stream-access-codes";
 import { assertUatBuyerContact } from "@/lib/uat-contact";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
 
@@ -258,6 +259,7 @@ export async function reserve(form: FormData) {
       ticketIds: string[];
       eventId: string;
       mode: string;
+      emailOnly: boolean;
     }[] = [];
     await tx`SELECT id FROM ticket_classes WHERE id IN ${tx(items.map((item) => item.classId))} ORDER BY id FOR UPDATE`;
     const checkedModes = new Set<string>();
@@ -299,7 +301,7 @@ export async function reserve(form: FormData) {
         }
       }
       let ticketIds: string[] = [];
-      if (ticketClass.mode === "VENUE" || !demo) {
+      if (ticketClass.mode === "VENUE" || (!demo && !ticketClass.email_only)) {
         ticketIds = await reservePdfPool(
           tx,
           ticketClass as {
@@ -318,6 +320,8 @@ export async function reserve(form: FormData) {
         ticketIds,
         eventId: ticketClass.event_id,
         mode: ticketClass.mode,
+        emailOnly:
+          ticketClass.mode === "LIVESTREAM" && ticketClass.email_only === true,
       });
     }
     if (prepared.some((item) => item.mode === "LIVESTREAM") && !email)
@@ -328,7 +332,7 @@ export async function reserve(form: FormData) {
     createdOrderId = order.id;
     for (const item of prepared) {
       const [orderItem] =
-        await tx`INSERT INTO order_items(order_id,class_id,quantity,unit_price) VALUES (${order.id},${item.classId},${item.quantity},${item.price}) RETURNING id`;
+        await tx`INSERT INTO order_items(order_id,class_id,quantity,unit_price,email_only) VALUES (${order.id},${item.classId},${item.quantity},${item.price},${item.emailOnly}) RETURNING id`;
       for (const ticketId of item.ticketIds)
         allocations.push({ itemId: orderItem.id, ticketId });
       if (item.mode === "LIVESTREAM")
@@ -668,19 +672,26 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       VALUES (${payment.bankReference},${payment.receivedAmount},'ORDER',${id},${admin.id},${payment.paidAt})`;
 
     const items =
-      await tx`SELECT i.id,i.class_id,i.quantity,c.mode,c.pdf_class_id,c.pdf_units_per_unit FROM order_items i
+      await tx`SELECT i.id,i.class_id,i.quantity,i.email_only,c.mode,c.pdf_class_id,c.pdf_units_per_unit FROM order_items i
       JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id}`;
     const venue = new Map(
-      items.map((item) => [
-        item.id,
-        {
-          classId: item.pdf_class_id,
-          quantity:
-            Number(item.quantity) * Number(item.pdf_units_per_unit ?? 0),
-        },
-      ]),
+      items
+        .filter((item) => !item.email_only)
+        .map((item) => [
+          item.id,
+          {
+            classId: item.pdf_class_id,
+            quantity:
+              Number(item.quantity) * Number(item.pdf_units_per_unit ?? 0),
+          },
+        ]),
     );
-    if (items.some((item) => !item.pdf_class_id || !item.pdf_units_per_unit))
+    if (
+      items.some(
+        (item) =>
+          !item.email_only && (!item.pdf_class_id || !item.pdf_units_per_unit),
+      )
+    )
       throw new QrisReviewError("STOCK_CONFLICT");
     const locked =
       await tx`SELECT a.item_id,t.id AS ticket_id,t.class_id,t.status,t.is_demo FROM ticket_allocations a
@@ -706,6 +717,8 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       await tx`UPDATE ticket_inventory SET status='SOLD' WHERE id IN ${tx(locked.map((ticket) => ticket.ticket_id))}`;
     await tx`UPDATE orders SET status='CONFIRMED',paid_at=${payment.paidAt},payment_reference=${payment.bankReference} WHERE id=${id}`;
     await tx`UPDATE stream_entitlements SET active=true WHERE order_id=${id} AND revoked_at IS NULL`;
+    if (items.some((item) => item.mode === "LIVESTREAM"))
+      await issueStreamAccessCode(tx, id);
     await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${admin.id},'PAYMENT_REVIEW','CONFIRMED')`;
     for (const [channel, recipient] of [
       ["WHATSAPP", order.buyer_phone],

@@ -143,6 +143,8 @@ async function ticketMessage({ objects, read, channel = "EMAIL" }) {
       },
       "@/lib/brevo-quota": {},
       "@/lib/delivery-events": {},
+      "@/lib/stream-access-codes": {},
+      "@/lib/stream-access-code-crypto": {},
     },
     "\nexport { prepareMessage };",
   );

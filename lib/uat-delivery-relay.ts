@@ -9,7 +9,7 @@ import { uatRecipientAllowed } from "@/lib/uat-policy";
 
 const base = { channel:z.enum(["EMAIL","WHATSAPP"]),reference:z.uuid(),recipient:z.string().max(254) };
 const input = z.discriminatedUnion("channel",[
-  z.object({...base,channel:z.literal("WHATSAPP"),template:z.enum(["symphony_otp","symphony_order_delivery","symphony_ticket_resend","symphony_donation"]),variables:z.array(z.string().max(2000)).max(4)}).strict(),
+  z.object({...base,channel:z.literal("WHATSAPP"),template:z.enum(["symphony_otp","symphony_order_delivery","symphony_ticket_resend","symphony_livestream","symphony_donation"]),variables:z.array(z.string().max(2000)).max(4)}).strict(),
   z.object({...base,channel:z.literal("EMAIL"),subject:z.string().max(200),html:z.string().max(100_000),attachments:z.array(z.object({name:z.string().regex(/^[\w .-]+\.pdf$/),content:z.string().max(2_000_000)}).strict()).max(10).optional()}).strict(),
 ]);
 export function relayAuthorized(request: Request) {

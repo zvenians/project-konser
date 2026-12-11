@@ -26,7 +26,7 @@ export default async function CheckoutPage() {
   const locale = await getLocale();
   const classes = await db()<
     TicketCatalogRow[]
-  >`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.purchase_limit,c.sale_enabled,
+  >`SELECT c.id,c.name,c.mode,c.price,c.capacity,c.pdf_class_id,c.pdf_units_per_unit,c.venue_admission,c.purchase_limit,c.sale_enabled,c.email_only,
       count(t.id) FILTER (WHERE t.status='AVAILABLE' AND t.is_demo=${demo})::integer AS inventory_available,
       coalesce((SELECT sum(i.quantity)::integer FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.class_id=c.id AND o.is_demo=${demo} AND o.status IN ('PENDING','PAYMENT_REVIEW','PAYMENT_REJECTED','CONFIRMED')),0) AS stream_reserved
       FROM ticket_classes c LEFT JOIN ticket_inventory t ON t.class_id=c.pdf_class_id GROUP BY c.id`;
@@ -35,7 +35,7 @@ export default async function CheckoutPage() {
     name: String(row.name),
     mode: String(row.mode) as "VENUE" | "LIVESTREAM",
     price: Number(row.price),
-    venueAdmission: row.venue_admission === true,
+    venueAdmission: !row.email_only && row.venue_admission === true,
     ...ticketAvailability(row, ready[row.mode as "VENUE" | "LIVESTREAM"]),
   }));
   return (

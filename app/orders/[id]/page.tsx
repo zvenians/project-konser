@@ -72,7 +72,7 @@ export default async function OrderPage({
     ? `?access=${encodeURIComponent(trackedToken)}`
     : "";
   const [items, deliveries, tickets, submissions] = await Promise.all([
-    db()`SELECT c.name,c.mode,c.pdf_units_per_unit,i.quantity,i.unit_price FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id} ORDER BY c.mode,c.name`,
+    db()`SELECT c.name,c.mode,c.pdf_units_per_unit,i.email_only,i.quantity,i.unit_price FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id} ORDER BY c.mode,c.name`,
     db()`SELECT DISTINCT ON (channel) channel,status FROM delivery_jobs
       WHERE order_id=${id} AND kind='ORDER_FULFILLMENT'
       ORDER BY channel,created_at DESC,id DESC`,
@@ -95,7 +95,7 @@ export default async function OrderPage({
     (deliveries.length === 0 ||
       tickets.length <
         items
-          .filter((item) => item.pdf_units_per_unit)
+          .filter((item) => !item.email_only && item.pdf_units_per_unit)
           .reduce(
             (sum, item) =>
               sum + Number(item.quantity) * Number(item.pdf_units_per_unit),

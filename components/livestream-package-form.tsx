@@ -17,6 +17,7 @@ export function LivestreamPackageForm({
     venue_admission: boolean | null;
     purchase_limit: number | null;
     sale_enabled: boolean;
+    email_only?: boolean;
   };
   pools: { id: string; name: string }[];
   locale: Locale;
@@ -63,50 +64,63 @@ export function LivestreamPackageForm({
       </summary>
       <form action={action} className="admin-form">
         <input type="hidden" name="classId" value={row.id} />
-        <label>
-          {en ? "PDF category" : "Kategori PDF"}
-          <select name="pdfClassId" defaultValue={row.pdf_class_id ?? ""}>
-            <option value="">
-              {en ? "Not confirmed" : "Belum dikonfirmasi"}
-            </option>
-            {pools.map((pool) => (
-              <option key={pool.id} value={pool.id}>
-                {pool.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {en ? "PDFs per purchase" : "PDF per pembelian"}
-          <input
-            name="pdfUnits"
-            type="number"
-            min="1"
-            max="100"
-            defaultValue={row.pdf_units_per_unit ?? ""}
-          />
-        </label>
-        <label>
-          {en ? "Venue entry" : "Hak masuk venue"}
-          <select
-            name="venueAdmission"
-            defaultValue={
-              row.venue_admission === null ? "" : String(row.venue_admission)
-            }
-          >
-            <option value="">
-              {en ? "Not confirmed" : "Belum dikonfirmasi"}
-            </option>
-            <option value="true">{en ? "Included" : "Termasuk"}</option>
-            <option value="false">
-              {en ? "Not included" : "Tidak termasuk"}
-            </option>
-          </select>
-        </label>
+        {row.email_only && (
+          <p>
+            {en
+              ? "New purchases use email and a 6-digit livestream code, without PDFs or venue entry. Previously issued tickets retain their rights."
+              : "Pembelian baru memakai email dan kode livestream 6 digit, tanpa PDF atau akses venue. Hak tiket yang sudah terbit tetap berlaku."}
+          </p>
+        )}
+        {!row.email_only && (
+          <>
+            <label>
+              {en ? "PDF category" : "Kategori PDF"}
+              <select name="pdfClassId" defaultValue={row.pdf_class_id ?? ""}>
+                <option value="">
+                  {en ? "Not confirmed" : "Belum dikonfirmasi"}
+                </option>
+                {pools.map((pool) => (
+                  <option key={pool.id} value={pool.id}>
+                    {pool.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {en ? "PDFs per purchase" : "PDF per pembelian"}
+              <input
+                name="pdfUnits"
+                type="number"
+                min="1"
+                max="100"
+                defaultValue={row.pdf_units_per_unit ?? ""}
+              />
+            </label>
+            <label>
+              {en ? "Venue entry" : "Hak masuk venue"}
+              <select
+                name="venueAdmission"
+                defaultValue={
+                  row.venue_admission === null
+                    ? ""
+                    : String(row.venue_admission)
+                }
+              >
+                <option value="">
+                  {en ? "Not confirmed" : "Belum dikonfirmasi"}
+                </option>
+                <option value="true">{en ? "Included" : "Termasuk"}</option>
+                <option value="false">
+                  {en ? "Not included" : "Tidak termasuk"}
+                </option>
+              </select>
+            </label>
+          </>
+        )}
         <label>
           {en
-            ? "Package sales limit (blank: shared stock only)"
-            : "Batas penjualan paket (kosong: mengikuti stok bersama)"}
+            ? "Package sales limit (blank: no package limit)"
+            : "Batas penjualan paket (kosong: tanpa batas paket)"}
           <input
             name="purchaseLimit"
             type="number"
@@ -134,8 +148,8 @@ export function LivestreamPackageForm({
         <label className="check">
           <input name="confirmed" type="checkbox" required />
           {en
-            ? "These PDF quantities and admission rights match the approved organizer terms."
-            : "Kategori, jumlah PDF, dan hak masuk sesuai ketentuan yang disetujui panitia."}
+            ? "The package settings match the approved organizer terms."
+            : "Pengaturan paket sesuai ketentuan yang disetujui panitia."}
         </label>
         {state.code && (
           <p role="status">{messages[state.code] ?? messages.FAILED}</p>

@@ -60,7 +60,7 @@ export function TicketPicker({
           checkout: "Lanjut ke checkout",
           access: "Akses masuk ke venue pada 7 Februari 2027.",
           streamAccess:
-            "Akses ruang tunggu diberikan setelah pembayaran diverifikasi. Tayangan tersedia saat siaran diaktifkan.",
+            "Setelah pembayaran disetujui, tautan streaming dan kode akses 6 digit dikirim melalui email dan WhatsApp. Masuk dengan email pembelian dan kode tersebut hingga konser selesai pada 7 Februari 2027 pukul 22.00 WIB. Tidak termasuk PDF atau akses venue.",
           limit: "Maksimum 10 tiket per jenis dalam satu pesanan.",
           close: "Tutup",
           note: "Harga dan stok dikonfirmasi kembali saat reservasi.",
@@ -82,7 +82,7 @@ export function TicketPicker({
           checkout: "Continue to checkout",
           access: "Venue entry on February 7, 2027.",
           streamAccess:
-            "Waiting-room access is granted after payment verification. Playback is available when the broadcast is activated.",
+            "After payment approval, the stream link and a 6-digit access code are sent by email and WhatsApp. Use your purchase email and that code until the concert ends on February 7, 2027 at 22:00 WIB. No PDF or venue entry is included.",
           limit: "Maximum 10 tickets per type in one order.",
           close: "Close",
           note: "Price and availability are confirmed when you reserve.",
@@ -112,26 +112,30 @@ export function TicketPicker({
       <div className="picker-main">
         <div className="picker-heading">
           <h2>{t.title}</h2>
-          <span>{options.length} {locale === "id" ? "pilihan" : "options"}</span>
+          <span>
+            {options.length} {locale === "id" ? "pilihan" : "options"}
+          </span>
         </div>
-        {new Set(options.map((option) => option.mode)).size > 1 && <div className="picker-tabs" role="tablist" aria-label={t.title}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "VENUE"}
-            onClick={() => setMode("VENUE")}
-          >
-            {t.venue}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "LIVESTREAM"}
-            onClick={() => setMode("LIVESTREAM")}
-          >
-            {t.stream}
-          </button>
-        </div>}
+        {new Set(options.map((option) => option.mode)).size > 1 && (
+          <div className="picker-tabs" role="tablist" aria-label={t.title}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "VENUE"}
+              onClick={() => setMode("VENUE")}
+            >
+              {t.venue}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "LIVESTREAM"}
+              onClick={() => setMode("LIVESTREAM")}
+            >
+              {t.stream}
+            </button>
+          </div>
+        )}
         <div className="picker-rows">
           {rows.map((option) => {
             const quantity = cart[option.id] ?? 0;
@@ -153,9 +157,10 @@ export function TicketPicker({
                     </button>
                   </div>
                   <p>
-                    {option.mode === "VENUE" ? t.venue : option.venueAdmission ? `${t.stream} + ${t.venue}` : t.stream} ·{" "}
+                    {option.mode === "VENUE" ? t.venue : t.stream}
+                    {!option.active && " · "}
                     {option.active
-                      ? `${option.available} ${t.available}`
+                      ? ""
                       : option.soldOut
                         ? t.sold
                         : t.unavailable}
@@ -215,7 +220,7 @@ export function TicketPicker({
                   <span>
                     {cart[option.id]} × {option.name}
                     <small>
-                      {option.mode === "VENUE" ? t.venue : option.venueAdmission ? `${t.stream} + ${t.venue}` : t.stream}
+                      {option.mode === "VENUE" ? t.venue : t.stream}
                     </small>
                   </span>
                   <strong>
@@ -281,9 +286,13 @@ export function TicketPicker({
             <p className="dialog-price">{formatRupiah(detail.price)}</p>
             <p>{detail.mode === "VENUE" ? t.venue : t.stream}</p>
             <p>{detail.mode === "VENUE" ? t.access : t.streamAccess}</p>
-            {detail.mode==='LIVESTREAM'&&detail.venueAdmission&&<p>{t.access}</p>}
-            {detail.pdfUnits&&<p>{locale==='id'?'PDF per pembelian':'PDFs per purchase'}: {detail.pdfUnits}</p>}
-            {detail.capacity && (
+            {detail.mode === "VENUE" && detail.pdfUnits && (
+              <p>
+                {locale === "id" ? "PDF per pembelian" : "PDFs per purchase"}:{" "}
+                {detail.pdfUnits}
+              </p>
+            )}
+            {detail.mode === "VENUE" && detail.capacity && (
               <p>
                 {locale === "id" ? "Kapasitas resmi" : "Official capacity"}:{" "}
                 {detail.capacity}

@@ -7,12 +7,29 @@ export type PackageStock = {
   inventory_available: number | string;
   purchase_limit: number | null;
   stream_reserved?: number | string;
+  email_only?: boolean;
 };
 
 export function ticketAvailability(row: PackageStock, salesReady: boolean) {
   const blockers: string[] = [];
   if (!salesReady) blockers.push("sales_readiness");
   if (!row.sale_enabled) blockers.push("sales_closed");
+  if (row.mode === "LIVESTREAM" && row.email_only === true) {
+    const available =
+      row.purchase_limit == null
+        ? 10
+        : Math.max(
+            0,
+            Number(row.purchase_limit) - Number(row.stream_reserved ?? 0),
+          );
+    if (available === 0) blockers.push("purchase_limit_reached");
+    return {
+      available,
+      active: blockers.length === 0,
+      soldOut: salesReady && row.sale_enabled && available === 0,
+      blockers,
+    };
+  }
   if (!row.pdf_class_id) blockers.push("pdf_category_missing");
   const units = Number(row.pdf_units_per_unit);
   if (!Number.isInteger(units) || units < 1 || units > 100)

@@ -64,6 +64,11 @@ export async function configureLivestreamPackage(
         )
       )
         return { code: "INVALID" };
+      if (before.email_only) {
+        value.pdfClassId = before.pdf_class_id;
+        value.pdfUnits = before.pdf_units_per_unit;
+        value.venueAdmission = before.venue_admission;
+      }
       if (value.pdfClassId) {
         const [pool] =
           await tx`SELECT id,name,price,capacity FROM ticket_classes WHERE id=${value.pdfClassId} AND event_id=${before.event_id} AND mode='VENUE'`;
@@ -97,6 +102,7 @@ export async function configureLivestreamPackage(
         const availability = ticketAvailability(
           {
             mode: "LIVESTREAM",
+            email_only: before.email_only === true,
             sale_enabled: true,
             pdf_class_id: value.pdfClassId,
             pdf_units_per_unit: value.pdfUnits,
