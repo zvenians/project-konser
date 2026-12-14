@@ -55,7 +55,12 @@ export async function updateLivestreamOperations(form: FormData) {
     !operator.is_demo &&
     viewerAccess &&
     fields.state === "LIVE" &&
-    !(await productionReadiness("LIVESTREAM", "playback")).ready
+    !(
+      await productionReadiness("LIVESTREAM", "playback", db(), {
+        ready: streamingReady,
+        end: fields.scheduledEnd,
+      })
+    ).ready
   )
     redirect("/admin/livestream?error=readiness");
   await db().begin(async (tx) => {
@@ -64,6 +69,7 @@ export async function updateLivestreamOperations(form: FormData) {
     const next = { ...settingValue(stored?.value), ...value };
     await tx`INSERT INTO site_settings(key,value) VALUES ('stream',${tx.json(next)})
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`;
+    await tx`UPDATE stream_access_codes SET expires_at=${new Date(fields.scheduledEnd)} WHERE expires_at IS DISTINCT FROM ${new Date(fields.scheduledEnd)}`;
     await tx`UPDATE events SET streaming_ready=${streamingReady}`;
     if (!viewerAccess || ["ENDED", "NOT_STARTED"].includes(fields.state)) {
       await tx`UPDATE stream_viewer_sessions s SET active=false,ended_at=now()
@@ -81,14 +87,24 @@ export async function revokeStreamEntitlement(form: FormData) {
   const operator = await requireStreamOperator();
   const id = z.uuid().parse(form.get("entitlementId"));
   const changed = await db().begin(async (tx) => {
+    const units = Number(form.get("units"));
+    if (
+      !Number.isSafeInteger(units) ||
+      units < 1 ||
+      form.get("confirm") !== "on"
+    )
+      return false;
+    await tx`SELECT id FROM stream_entitlements WHERE id=${id} FOR UPDATE`;
     const [row] =
-      await tx`UPDATE stream_entitlements e SET active=false,revoked_at=now(),revoked_by=${operator.id}
-      FROM orders o WHERE e.id=${id} AND e.order_id=o.id AND o.is_demo=${operator.is_demo}
-        AND o.status='CONFIRMED' AND e.revoked_at IS NULL AND e.active=true RETURNING e.id`;
-    if (!row) return false;
+      await tx`SELECT slots FROM stream_slots WHERE id=${id} AND is_demo=${operator.is_demo}`;
+    if (!row || Number(form.get("expected")) !== row.slots || units > row.slots)
+      return false;
+    const left = row.slots - units;
+    await tx`UPDATE stream_entitlements SET withdrawn_units=withdrawn_units+${units},active=${left > 0},
+      revoked_at=CASE WHEN ${left === 0} THEN now() ELSE NULL END,revoked_by=${operator.id} WHERE id=${id}`;
     await tx`UPDATE stream_viewer_sessions SET active=false,ended_at=now()
-      WHERE entitlement_id=${row.id} AND active=true`;
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id) VALUES (${operator.id},'REVOKE_STREAM_ENTITLEMENT',${id})`;
+      WHERE id IN (SELECT id FROM stream_viewer_sessions WHERE entitlement_id=${id} AND active ORDER BY (last_heartbeat>now()-interval '90 seconds') DESC,created_at,id OFFSET ${left})`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${operator.id},'REVOKE_STREAM_ENTITLEMENT',${id},${tx.json({ units, left })})`;
     return true;
   });
   redirect(

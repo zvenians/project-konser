@@ -165,7 +165,8 @@ test("email failure does not prevent independent WhatsApp acceptance or change t
       },
     },
     notification: {
-      sendTemplate: async () => {
+      sendTemplate: async (message) => {
+        assert.doesNotMatch(JSON.stringify(message),/123456/)
         sends.push("WHATSAPP");
         return { reference: "wa-accepted" };
       },

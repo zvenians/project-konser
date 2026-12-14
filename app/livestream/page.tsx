@@ -27,23 +27,23 @@ export default async function LivestreamPage({
       <h1>{label("Masuk ke livestream", "Watch the livestream")}</h1>
       <p>
         {label(
-          "Masukkan email pembelian dan kode akses 6 digit yang dikirim setelah pembayaran disetujui. Kode dapat digunakan kembali hingga 7 Februari 2027 pukul 22.00 WIB.",
-          "Enter your purchase email and the 6-digit access code sent after payment approval. You can reuse the code until February 7, 2027 at 22:00 WIB.",
+          "Masukkan email saat membeli tiket dan kode 6 digit dari email kami. Satu tiket untuk satu perangkat. Kode yang sama bisa dipakai sampai siaran selesai.",
+          "Use your purchase email and the 6-digit code we emailed you. One device per ticket. Reuse the same code until the broadcast ends.",
         )}
       </p>
       {query.otp === "1" && query.invalid !== "1" && (
         <p role="status">
           {label(
-            "Jika email cocok dengan pesanan terkonfirmasi, kode akses akan dikirim ulang ke email tersebut.",
-            "If the email matches a confirmed order, the access code will be resent to that address.",
+            "Jika email cocok dengan pesanan terkonfirmasi, cek kotak masuk dan spam. Tunggu satu menit sebelum meminta lagi.",
+            "If the email matches a confirmed order, check your inbox and spam folder. Wait one minute before trying again.",
           )}
         </p>
       )}
       {query.invalid === "1" && (
         <p role="alert" className="checkout-warning">
           {label(
-            "Email atau kode akses tidak cocok, akses dicabut, atau kode sudah kedaluwarsa.",
-            "The email or access code does not match, access has been revoked, or the code has expired.",
+            "Belum bisa masuk. Cek email dan kode, atau minta kode dikirim lagi. Setelah 10 kali salah, tunggu 15 menit.",
+            "Check your email and code or request another email. After 10 wrong attempts, wait 15 minutes.",
           )}
         </p>
       )}

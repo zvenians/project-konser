@@ -182,7 +182,6 @@ test("OTP request and verification stop before DB and bcrypt when budgets are ex
       [],
       ["192.0.2.1"],
       ["person@example.test"],
-      [createHash("sha256").update("person@example.test").digest("hex")],
       [],
       ["192.0.2.1"],
       ["person@example.test"],

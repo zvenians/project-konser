@@ -143,10 +143,22 @@ export default async function TransactionsPage({
       </form>
       {user.role === "ADMIN" && (
         <form action={releaseExpired}>
+          {/^\d+$/.test(String((await searchParams).released)) && (
+            <p role="status">
+              {en ? "Expired orders released" : "Pesanan yang stoknya dilepas"}:{" "}
+              {String((await searchParams).released)}
+            </p>
+          )}
+          <label>
+            <input type="checkbox" name="confirmed" required />
+            {en
+              ? "Only unpaid or rejected orders past their deadline. Orders under review stay reserved."
+              : "Saya hanya melepas stok pesanan yang lewat batas waktu dan belum dibayar atau buktinya ditolak. Pesanan yang sedang diperiksa tetap aman."}
+          </label>
           <button type="submit" className="secondary-button">
             {en
               ? "Release expired reservations"
-              : "Lepas reservasi kedaluwarsa"}
+              : "Lepaskan stok pesanan yang melewati batas waktu"}
           </button>
         </form>
       )}

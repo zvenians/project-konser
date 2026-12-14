@@ -8,6 +8,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { validReference } from "@/lib/qris-review";
+import { checkReference } from "@/lib/payment-exception-actions";
 import { reviewQrisPayment } from "@/app/actions";
 import { toast } from "sonner";
 
@@ -17,7 +19,7 @@ const messages: Record<string, [string, string]> = {
     "Enter the amount recorded in your merchant history.",
   ],
   INVALID_REFERENCE: [
-    "Masukkan referensi QRIS yang valid.",
+    "Salin nomor transaksi dari riwayat QRIS. Jangan isi nama bank atau aplikasi.",
     "Enter a valid QRIS reference.",
   ],
   INVALID_TIME: [
@@ -45,12 +47,16 @@ const messages: Record<string, [string, string]> = {
     "The status or proof has changed. Reload the page before continuing.",
   ],
   DUPLICATE_REFERENCE: [
-    "Referensi QRIS sudah digunakan untuk transaksi lain.",
+    "Nomor ini sudah dipakai. Cocokkan lagi nomor, waktu, dan jumlah uang di riwayat QRIS.",
     "This QRIS reference is already used for another transaction.",
   ],
   STOCK_CONFLICT: [
     "Alokasi stok tidak cocok. Periksa inventaris sebelum menyetujui.",
     "Ticket allocations do not match. Check inventory before approval.",
+  ],
+  REVIEW_UNCERTAIN: [
+    "Hasilnya belum bisa dipastikan. Buka kembali transaksi dan cek statusnya sebelum mencoba lagi.",
+    "We couldn’t confirm the result. Reopen the transaction and check its status before retrying.",
   ],
   INVALID_REVIEW: [
     "Verifikasi tidak dapat disimpan. Muat ulang dan coba lagi.",
@@ -98,6 +104,7 @@ export function PaymentReviewActions({
   const [proofFailed, setProofFailed] = useState(false);
   const [decision, setDecision] = useState("approve");
   const [amount, setAmount] = useState("");
+  const [used, setUsed] = useState("");
   const [reference, setReference] = useState("");
   const [paidAt, setPaidAt] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -134,6 +141,15 @@ export function PaymentReviewActions({
       return;
     }
     event.preventDefault();
+    if (
+      new FormData(event.currentTarget).get("decision") === "approve" &&
+      (!validReference(reference.trim()) || used === reference.trim())
+    ) {
+      event.currentTarget
+        .querySelector<HTMLInputElement>("[name=qrisReference]")
+        ?.focus();
+      return;
+    }
     pendingForm.current = event.currentTarget;
     setDecision(String(new FormData(event.currentTarget).get("decision")));
     dialog.current?.showModal();
@@ -255,11 +271,19 @@ export function PaymentReviewActions({
                 </label>
                 <label>
                   {en
-                    ? "QRIS transaction reference"
-                    : "Referensi transaksi QRIS"}
+                    ? "QRIS transaction reference / RRN"
+                    : "Nomor referensi transaksi QRIS / RRN"}
                   <input
                     required
                     name="qrisReference"
+                    placeholder="123456789012"
+                    onBlur={() => {
+                      const raw = reference.trim();
+                      if (validReference(raw))
+                        void checkReference(raw)
+                          .then((taken) => setUsed(taken ? raw : ""))
+                          .catch(() => setUsed(""));
+                    }}
                     value={reference}
                     onChange={(event) => setReference(event.target.value)}
                     minLength={4}
@@ -267,6 +291,24 @@ export function PaymentReviewActions({
                     autoCapitalize="off"
                     spellCheck={false}
                   />
+                  <small>
+                    {en
+                      ? "Copy the number from the merchant’s QRIS history, not the bank or app name."
+                      : "Salin nomor transaksi dari riwayat QRIS panitia. Jangan isi nama bank atau aplikasi."}
+                  </small>
+                  {reference.trim() &&
+                    (!validReference(reference.trim()) ||
+                      used === reference.trim()) && (
+                      <span role="alert">
+                        {
+                          messages[
+                            used === reference.trim()
+                              ? "DUPLICATE_REFERENCE"
+                              : "INVALID_REFERENCE"
+                          ][en ? 1 : 0]
+                        }
+                      </span>
+                    )}
                 </label>
                 <label>
                   {en

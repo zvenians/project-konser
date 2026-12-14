@@ -48,7 +48,7 @@ test("claim flow has persistent throttling, atomic verification and no public de
   const claim = await readFile(new URL("../app/claim-ticket/page.tsx", import.meta.url), "utf8");
   const livestream = await readFile(new URL("../app/livestream/page.tsx", import.meta.url), "utf8");
   assert.match(actions, /consumeClaimLimits\("request", destination\)/);
-  assert.match(actions, /consumeClaimLimits\("verify", destination\)/);
+  assert.match(actions, /consumeClaimLimits\(\s*"verify",\s*destination,\s*values.scope === "LIVESTREAM"/);
   assert.match(actions, /keys: \[ip\]/);
   assert.match(actions, /keys: \[destination\]/);
   assert.match(actions, /keys: \[\]/);

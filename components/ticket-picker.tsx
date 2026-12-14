@@ -60,7 +60,7 @@ export function TicketPicker({
           checkout: "Lanjut ke checkout",
           access: "Akses masuk ke venue pada 7 Februari 2027.",
           streamAccess:
-            "Setelah pembayaran disetujui, tautan streaming dan kode akses 6 digit dikirim melalui email dan WhatsApp. Masuk dengan email pembelian dan kode tersebut hingga konser selesai pada 7 Februari 2027 pukul 22.00 WIB. Tidak termasuk PDF atau akses venue.",
+            "Satu tiket untuk satu perangkat. Setelah pembayaran disetujui, kami kirim kode 6 digit ke email pembelian. Gunakan email dan kode yang sama di setiap perangkat. Tiket ini hanya untuk menonton online.",
           limit: "Maksimum 10 tiket per jenis dalam satu pesanan.",
           close: "Tutup",
           note: "Harga dan stok dikonfirmasi kembali saat reservasi.",
@@ -82,7 +82,7 @@ export function TicketPicker({
           checkout: "Continue to checkout",
           access: "Venue entry on February 7, 2027.",
           streamAccess:
-            "After payment approval, the stream link and a 6-digit access code are sent by email and WhatsApp. Use your purchase email and that code until the concert ends on February 7, 2027 at 22:00 WIB. No PDF or venue entry is included.",
+            "One ticket lets one device watch at a time. After payment approval, we email a 6-digit code. Use the same email and code on each device. Online viewing only.",
           limit: "Maximum 10 tickets per type in one order.",
           close: "Close",
           note: "Price and availability are confirmed when you reserve.",

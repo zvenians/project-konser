@@ -50,11 +50,11 @@ export default async function LivestreamOperations({
   const sql = db();
   const [settings, sales, buyers, sessions, logs] = await Promise.all([
     sql`SELECT value FROM site_settings WHERE key='stream'`,
-    sql`SELECT count(DISTINCT o.id)::integer AS orders,coalesce(sum(i.quantity),0)::integer AS packages
+    sql`SELECT count(DISTINCT lower(trim(o.buyer_email)))::integer AS buyers,(SELECT coalesce(sum(slots),0) FROM stream_slots WHERE is_demo=${demo}) AS slots,count(DISTINCT o.id)::integer AS orders,coalesce(sum(i.quantity),0)::integer AS packages
       FROM orders o JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id
       WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM'`,
     sql`SELECT o.id,e.id AS entitlement_id,coalesce(o.buyer_name,u.name) AS name,
-        coalesce(o.buyer_email,u.email) AS email,e.active,e.revoked_at,
+        coalesce(o.buyer_email,u.email) AS email,e.active,e.revoked_at,e.withdrawn_units, (SELECT sum(b.slots) FROM stream_slots b WHERE b.is_demo=${demo} AND b.email=lower(trim(coalesce(o.buyer_email,u.email)))) AS quota,
         sum(i.quantity)::integer AS packages
       FROM orders o JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id
       LEFT JOIN stream_entitlements e ON e.order_id=o.id AND e.event_id=c.event_id
@@ -64,13 +64,13 @@ export default async function LivestreamOperations({
           OR strpos(lower(coalesce(o.buyer_email,u.email,'')),${query})>0 OR strpos(o.id::text,${query})>0)
       GROUP BY o.id,e.id,u.id ORDER BY o.created_at DESC,o.id DESC,e.id DESC
       LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`,
-    sql`SELECT s.id,s.last_heartbeat,coalesce(o.buyer_name,u.name) AS name,
+    sql`SELECT s.id,s.device_label,s.last_heartbeat,coalesce(o.buyer_name,u.name) AS name,
         coalesce(o.buyer_email,u.email) AS email
       FROM stream_viewer_sessions s JOIN stream_entitlements e ON e.id=s.entitlement_id
       JOIN orders o ON o.id=e.order_id LEFT JOIN users u ON u.id=o.user_id
       LEFT JOIN claim_sessions claim ON claim.id=s.claim_session_id
       WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND e.active=true AND e.revoked_at IS NULL
-        AND s.active=true AND s.last_heartbeat>now()-interval '45 seconds'
+        AND s.active=true AND s.last_heartbeat>now()-interval '90 seconds'
         AND ((claim.scope='LIVESTREAM' AND claim.expires_at>now() AND claim.revoked_at IS NULL)
           OR (${demo}=true AND s.user_id IS NOT NULL AND s.claim_session_id IS NULL))
       ORDER BY s.last_heartbeat DESC`,
@@ -160,6 +160,16 @@ export default async function LivestreamOperations({
       )}
       <div className="metric-grid">
         <div>
+          <span>{label("Email pembeli", "Buyer emails")}</span>
+          <strong>{sales[0].buyers}</strong>
+        </div>
+        <div>
+          <span>
+            {label("Batas perangkat aktif", "Total device allowance")}
+          </span>
+          <strong>{sales[0].slots}</strong>
+        </div>
+        <div>
           <span>{label("Pesanan terkonfirmasi", "Confirmed orders")}</span>
           <strong>{sales[0]?.orders ?? 0}</strong>
         </div>
@@ -226,8 +236,8 @@ export default async function LivestreamOperations({
         ))}
         <p>
           {en
-            ? `Configured email allowance: ${quota.dailyLimit}/24 hours, including ${quota.otpReserve} reserved for OTP. 1,000 viewers need at least 1,000 OTP sends, before retries and other mail. Configuration does not upgrade the provider plan.`
-            : `Kuota email terkonfigurasi: ${quota.dailyLimit}/24 jam, termasuk ${quota.otpReserve} cadangan OTP. 1.000 penonton memerlukan sedikitnya 1.000 pengiriman OTP, sebelum percobaan ulang dan email lain. Konfigurasi tidak menaikkan paket provider.`}
+            ? `The site allows ${quota.dailyLimit} emails per day, including ${quota.otpReserve} reserved for one-time codes. Viewers can reuse their emailed code. Check the remaining quota before resending.`
+            : `Batas situs ${quota.dailyLimit} email sehari, termasuk ${quota.otpReserve} untuk kode sekali pakai. Penonton bisa memakai ulang kode dari email. Cek sisa kuota sebelum mengirim ulang.`}
         </p>
         {user.role === "ADMIN" && (
           <Link href="/admin/inventory#livestream-packages">
@@ -300,17 +310,17 @@ export default async function LivestreamOperations({
               required
             />
           </label>
-          <label>
-            {label("Batas sesi per pembeli", "Session limit per buyer")}
-            <input
-              type="number"
-              name="sessionLimit"
-              min="1"
-              max="5"
-              defaultValue={config.sessionLimit}
-              required
-            />
-          </label>
+          <input
+            type="hidden"
+            name="sessionLimit"
+            value={config.sessionLimit}
+          />
+          <p>
+            {label(
+              "Satu tiket berlaku untuk satu perangkat. Pembelian dengan email yang sama dijumlahkan.",
+              "One device per ticket. Purchases with the same email add up.",
+            )}
+          </p>
           <label>
             {label("Pesan gangguan", "Maintenance message")}
             <textarea
@@ -369,7 +379,8 @@ export default async function LivestreamOperations({
                 <div>
                   <strong>{session.name ?? label("Pembeli", "Buyer")}</strong>
                   <p>
-                    {session.email} · {formatDate(session.last_heartbeat)}
+                    {session.email} · {session.device_label} ·{" "}
+                    {formatDate(session.last_heartbeat)}
                   </p>
                 </div>
                 <form action={endViewerSession}>
@@ -435,7 +446,19 @@ export default async function LivestreamOperations({
                 {buyers.slice(0, pageSize).map((buyer) => (
                   <tr key={buyer.entitlement_id ?? buyer.id}>
                     <th scope="row">{buyer.name ?? "—"}</th>
-                    <td>{buyer.email ?? "—"}</td>
+                    <td>
+                      {buyer.email ?? "—"}
+                      <br />
+                      {
+                        sessions.filter(
+                          (s) =>
+                            s.email?.trim().toLowerCase() ===
+                            buyer.email?.trim().toLowerCase(),
+                        ).length
+                      }
+                      /{buyer.quota ?? 0}{" "}
+                      {label("perangkat aktif", "devices active")}
+                    </td>
                     <td>{buyer.id.slice(0, 8)}</td>
                     <td>{buyer.packages}</td>
                     <td>
@@ -448,6 +471,34 @@ export default async function LivestreamOperations({
                     <td>
                       {buyer.active && !buyer.revoked_at && (
                         <form action={revokeStreamEntitlement}>
+                          <label>
+                            {label(
+                              "Jumlah tiket yang dicabut",
+                              "Tickets to revoke",
+                            )}
+                            <input
+                              name="units"
+                              type="number"
+                              min={1}
+                              max={buyer.packages - buyer.withdrawn_units}
+                              defaultValue={
+                                buyer.packages - buyer.withdrawn_units
+                              }
+                              required
+                            />
+                          </label>
+                          <input
+                            type="hidden"
+                            name="expected"
+                            value={buyer.packages - buyer.withdrawn_units}
+                          />
+                          <label>
+                            <input name="confirm" type="checkbox" required />
+                            {label(
+                              "Saya sudah cek pesanan ini",
+                              "I checked this order",
+                            )}
+                          </label>
                           <input
                             type="hidden"
                             name="entitlementId"

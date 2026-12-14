@@ -80,16 +80,28 @@ export class QrisReviewError extends Error {
   }
 }
 
+export function referenceKey(value: string) {
+  return value.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+}
+export function validReference(value: string) {
+  const key = referenceKey(value);
+  return (
+    /^[A-Za-z0-9 ._/-]{4,100}$/.test(value) &&
+    key.length >= 4 &&
+    /[0-9]/.test(key) &&
+    !/^(?:LIVIN(?:BYMANDIRI)?|MANDIRI|BCA|BRI|BNI|DANA|OVO|GOPAY|BRIMO|QRIS)\d{0,3}$/.test(
+      key,
+    )
+  );
+}
+
 export function parseMerchantPayment(form: FormData, now = Date.now()) {
   const amount = String(form.get("receivedAmount") ?? "").trim();
   const reference = String(form.get("qrisReference") ?? "").trim();
   const time = String(form.get("merchantPaidAt") ?? "");
   if (!/^[1-9][0-9]{0,11}$/.test(amount))
     throw new QrisReviewError("INVALID_AMOUNT");
-  if (
-    !/^[A-Za-z0-9 ._/-]{4,100}$/.test(reference) ||
-    reference.replace(/[^a-z0-9]/gi, "").length < 4
-  )
+  if (!validReference(reference))
     throw new QrisReviewError("INVALID_REFERENCE");
   if (
     !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ||

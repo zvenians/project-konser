@@ -46,12 +46,20 @@ try {
     )[0].n,
     1,
   );
+  const corrected = "RRN" + ref;
+  await sql`UPDATE bank_receipts SET bank_reference=${corrected} WHERE bank_reference=${receipt.bank_reference}`;
+  for (const value of [ref, "RRN - " + ref]) {
+    await assert.rejects(
+      record("ORDER", randomUUID(), value),
+      (e) => e.constraint_name === "qris_reference_claims_pkey",
+    );
+  }
   console.log(
     "Canonical ledger atomically blocked one of two concurrent cross-source claims and retained merchant WIB timestamp.",
   );
 } finally {
   await sql`DELETE FROM bank_receipts WHERE source_id IN (${orderId},${donationId})`;
-  await sql`DELETE FROM qris_reference_claims WHERE reference_key=${ref.toUpperCase()}`;
+  await sql`DELETE FROM qris_reference_claims WHERE reference_key IN (${ref.toUpperCase()},${"RRN" + ref.toUpperCase()})`;
   await sql`DELETE FROM users WHERE id=${staff.id}`;
   await sql.end();
 }

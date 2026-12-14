@@ -6,7 +6,8 @@ import postgres from "postgres";
 import { isolatedModule } from "./helpers/isolated-module.mjs";
 import * as policy from "../lib/readiness-policy.ts";
 import * as catalog from "../lib/event.ts";
-import { brevoQuotaConfiguration } from "../lib/brevo-quota-policy.ts";
+import { normalizeStreamConfig } from "../lib/streaming.ts";
+import {settingValue} from "../lib/settings.ts";
 import { ticketAvailability } from "../lib/ticket-availability.ts";
 import { reservePdfPool } from "../lib/shared-inventory.ts";
 import { z } from "zod";
@@ -60,12 +61,12 @@ try {
       "@/lib/event": catalog,
       "@/lib/private-storage": { storageConfigured: () => true },
       "@/lib/uat-policy": { isUatMode: () => false },
-      "@/lib/brevo-quota-policy": { brevoQuotaConfiguration },
+      "@/lib/streaming":{ normalizeStreamConfig }, "@/lib/settings":{settingValue},
     },
     {
       process: {
         env: {
-          PAYMENT_PROVIDER: "static_qris",
+          PAYMENT_PROVIDER: "static_qris",STREAM_ACCESS_CODE_SECRET:"x".repeat(32),
           BREVO_API_KEY: "fixture",
           BREVO_SENDER_EMAIL: "fixture@example.test",
           DIKONTAK_API_TOKEN: "fixture",
@@ -91,7 +92,7 @@ try {
     "livestream_capacity",
     "livestream_playback_3h",
     "streaming_configuration",
-    "livestream_email_capacity",
+
   ])
     assert.ok(playback.missing.includes(key));
   let authorized = true;
@@ -110,6 +111,8 @@ try {
     "@/lib/event": catalog,
     "@/lib/ticket-availability": { ticketAvailability },
   });
+  // The remaining fixtures exercise pre-045 PDF bundles, never current digital sales.
+  await sql`UPDATE ticket_classes SET email_only=false WHERE mode='LIVESTREAM'`
   const streams =
     await sql`SELECT * FROM ticket_classes WHERE mode='LIVESTREAM' ORDER BY price DESC`;
   // Two unknown official mappings are hypothetical fixtures in this disposable database only.
@@ -279,7 +282,7 @@ try {
     985,
   );
   console.log(
-    "PASS real isolated PostgreSQL: 043 replay, all seven technical package configurations (two hypothetical test mappings only), presales with no video, blocked playback/300-email quota, real admin actions, role denial, legacy demo preservation, mapping lock, seven shared reservations, idempotent expiry, exact 985 capacity and concurrent last-PDF exclusion. No external provider call or production stock used.",
+    "PASS real isolated PostgreSQL: 043 replay, all seven technical package configurations (two hypothetical test mappings only), presales with no video, blocked unverified playback, real admin actions, role denial, legacy demo preservation, mapping lock, seven shared reservations, idempotent expiry, exact 985 capacity and concurrent last-PDF exclusion. No external provider call or production stock used.",
   );
 } finally {
   await sql?.end();

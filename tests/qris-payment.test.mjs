@@ -42,6 +42,7 @@ test("merchant evidence requires actual amount, reference, valid WIB time and co
   for (const [field, value, error] of [
     ["receivedAmount", "1e5", /INVALID_AMOUNT/],
     ["receivedAmount", "", /INVALID_AMOUNT/],
+    ["qrisReference", "livin by mandiri", /INVALID_REFERENCE/],
     ["qrisReference", "----", /INVALID_REFERENCE/],
     ["merchantPaidAt", "2026-02-30T12:34", /INVALID_TIME/],
     ["merchantPaidAt", "2026-12-04T13:01", /INVALID_TIME/],

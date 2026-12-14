@@ -1,5 +1,5 @@
 export const readinessChecks = {
-  qris_workflow: ["Alur QRIS production", "Production QRIS workflow"],
+  qris_workflow: ["Pembayaran QRIS", "Production QRIS workflow"],
   venue_pdf_download: [
     "PDF privat dan QR asli",
     "Private PDFs and original QR",
@@ -12,7 +12,10 @@ export const readinessChecks = {
     "Pengiriman WhatsApp dan rekonsiliasi status",
     "WhatsApp delivery and status reconciliation",
   ],
-  recovery: ["Recovery dan rekonsiliasi", "Recovery and reconciliation"],
+  recovery: [
+    "Pengiriman ulang dan pengecekan status",
+    "Recovery and reconciliation",
+  ],
   privacy: ["Hak akses dan privasi", "Access control and privacy"],
   livestream_sales_approval: [
     "Persetujuan panitia untuk prapenjualan livestream",
@@ -22,9 +25,9 @@ export const readinessChecks = {
     "Kode akses email dan hak menonton",
     "Email access code and viewing entitlement",
   ],
-  livestream_capacity: ["Beban 1.000 viewer", "1,000-viewer load"],
+  livestream_capacity: ["Uji 1.000 penonton", "1,000-viewer load"],
   livestream_playback_3h: [
-    "Playback nyata tiga jam",
+    "Uji siaran langsung selama tiga jam",
     "Three-hour real playback",
   ],
 } as const;
@@ -64,7 +67,7 @@ export function requiredReadiness(
   if (mode === "LIVESTREAM")
     return purpose === "playback"
       ? [
-          ...common,
+          "privacy",
           "livestream_access",
           "livestream_capacity",
           "livestream_playback_3h",

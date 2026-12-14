@@ -1,3 +1,4 @@
+import { decryptStreamAccessCode } from "../lib/stream-access-code-crypto.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "playwright";
@@ -106,33 +107,28 @@ try {
     waitUntil: "domcontentloaded",
   });
   await page.locator('input[name="destination"]').fill(mainEmail);
-  await page.locator("form button").click();
-  await page.waitForURL("**/livestream?otp=1**", {
-    waitUntil: "domcontentloaded",
-  });
+  await page.locator("button[formaction]").click();
+  await page.waitForURL("**/livestream?otp=1**");
   const jobs =
-    await sql`SELECT payload,status FROM delivery_jobs WHERE recipient=${mainEmail} AND kind='LIVESTREAM_OTP'`;
-  assert.equal(
-    jobs.length,
-    1,
-    "OTP must not be repeated for multiple orders sharing one email",
+    await sql`SELECT order_id,status FROM delivery_jobs WHERE recipient=${mainEmail} AND kind='STREAM_ACCESS_RESEND'`;
+  assert.equal(jobs.length, 1);
+  const [accessCode] =
+    await sql`SELECT code_encrypted FROM stream_access_codes WHERE order_id=${jobs[0].order_id}`;
+  const otp = decryptStreamAccessCode(
+    accessCode.code_encrypted,
+    process.env.STREAM_ACCESS_CODE_SECRET,
+    jobs[0].order_id,
   );
-  assert.ok(
-    ["PENDING", "SIMULATED"].includes(jobs[0].status),
-    "No real email should be sent",
-  );
-  const otp = jobs[0].payload.code;
   assert.match(otp, /^\d{6}$/);
-  console.log("Livestream OTP queued once for the eligible guest.");
   await page.locator('input[name="destination"]').fill(mainEmail);
   await page
     .locator('input[name="code"]')
     .fill(otp === "000000" ? "111111" : "000000");
-  await page.locator("form button").click();
+  await page.locator("form button").first().click();
   await page.waitForURL("**invalid=1", { waitUntil: "domcontentloaded" });
   await page.locator('input[name="destination"]').fill(mainEmail);
   await page.locator('input[name="code"]').fill(otp);
-  await page.locator("form button").click();
+  await page.locator("form button").first().click();
   await page.waitForURL(base.origin + "/livestream", {
     waitUntil: "domcontentloaded",
   });
@@ -143,7 +139,9 @@ try {
       (cookie) => cookie.name === "sof_stream_claim" && cookie.httpOnly,
     ),
   );
-  const claimHash = hash(cookies.find((cookie) => cookie.name === "sof_stream_claim").value);
+  const claimHash = hash(
+    cookies.find((cookie) => cookie.name === "sof_stream_claim").value,
+  );
   const [session] =
     await sql`SELECT expires_at FROM claim_sessions WHERE token_hash=${claimHash}`;
   assert.ok(
@@ -163,18 +161,39 @@ try {
 
   const second = await guest();
   await claim(second, mainEmail);
-  assert.equal((await access(second)).body.error, "SESSION_LIMIT_REACHED");
-  const moved = await access(second, { takeover: true });
+  const moved = await access(second);
   assert.equal(moved.status, 200);
+  assert.equal(moved.body.limit, 2);
+  assert.equal((await access(second)).body.session, moved.body.session);
+  assert.equal(
+    (await access(anonymous, { session: moved.body.session })).status,
+    409,
+  );
+  await sql`UPDATE order_items SET quantity=4 WHERE order_id=${duplicate.orderId}`;
+  const guests = await Promise.all(
+    Array.from({ length: 18 }, async () => {
+      const c = await guest();
+      await claim(c, mainEmail);
+      return c;
+    }),
+  );
+  const load = await Promise.all(guests.map((c) => access(c)));
+  assert.equal(load.filter((r) => r.status === 200).length, 3);
+  assert.equal(
+    load.filter((r) => r.body.error === "SESSION_LIMIT_REACHED").length,
+    15,
+  );
+  const full = load.findIndex((r) => r.status === 409);
+  const first = load[full].body.devices[0];
+  await access(guests[full], { endDevice: first.id });
+  assert.equal((await access(guests[full])).status, 200);
   assert.equal(
     (await access(anonymous, { session: mainToken })).body.error,
     "SESSION_ENDED",
   );
-  assert.equal(
-    (await access(anonymous, { session: moved.body.session })).body.error,
-    "SESSION_ENDED",
+  console.log(
+    "20 clients, five slots, 15 denied. Explicit logout and reuse passed.",
   );
-
   const otherGuest = await guest();
   const concurrentGuest = await guest();
   await claim(otherGuest, otherEmail);
@@ -201,6 +220,21 @@ try {
   assert.match(sessions, new RegExp(mainEmail));
   assert.match(sessions, new RegExp(otherEmail));
   const row = operator.locator("#buyers tbody tr", { hasText: "Guest " + tag });
+  const repeat = operator.locator("#buyers tbody tr", {
+    hasText: "Repeat " + tag,
+  });
+  await repeat.locator("[name=units]").fill("1");
+  await repeat.locator("[name=confirm]").check();
+  await repeat.locator("button").click();
+  await operator.waitForURL("**saved=revoked#buyers");
+  assert.equal(
+    (await access(second, { session: moved.body.session })).body.limit,
+    4,
+  );
+  await operator.goto(
+    base.origin + "/admin/livestream?query=" + tag + "#buyers",
+  );
+  await row.locator("[name=confirm]").check();
   await row.locator("button").click();
   await operator.waitForURL("**saved=revoked#buyers", {
     waitUntil: "domcontentloaded",
@@ -210,8 +244,8 @@ try {
   assert.equal(revoked.active, false);
   assert.ok(revoked.revoked_at);
   assert.equal(
-    (await access(second, { session: moved.body.session })).body.error,
-    "SESSION_ENDED",
+    (await access(second, { session: moved.body.session })).body.limit,
+    3,
   );
   const [stillValid] =
     await sql`SELECT active FROM stream_entitlements WHERE id=${duplicate.entitlementId}`;
@@ -230,7 +264,7 @@ try {
     await sql`SELECT active FROM stream_entitlements WHERE id=${other.entitlementId}`;
   assert.equal(revokedAfterRefund.active, false);
   console.log(
-    "Livestream E2E passed: guest OTP, entitlement scope, parallel sessions, transfer, operator access and refund revocation.",
+    "Livestream E2E passed: email code, entitlement scope, parallel sessions, transfer, operator access and refund revocation.",
   );
 } finally {
   await browser.close();

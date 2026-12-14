@@ -100,7 +100,7 @@ export function CheckoutCart({
                   ? locale === "id"
                     ? "Hadir langsung"
                     : "In person"
-                  : "Livestream"}
+                  : `Livestream · ${cart[option.id]} ${locale === "id" ? "perangkat" : cart[option.id] === 1 ? "device" : "devices"}`}
               </p>
               {!option.active && (
                 <p className="checkout-warning">

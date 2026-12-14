@@ -1,5 +1,9 @@
 import { readinessChecks } from "./readiness-policy.ts";
 const extra: Record<string, readonly [string, string]> = {
+  stream_secret: [
+    "Kunci kode menonton belum siap. Hubungi pengelola situs.",
+    "Ask the site manager to configure the viewing code key.",
+  ],
   sales_readiness: [
     "Verifikasi penjualan belum lengkap atau kedaluwarsa",
     "Sales verification is incomplete or expired",
@@ -58,8 +62,8 @@ const extra: Record<string, readonly [string, string]> = {
     "Video source is not configured",
   ],
   livestream_email_capacity: [
-    "Kuota email belum memenuhi kebutuhan OTP 1.000 penonton per 24 jam",
-    "Email quota cannot serve 1,000 viewer OTPs within 24 hours",
+    "Kuota email belum memenuhi kebutuhan kirim ulang kode untuk 1.000 penonton per 24 jam",
+    "Email quota cannot serve 1,000 code requests within 24 hours",
   ],
   uat_delivery_configuration: [
     "Relay pengiriman UAT belum siap",

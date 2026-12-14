@@ -33,6 +33,7 @@ type ClaimRequest = z.infer<typeof claimRequest>;
 async function consumeClaimLimits(
   action: "request" | "verify",
   destination: string,
+  stream = false,
 ) {
   const ip =
     (await headers())
@@ -62,7 +63,7 @@ async function consumeClaimLimits(
   return consumeRateLimit({
     scope: `claim-${action}-destination`,
     keys: [destination],
-    limit: action === "request" ? 10 : 20,
+    limit: action === "request" ? 10 : stream ? 100 : 20,
     windowSeconds,
   });
 }
@@ -137,7 +138,7 @@ export async function requestClaim(form: FormData) {
         OR (${values.channel}='EMAIL' AND lower(o.buyer_email)=${destination}))
       AND EXISTS (
         SELECT 1 FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=o.id
-          AND ((${values.scope}='TICKET' AND c.pdf_class_id IS NOT NULL)
+          AND ((${values.scope}='TICKET' AND NOT i.email_only AND EXISTS(SELECT 1 FROM ticket_allocations a WHERE a.item_id=i.id))
             OR (${values.scope}='LIVESTREAM' AND c.mode='LIVESTREAM' AND EXISTS (
               SELECT 1 FROM stream_entitlements e WHERE e.order_id=o.id AND e.event_id=c.event_id
                 AND e.active=true AND e.revoked_at IS NULL))))
@@ -204,17 +205,12 @@ export async function verifyClaim(form: FormData) {
   const values = parsed.data;
   const destination = normalizedDestination(values);
   const destinationHash = tokenDigest(destination);
-  const streamAttemptsAllowed =
-    values.scope !== "LIVESTREAM" ||
-    (await consumeRateLimit({
-      scope: "stream-access-code-daily",
-      keys: [destinationHash],
-      limit: 10,
-      windowSeconds: 86400,
-    }));
   if (
-    !streamAttemptsAllowed ||
-    !(await consumeClaimLimits("verify", destination))
+    !(await consumeClaimLimits(
+      "verify",
+      destination,
+      values.scope === "LIVESTREAM",
+    ))
   ) {
     const path =
       values.scope === "LIVESTREAM" ? "/livestream" : "/claim-ticket";
@@ -227,15 +223,15 @@ export async function verifyClaim(form: FormData) {
   const verified = await db().begin(async (tx) => {
     if (values.scope === "LIVESTREAM") {
       await tx`SELECT pg_advisory_xact_lock(hashtext(${"stream-code:" + destinationHash}))`;
-      const codes =
-        await tx`SELECT a.code_hash,a.expires_at FROM stream_access_codes a
-        JOIN orders o ON o.id=a.order_id
-        WHERE lower(o.buyer_email)=${destination} AND o.status='CONFIRMED'
-          AND o.is_demo=${demoModeEnabled()} AND a.expires_at>now()
-          AND EXISTS(SELECT 1 FROM stream_entitlements e WHERE e.order_id=o.id AND e.active=true AND e.revoked_at IS NULL)
-        ORDER BY a.created_at DESC LIMIT 20`;
-      for (const entry of codes) {
-        if (!(await compare(values.code, entry.code_hash))) continue;
+      const bucket = tokenDigest("stream-failed:" + destinationHash);
+      const [locked] =
+        await tx`SELECT 1 FROM security_rate_limits WHERE key_hash=${bucket} AND attempts>=10 AND expires_at>now()`;
+      if (locked) return false;
+      const [entry] =
+        await tx`SELECT a.code_hash,a.expires_at FROM stream_access_codes a JOIN stream_slots b ON b.order_id=a.order_id
+        WHERE b.digest=${destinationHash} AND b.is_demo=${demoModeEnabled()} AND a.expires_at>now()
+        ORDER BY a.created_at,a.order_id LIMIT 1`;
+      if (entry && (await compare(values.code, entry.code_hash))) {
         const expiresAt = new Date(
           Math.min(
             Date.now() + maxAge * 1000,
@@ -246,6 +242,9 @@ export async function verifyClaim(form: FormData) {
           VALUES (${tokenDigest(token)},${destinationHash},'LIVESTREAM',${expiresAt})`;
         return true;
       }
+      await tx`INSERT INTO security_rate_limits(key_hash,attempts,expires_at) VALUES(${bucket},1,now()+interval '15 minutes')
+        ON CONFLICT(key_hash) DO UPDATE SET attempts=CASE WHEN security_rate_limits.expires_at<=now() THEN 1 ELSE security_rate_limits.attempts+1 END,
+        expires_at=CASE WHEN security_rate_limits.expires_at<=now() THEN excluded.expires_at ELSE security_rate_limits.expires_at END`;
       return false;
     }
     const [otp] =

@@ -76,20 +76,26 @@ export default async function Inventory() {
                   <td>{row.purchase_limit ?? "—"}</td>
                   <td>
                     {row.mode === "LIVESTREAM"
-                      ? ticketAvailability(
-                          {
-                            mode: row.mode,
-                            email_only: row.email_only,
-                            sale_enabled: row.sale_enabled,
-                            pdf_class_id: row.pdf_class_id,
-                            pdf_units_per_unit: row.pdf_units_per_unit,
-                            venue_admission: row.venue_admission,
-                            purchase_limit: row.purchase_limit,
-                            stream_reserved: row.stream_reserved,
-                            inventory_available: row.available,
-                          },
-                          readiness.ready,
-                        ).available
+                      ? row.email_only && row.purchase_limit == null
+                        ? en
+                          ? "No sales cap"
+                          : "Tanpa batas penjualan"
+                        : ticketAvailability(
+                            {
+                              mode: row.mode,
+                              email_only: row.email_only,
+                              sale_enabled: row.sale_enabled,
+                              pdf_class_id: row.pdf_class_id,
+                              pdf_units_per_unit: row.pdf_units_per_unit,
+                              venue_admission: row.venue_admission,
+                              purchase_limit: row.purchase_limit,
+                              stream_reserved:
+                                Number(row.stream_reserved) +
+                                Number(row.stream_sold),
+                              inventory_available: row.available,
+                            },
+                            readiness.ready,
+                          ).available
                       : row.available}
                   </td>
                   <td>
@@ -150,7 +156,8 @@ export default async function Inventory() {
                   pdf_units_per_unit: row.pdf_units_per_unit,
                   venue_admission: row.venue_admission,
                   purchase_limit: row.purchase_limit,
-                  stream_reserved: row.stream_reserved,
+                  stream_reserved:
+                    Number(row.stream_reserved) + Number(row.stream_sold),
                   inventory_available: row.available,
                 },
                 readiness.ready,

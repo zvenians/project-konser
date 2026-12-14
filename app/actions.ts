@@ -333,6 +333,8 @@ export async function reserve(form: FormData) {
     for (const item of prepared) {
       const [orderItem] =
         await tx`INSERT INTO order_items(order_id,class_id,quantity,unit_price,email_only) VALUES (${order.id},${item.classId},${item.quantity},${item.price},${item.emailOnly}) RETURNING id`;
+      if (item.ticketIds.length)
+        await tx`UPDATE order_items SET reserved_units=${item.ticketIds.length},reserved_pool=(SELECT class_id FROM ticket_inventory WHERE id=${item.ticketIds[0]}) WHERE id=${orderItem.id}`;
       for (const ticketId of item.ticketIds)
         allocations.push({ itemId: orderItem.id, ticketId });
       if (item.mode === "LIVESTREAM")
@@ -613,9 +615,11 @@ export async function submitDemoDonation(form: FormData) {
   redirect(`/donations/${donation.id}?demo=1`);
 }
 
-export async function releaseExpired() {
+export async function releaseExpired(form: FormData) {
   await requireAdmin();
-  await expireReservations();
+  if (form.get("confirmed") !== "on") return;
+  const count = await expireReservations();
+  redirect("/admin/transactions?released=" + count);
 }
 
 export async function cancelOrder(form: FormData) {
@@ -623,7 +627,7 @@ export async function cancelOrder(form: FormData) {
   const id = z.uuid().parse(form.get("orderId"));
   await db().begin(async (tx) => {
     const [order] =
-      await tx`UPDATE orders SET status='CANCELLED' WHERE id=${id} AND user_id=${user.id} AND status='PENDING' RETURNING id`;
+      await tx`UPDATE orders SET status='CANCELLED' WHERE id=${id} AND user_id=${user.id} AND is_demo=${demoModeEnabled()} AND status='PENDING' RETURNING id`;
     if (!order) throw new Error("Pesanan tidak dapat dibatalkan.");
     await tx`UPDATE ticket_inventory SET status='AVAILABLE' WHERE id IN (SELECT a.ticket_id FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id WHERE i.order_id=${id})`;
     await tx`DELETE FROM ticket_allocations WHERE item_id IN (SELECT id FROM order_items WHERE order_id=${id})`;
@@ -672,7 +676,7 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       VALUES (${payment.bankReference},${payment.receivedAmount},'ORDER',${id},${admin.id},${payment.paidAt})`;
 
     const items =
-      await tx`SELECT i.id,i.class_id,i.quantity,i.email_only,c.mode,c.pdf_class_id,c.pdf_units_per_unit FROM order_items i
+      await tx`SELECT i.id,i.class_id,i.quantity,i.email_only,c.mode,coalesce(i.reserved_pool,c.pdf_class_id) AS pdf_class_id,coalesce(i.reserved_units::numeric/i.quantity,c.pdf_units_per_unit) AS pdf_units_per_unit FROM order_items i
       JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id}`;
     const venue = new Map(
       items
@@ -826,7 +830,7 @@ export async function reviewQrisPayment(_previous: string, form: FormData) {
       ].includes(String(error.constraint_name))
     )
       return "DUPLICATE_REFERENCE";
-    return "INVALID_REVIEW";
+    return "REVIEW_UNCERTAIN";
   }
   const filter = String(form.get("returnFilters") ?? "").slice(0, 800);
   const query = transactionFilterQuery(

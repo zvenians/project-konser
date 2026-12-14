@@ -183,8 +183,30 @@ export async function runUatChecksAction(): Promise<{
       const sales = await productionReadiness("LIVESTREAM", "sales", tx);
       const [streams] =
         await tx`SELECT count(*)::int AS open FROM ticket_classes WHERE mode='LIVESTREAM' AND sale_enabled
-        AND (pdf_class_id IS NULL OR pdf_units_per_unit IS NULL OR venue_admission IS NULL OR NOT ${sales.ready})`;
+        AND (NOT email_only OR NOT ${sales.ready})`;
+      const [health] = await tx`SELECT
+        (SELECT count(*)::int FROM order_items i JOIN ticket_allocations a ON a.item_id=i.id WHERE i.email_only) AS leaks,
+        (SELECT count(*)::int FROM (SELECT digest,event_id FROM stream_slots b LEFT JOIN stream_access_codes a ON a.order_id=b.order_id GROUP BY digest,event_id HAVING count(distinct code_hash)<>1 OR count(code_hash)<>count(*)) x) AS codes,
+        (SELECT count(*)::int FROM (SELECT b.id FROM stream_slots b JOIN stream_viewer_sessions s ON s.entitlement_id=b.id WHERE s.active AND s.last_heartbeat>now()-interval '90 seconds' GROUP BY b.id,b.slots HAVING count(*)>b.slots) x) AS excess,
+        (SELECT count(*)::int FROM bank_receipts b WHERE NOT EXISTS(SELECT 1 FROM qris_reference_claims q WHERE q.reference_key=upper(regexp_replace(b.bank_reference COLLATE "C",'[^a-zA-Z0-9]','','g')))) AS missing`;
       const checks = [
+        ...Object.entries({
+          leaks: health.leaks,
+          codes: health.codes,
+          excess: health.excess,
+          missing: health.missing,
+        }).map(([name, observed]) => ({
+          name: (
+            {
+              leaks: "Digital tickets with PDFs",
+              codes: "Missing or conflicting access codes",
+              excess: "Devices above allowance",
+              missing: "Unprotected payment references",
+            } as Record<string, string>
+          )[name],
+          observed: Number(observed),
+          result: observed === 0 ? "PASS" : "FAIL",
+        })),
         {
           name: "Venue catalog (five classes / 985 capacity)",
           result: catalogMatches ? "PASS" : "FAIL",

@@ -35,84 +35,107 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
   const activeRequest = useRef<AbortController | null>(null);
   const failures = useRef(0);
   const lastAttempt = useRef(0);
-  const load = useCallback(async (reason: "auto" | "retry" | "takeover") => {
-    if (!navigator.onLine) {
-      setError("OFFLINE");
-      setBusy(false);
-      return;
-    }
-    if (
-      busyRef.current ||
-      (reason === "auto" && blocked.current) ||
-      Date.now() - lastAttempt.current < 1_000
-    )
-      return;
-    busyRef.current = true;
-    lastAttempt.current = Date.now();
-    const controller = new AbortController();
-    activeRequest.current = controller;
-    const timeout = setTimeout(() => controller.abort(), 10_000);
-    if (reason !== "auto") setBusy(true);
-    try {
-      if (reason === "retry" && blocked.current)
-        sessionStorage.removeItem(storageKey);
-      const session = sessionStorage.getItem(storageKey) || "";
-      const previous = lastPlayback.current;
-      const response = await fetch("/api/livestream/access", {
-        method: "POST",
-        cache: "no-store",
-        signal: controller.signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(session && /^[A-Za-z0-9_-]{43}$/.test(session)
-            ? { session }
-            : {}),
-          takeover: reason === "takeover",
-          refreshPlayback:
-            reason !== "auto" ||
-            previous?.provider !== "cloudflare" ||
-            Date.parse(previous.expiresAt) <= Date.now() + 30_000,
-        }),
-      });
-      const payload = await response.json();
-      if (activeRequest.current !== controller) return;
-      if (!response.ok) {
-        if (response.status >= 500 || response.status === 429)
-          throw new Error("Transient access failure");
-        blocked.current = blockingErrors.has(payload.error);
-        lastPlayback.current = null;
-        setData(null);
-        setError(payload.error || "PLAYBACK_UNAVAILABLE");
+  const [panel, setPanel] = useState<{
+    limit: number;
+    devices: { id: string; label: string; own: boolean; last: string }[];
+  } | null>(null);
+  const load = useCallback(
+    async (reason: "auto" | "retry", endDevice?: string) => {
+      if (!navigator.onLine) {
+        setError("OFFLINE");
+        setBusy(false);
         return;
       }
-      sessionStorage.setItem(storageKey, payload.session);
-      failures.current = 0;
-      const retainOnProviderFailure =
-        payload.playbackError &&
-        previous?.provider === "cloudflare" &&
-        Date.parse(previous.expiresAt) > Date.now();
-      const playback =
-        payload.retainPlayback || retainOnProviderFailure
-          ? lastPlayback.current
-          : payload.playback;
-      lastPlayback.current = playback;
-      blocked.current = false;
-      setNow(Date.now());
-      setData({ ...payload, playback });
-      setError(payload.playbackError ? "PLAYBACK_UNAVAILABLE" : "");
-    } catch {
-      if (activeRequest.current !== controller) return;
-      failures.current = Math.min(failures.current + 1, 4);
-      setError("PLAYBACK_UNAVAILABLE");
-    } finally {
-      clearTimeout(timeout);
-      if (activeRequest.current === controller) {
-        activeRequest.current = null;
-        busyRef.current = false;
-        setBusy(false);
+      if (
+        busyRef.current ||
+        (reason === "auto" && blocked.current) ||
+        (reason === "auto" && Date.now() - lastAttempt.current < 1_000)
+      )
+        return;
+      busyRef.current = true;
+      lastAttempt.current = Date.now();
+      const controller = new AbortController();
+      activeRequest.current = controller;
+      const timeout = setTimeout(() => controller.abort(), 10_000);
+      if (reason !== "auto") setBusy(true);
+      try {
+        if (reason === "retry" && blocked.current)
+          sessionStorage.removeItem(storageKey);
+        const session = sessionStorage.getItem(storageKey) || "";
+        const previous = lastPlayback.current;
+        const response = await fetch("/api/livestream/access", {
+          method: "POST",
+          cache: "no-store",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(session && /^[A-Za-z0-9_-]{43}$/.test(session)
+              ? { session }
+              : {}),
+            endDevice,
+            refreshPlayback:
+              reason !== "auto" ||
+              previous?.provider !== "cloudflare" ||
+              Date.parse(previous.expiresAt) <= Date.now() + 30_000,
+          }),
+        });
+        const payload = await response.json();
+        if (activeRequest.current !== controller) return;
+        if (payload.devices)
+          setPanel({ devices: payload.devices, limit: payload.limit });
+        else setPanel(null);
+        if (payload.error === "DEVICE_ENDED") {
+          if (payload.devices.some((d: { own: boolean }) => d.own)) {
+            setBusy(false);
+            return;
+          }
+          sessionStorage.removeItem(storageKey);
+          setData(null);
+          lastPlayback.current = null;
+          blocked.current = true;
+          setError("SESSION_ENDED");
+          setBusy(false);
+          return;
+        }
+        if (!response.ok) {
+          if (response.status >= 500 || response.status === 429)
+            throw new Error("Transient access failure");
+          blocked.current = blockingErrors.has(payload.error);
+          lastPlayback.current = null;
+          setData(null);
+          setError(payload.error || "PLAYBACK_UNAVAILABLE");
+          return;
+        }
+        sessionStorage.setItem(storageKey, payload.session);
+        failures.current = 0;
+        const retainOnProviderFailure =
+          payload.playbackError &&
+          previous?.provider === "cloudflare" &&
+          Date.parse(previous.expiresAt) > Date.now();
+        const playback =
+          payload.retainPlayback || retainOnProviderFailure
+            ? lastPlayback.current
+            : payload.playback;
+        lastPlayback.current = playback;
+        blocked.current = false;
+        setNow(Date.now());
+        setData({ ...payload, playback });
+        setError(payload.playbackError ? "PLAYBACK_UNAVAILABLE" : "");
+      } catch {
+        if (activeRequest.current !== controller) return;
+        failures.current = Math.min(failures.current + 1, 4);
+        setError("PLAYBACK_UNAVAILABLE");
+      } finally {
+        clearTimeout(timeout);
+        if (activeRequest.current === controller) {
+          activeRequest.current = null;
+          busyRef.current = false;
+          setBusy(false);
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     let disposed = false;
@@ -199,8 +222,8 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
           "The viewing session ended.",
         ),
         SESSION_LIMIT_REACHED: label(
-          "Batas sesi tercapai. Tayangan masih aktif di perangkat atau tab lain.",
-          "The session limit was reached. Playback is active on another device or tab.",
+          "Semua perangkat sedang dipakai. Pilih satu perangkat untuk keluar, lalu coba lagi.",
+          "All devices are in use. Sign out one device and try again.",
         ),
       } as Record<string, string>
     )[error] ??
@@ -289,25 +312,26 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
                     : state === "LIVE"
                       ? label("Menunggu tayangan", "Waiting for playback")
                       : label(
-                        "Siaran akan tampil di sini",
-                        "The broadcast will appear here",
-                      )}
+                          "Siaran akan tampil di sini",
+                          "The broadcast will appear here",
+                        )}
                 </h2>
-                {(state === "NOT_STARTED" || state === "WAITING") && timeRemaining > 0 && (
-                  <strong>{countdown}</strong>
-                )}
+                {(state === "NOT_STARTED" || state === "WAITING") &&
+                  timeRemaining > 0 && <strong>{countdown}</strong>}
               </div>
             )}
           </div>
         )}
-        {data && (data.config.maintenanceMessage || state === "INTERRUPTED") && (
-          <p className="stream-operator-message" role="status">
-            {data.config.maintenanceMessage || label(
-              "Siaran sedang terganggu. Halaman ini akan memeriksa pembaruan secara otomatis.",
-              "The broadcast is interrupted. This page will check for updates automatically.",
-            )}
-          </p>
-        )}
+        {data &&
+          (data.config.maintenanceMessage || state === "INTERRUPTED") && (
+            <p className="stream-operator-message" role="status">
+              {data.config.maintenanceMessage ||
+                label(
+                  "Siaran sedang terganggu. Halaman ini akan memeriksa pembaruan secara otomatis.",
+                  "The broadcast is interrupted. This page will check for updates automatically.",
+                )}
+            </p>
+          )}
         {busy && (
           <p role="status" className="stream-feedback">
             {label("Memeriksa siaran.", "Checking broadcast.")}
@@ -322,25 +346,64 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
                   {label("Verifikasi ulang", "Verify again")}
                 </a>
               ) : (
-                <button type="button" disabled={busy} onClick={() => void load("retry")}>
-                  {label("Coba lagi", "Retry")}
-                </button>
-              )}
-              {error === "SESSION_LIMIT_REACHED" && (
                 <button
                   type="button"
                   disabled={busy}
-                  className="secondary-button"
-                  onClick={() => void load("takeover")}
+                  onClick={() => void load("retry")}
                 >
-                  {label(
-                    "Pindahkan sesi ke perangkat ini",
-                    "Move playback to this device",
-                  )}
+                  {label("Coba lagi", "Retry")}
                 </button>
               )}
             </div>
           </div>
+        )}
+        {panel && (
+          <details
+            className="stream-devices"
+            open={error === "SESSION_LIMIT_REACHED" || undefined}
+          >
+            <summary>
+              {label("Perangkat aktif", "Active devices")} (
+              {panel.devices.length}/{panel.limit})
+            </summary>
+            <p>
+              {panel.limit} {label("tiket", "tickets")} ·{" "}
+              {panel.limit - panel.devices.length}{" "}
+              {label("perangkat masih bisa masuk", "devices available")}
+            </p>
+            {panel.devices.map((d) => (
+              <div key={d.id}>
+                <span>
+                  {d.label}{" "}
+                  {d.own ? label("(perangkat ini)", "(this device)") : ""} ·{" "}
+                  {new Date(d.last).toLocaleTimeString(
+                    locale === "id" ? "id-ID" : "en-GB",
+                    { timeZone: "Asia/Jakarta" },
+                  )}{" "}
+                  WIB
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      confirm(
+                        label(
+                          "Keluarkan perangkat ini?",
+                          "Sign out this device?",
+                        ) +
+                          " " +
+                          d.label,
+                      )
+                    )
+                      void load("retry", d.id);
+                  }}
+                >
+                  {label("Keluar", "Sign out")}
+                </button>
+              </div>
+            ))}
+          </details>
         )}
         {playback?.provider === "youtube" && (
           <p className="stream-notice">

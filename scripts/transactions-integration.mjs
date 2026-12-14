@@ -194,7 +194,7 @@ try {
   for (const page of [finance, secondFinance])
     await page
       .locator("main")
-      .getByText(/Pembayaran terverifikasi\.|Referensi QRIS sudah digunakan/)
+      .getByText(/Pembayaran terverifikasi\.|Nomor ini sudah dipakai/)
       .waitFor({ timeout: 20000 });
   assert.equal(
     (

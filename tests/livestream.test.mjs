@@ -241,7 +241,7 @@ test("client retains playback on transient failure, retries without takeover and
   assert.equal(room.states[1], "PLAYBACK_UNAVAILABLE");
   assert.deepEqual(JSON.parse(calls[1].body), {
     session: sessionToken,
-    takeover: false,
+
     refreshPlayback: false,
   });
   assert.equal(room.timers.size, 0);

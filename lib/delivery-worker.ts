@@ -158,7 +158,7 @@ export async function processDeliveryJobs(
       AND (${jobId}::uuid IS NULL OR j.id=${jobId})
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
-      ORDER BY (right(j.kind,4)='_OTP') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4, boundedLimit - claimed)} FOR UPDATE OF j SKIP LOCKED
+      ORDER BY (right(j.kind,4)='_OTP') DESC,(j.kind='STREAM_ACCESS_RESEND' OR j.created_at<now()-interval '10 minutes') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4, boundedLimit - claimed)} FOR UPDATE OF j SKIP LOCKED
     ) UPDATE delivery_jobs j SET status='PROCESSING',attempts=j.attempts+1,attempt_lease=gen_random_uuid(),
         dispatch_key=CASE WHEN j.status='FAILED' THEN gen_random_uuid() ELSE j.dispatch_key END,
         failure_class=NULL,submission_started_at=NULL,provider_name=NULL,provider_reference=NULL,updated_at=now()
@@ -386,12 +386,12 @@ async function prepareMessage(
     db()`SELECT t.id,t.file_key,coalesce(t.original_name,c.name || '-' || t.id || '.pdf') AS name FROM ticket_inventory t
       JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id
       WHERE i.order_id=${order.id} AND t.status='SOLD' AND t.is_demo=false ORDER BY t.id`,
-    db()`SELECT 1 FROM stream_entitlements WHERE order_id=${order.id} AND active=true LIMIT 1`,
+    db()`SELECT 1 FROM stream_entitlements WHERE order_id=${order.id} AND active=true AND revoked_at IS NULL LIMIT 1`,
   ]);
   const streamUrl = stream.length ? `${origin}/livestream` : "";
   const reference = String(order.id).slice(0, 8).toUpperCase();
   let streamCode = "";
-  if (streamUrl) {
+  if (streamUrl && job.channel === "EMAIL") {
     const row = await db().begin(async (tx) => {
       await tx`SELECT id FROM orders WHERE id=${order.id} FOR UPDATE`;
       await issueStreamAccessCode(tx, order.id);
@@ -399,23 +399,22 @@ async function prepareMessage(
         await tx`SELECT code_encrypted FROM stream_access_codes WHERE order_id=${order.id} AND expires_at>now()`;
       return access;
     });
-    if (!row) throw new Error("Stream access code has expired");
-    streamCode = decryptStreamAccessCode(
-      row.code_encrypted,
-      streamCodeSecret(),
-      order.id,
-    );
+    if (!row && (!tickets.length || job.kind === "STREAM_ACCESS_RESEND"))
+      throw new Error("Stream access code has expired");
+    if (row)
+      streamCode = decryptStreamAccessCode(
+        row.code_encrypted,
+        streamCodeSecret(),
+        order.id,
+      );
   }
-  const streamInstructions = streamUrl
-    ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a>. Masukkan email pembelian dan kode akses <strong>${streamCode}</strong>. Kode berlaku hingga 7 Februari 2027 pukul 22.00 WIB. Simpan kode ini dan jangan bagikan kepada orang lain.</p>`
+  const streamInstructions = streamCode
+    ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a>. Masukkan email pembelian dan kode akses <strong>${streamCode}</strong>. Gunakan kode yang sama sampai siaran selesai. Satu tiket berlaku untuk satu perangkat pada saat yang sama.</p>`
     : "";
   if (streamUrl && (!tickets.length || job.kind === "STREAM_ACCESS_RESEND"))
     return {
       template: "symphony_livestream",
-      variables: [
-        `${reference} (kode akses: ${streamCode}, berlaku sampai 7 Februari 2027 pukul 22.00 WIB)`,
-        streamUrl,
-      ],
+      variables: [reference, streamUrl],
       subject: "Akses livestream Symphony of Faith",
       html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, akses livestream Anda telah aktif.</p>${streamInstructions}`,
     };
@@ -453,13 +452,7 @@ async function prepareMessage(
     template: resend ? "symphony_ticket_resend" : "symphony_order_delivery",
     variables: resend
       ? [reference, ticketUrl]
-      : [
-          streamCode
-            ? `${reference} (kode livestream: ${streamCode})`
-            : reference,
-          ticketUrl,
-          streamUrl || "-",
-        ],
+      : [reference, ticketUrl, streamUrl || "-"],
     subject: resend
       ? "Klaim tiket Symphony of Faith"
       : "Pembayaran terverifikasi · Symphony of Faith",

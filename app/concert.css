@@ -3625,3 +3625,8 @@ form[data-submitting="true"] button[type="submit"]::before {
     width: 100%;
   }
 }
+
+.stream-devices {margin:1rem 0;padding:1rem;border:1px solid #737373;border-radius:12px;overflow-wrap:anywhere}
+.stream-devices summary {cursor:pointer;min-height:44px;display:list-item;line-height:1.5}
+.stream-devices > div {display:flex;gap:.75rem;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:.6rem 0;border-top:1px solid #737373}
+.stream-devices button {min-height:44px}

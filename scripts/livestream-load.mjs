@@ -344,10 +344,10 @@ export async function main() {
         await sql`SELECT count(*)::int AS total FROM stream_viewer_sessions WHERE active=true`;
       assert.equal(total, scope);
       await request(viewers[0], { session: viewers[1].session }, 409);
-      await request(viewers[0], {}, 409);
+      await request(viewers[0], {}, 200);
       const previous = viewers[0].session;
-      await request(viewers[0], { takeover: true });
-      await request(viewers[0], { session: previous }, 409);
+      await request(viewers[0], {});
+      await request(viewers[0], { session: previous }, 200);
       await sql`UPDATE stream_viewer_sessions SET last_heartbeat=now() WHERE token_hash=${digest(viewers[0].session)}`;
       const [before] =
         await sql`SELECT last_heartbeat FROM stream_viewer_sessions WHERE token_hash=${digest(viewers[0].session)}`;
@@ -367,7 +367,7 @@ export async function main() {
       await sql`UPDATE stream_entitlements SET active=false WHERE id=${viewers[0].entitlement}`;
       await request(viewers[0], { session: viewers[0].session }, 403);
       await sql`UPDATE stream_entitlements SET active=true WHERE id=${viewers[0].entitlement}`;
-      await sql`UPDATE stream_viewer_sessions SET last_heartbeat=now()-interval '46 seconds' WHERE token_hash=${digest(viewers[0].session)}`;
+      await sql`UPDATE stream_viewer_sessions SET last_heartbeat=now()-interval '91 seconds' WHERE token_hash=${digest(viewers[0].session)}`;
       await request(viewers[0], { session: viewers[0].session }, 409);
     }
     console.log(

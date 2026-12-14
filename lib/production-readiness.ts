@@ -1,6 +1,7 @@
 import "server-only";
 import type { Sql, TransactionSql } from "postgres";
-import { brevoQuotaConfiguration } from "@/lib/brevo-quota-policy";
+import { normalizeStreamConfig } from "@/lib/streaming";
+import { settingValue } from "@/lib/settings";
 import { db } from "@/lib/db";
 import { realTransactionsEnabled } from "@/lib/providers";
 import {
@@ -16,6 +17,7 @@ export async function productionReadiness(
   mode: SaleMode,
   purpose: ReadinessPurpose = "sales",
   sql: Sql | TransactionSql = db(),
+  proposed?: { ready: boolean; end: string },
 ) {
   const checks = await sql<
     {
@@ -25,7 +27,30 @@ export async function productionReadiness(
       evidence: string;
     }[]
   >`SELECT key,verified,expires_at,evidence FROM production_readiness ORDER BY key FOR SHARE`;
+  if (mode === "LIVESTREAM" && purpose === "playback") {
+    const [event] =
+      await sql`SELECT streaming_ready,(SELECT value FROM site_settings WHERE key='stream') AS config FROM events ORDER BY starts_at LIMIT 1`;
+    const end =
+      proposed?.end ??
+      normalizeStreamConfig(settingValue(event?.config)).scheduledEnd;
+    const missing = readinessMissing(
+      mode,
+      checks,
+      Math.max(Date.now(), Date.parse(end)),
+      purpose,
+    );
+    if (!(proposed?.ready ?? event?.streaming_ready))
+      missing.push("streaming_configuration");
+    if ((process.env.STREAM_ACCESS_CODE_SECRET?.length ?? 0) < 32)
+      missing.push("stream_secret");
+    return { ready: missing.length === 0, missing, checks };
+  }
   const missing = readinessMissing(mode, checks, Date.now(), purpose);
+  if (
+    mode === "LIVESTREAM" &&
+    (process.env.STREAM_ACCESS_CODE_SECRET?.length ?? 0) < 32
+  )
+    missing.push("stream_secret");
   if (!realTransactionsEnabled()) missing.push("real_transactions_disabled");
   if (process.env.PAYMENT_PROVIDER !== "static_qris")
     missing.push("static_qris");
@@ -58,13 +83,6 @@ export async function productionReadiness(
     const [legacy] =
       await sql`SELECT count(*)::int AS count FROM ticket_inventory WHERE is_demo=false AND status IN ('AVAILABLE','RESERVED','SOLD') AND file_key NOT LIKE 'r2:%'`;
     if (legacy.count > 0) missing.push("storage_migration");
-  }
-  if (mode === "LIVESTREAM" && purpose === "playback") {
-    const [event] =
-      await sql`SELECT streaming_ready FROM events ORDER BY starts_at LIMIT 1`;
-    if (!event?.streaming_ready) missing.push("streaming_configuration");
-    if (brevoQuotaConfiguration().dailyLimit < 1000)
-      missing.push("livestream_email_capacity");
   }
   return { ready: missing.length === 0, missing, checks };
 }

@@ -130,7 +130,7 @@ test("readiness alerts include expiring, expired and pending checks with role-ap
         assert.equal(queries, 1);
         assert.equal(nodes(tree).filter(n => n.type === "li").length, 3);
         assert.doesNotMatch(text(tree), /Real order email delivery|Pengiriman email pesanan nyata/);
-        assert.match(text(tree), locale === "en" ? /actual evidence/ : /bukti nyata/);
+        assert.match(text(tree), locale === "en" ? /Existing tickets remain valid/ : /Tiket yang sudah dibeli tetap berlaku/);
         const links = nodes(tree).filter(n => n.type === "a");
         assert.equal(links.length, role === "ADMIN" ? 1 : 0);
         if (links.length) assert.equal(links[0].props.href, "/admin/settings#readiness");

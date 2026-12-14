@@ -291,14 +291,12 @@ export function UatTestingCenter({
 
       <section className="dashboard-section" aria-labelledby="uat-stream-title">
         <h2 id="uat-stream-title">
-          {en
-            ? "Livestream category simulation"
-            : "Simulasi kategori livestream"}
+          {en ? "Legacy PDF test" : "Uji tiket lama dengan PDF"}
         </h2>
         <p>
           {en
-            ? "Choose an explicit TEST mapping below. This reserves and releases the same synthetic PDF pool inside a database savepoint. It never saves official mapping, opens sales, issues a ticket or grants venue access."
-            : "Pilih pemetaan UJI secara eksplisit di bawah. Sistem mereservasi lalu mengembalikan PDF sintetis pada savepoint database yang sama. Tidak menyimpan pemetaan resmi, membuka penjualan, menerbitkan tiket, atau memberi hak masuk venue."}
+            ? "Legacy tickets only. Test stock is released immediately. For digital tickets, buy twice with one email and verify the device count and unchanged PDF stock."
+            : "Khusus tiket lama. Stok uji langsung dikembalikan. Untuk tiket digital baru, beli dua kali dengan email yang sama, lalu buka ruang tayang di beberapa perangkat. Pastikan jumlah perangkat sesuai jumlah tiket dan stok PDF tidak berubah."}
         </p>
         <form
           className="admin-form"
