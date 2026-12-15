@@ -66,7 +66,7 @@ function moduleLoader(moduleEnv, overrides = {}) {
         if (name in overrides) return overrides[name];
         if (name.startsWith("@/")) return load(name.slice(2));
         if (name.startsWith(".")) return load(path.posix.join(path.posix.dirname(file), name));
-        assert.ok(name === "zod" || name.startsWith("node:"), `Unexpected dependency: ${name}`);
+        assert.ok(name === "bcryptjs" || name === "zod" || name.startsWith("node:"), `Unexpected dependency: ${name}`);
         return require(name);
       },
     }, { filename: file });

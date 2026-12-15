@@ -23,9 +23,9 @@ export async function brevoQuotaSummary() {
   return row;
 }
 
-export async function reserveBrevoAttempt(tx: TransactionSql, dispatchKey: string, isOtp: boolean) {
+export async function reserveBrevoAttempt(tx: TransactionSql, dispatchKey: string, isOtp: boolean,stream=false) {
   await tx`SELECT pg_advisory_xact_lock(hashtext('sof-brevo-send-quota'))`;
-  const limit = BREVO_DAILY_LIMIT - (isOtp ? 0 : BREVO_OTP_RESERVE);
+  const limit = BREVO_DAILY_LIMIT - (isOtp ? 0 : stream ? Math.ceil(BREVO_OTP_RESERVE/2) : BREVO_OTP_RESERVE);
   const [quota] = await tx<[{ retry_at: Date | null }]>`
     SELECT max(started_at) + interval '24 hours' AS retry_at FROM (
       SELECT started_at FROM brevo_send_attempts

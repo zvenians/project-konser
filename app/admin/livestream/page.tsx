@@ -15,6 +15,7 @@ import { getLocale } from "@/lib/i18n";
 import { AdminSubmitButton } from "@/components/admin-submit-button";
 import {
   updateLivestreamOperations,
+  restoreStreamEntitlement,
   revokeStreamEntitlement,
   endViewerSession,
 } from "./actions";
@@ -28,6 +29,7 @@ export default async function LivestreamOperations({
     saved?: string;
     error?: string;
     query?: string;
+    devicePage?: string;
     page?: string;
   }>;
 }) {
@@ -46,37 +48,43 @@ export default async function LivestreamOperations({
     typeof params.page === "string" && /^\d{1,6}$/.test(params.page)
       ? Number(params.page)
       : 1;
+  const devicePage = /^[1-9]\d{0,4}$/.test(params.devicePage ?? "")
+    ? Number(params.devicePage)
+    : 1;
   const page = Math.max(1, requestedPage);
   const sql = db();
-  const [settings, sales, buyers, sessions, logs] = await Promise.all([
+  const [settings, sales, buyers, sessions, history, logs] = await Promise.all([
     sql`SELECT value FROM site_settings WHERE key='stream'`,
-    sql`SELECT count(DISTINCT lower(trim(o.buyer_email)))::integer AS buyers,(SELECT coalesce(sum(slots),0) FROM stream_slots WHERE is_demo=${demo}) AS slots,count(DISTINCT o.id)::integer AS orders,coalesce(sum(i.quantity),0)::integer AS packages
-      FROM orders o JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id
-      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM'`,
+    sql`SELECT (SELECT count(*) FROM stream_device_status WHERE is_demo=${demo} AND event_id=(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)) AS devices,count(DISTINCT lower(trim(coalesce(o.buyer_email,u.email))))::integer AS buyers,(SELECT coalesce(sum(slots),0) FROM stream_slots WHERE is_demo=${demo} AND event_id=(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)) AS slots,count(DISTINCT o.id)::integer AS orders,coalesce(sum(i.quantity),0)::integer AS packages
+      FROM orders o JOIN order_items i ON i.order_id=o.id LEFT JOIN users u ON u.id=o.user_id
+      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND i.purchased_mode='LIVESTREAM' AND i.purchased_event=(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)`,
     sql`SELECT o.id,e.id AS entitlement_id,coalesce(o.buyer_name,u.name) AS name,
-        coalesce(o.buyer_email,u.email) AS email,e.active,e.revoked_at,e.withdrawn_units, (SELECT sum(b.slots) FROM stream_slots b WHERE b.is_demo=${demo} AND b.email=lower(trim(coalesce(o.buyer_email,u.email)))) AS quota,
+        coalesce(o.buyer_email,u.email) AS email,e.active,e.revoked_at,e.withdrawn_units, (SELECT count(*) FROM stream_device_status d WHERE d.event_id=e.event_id AND d.is_demo=${demo} AND d.email=lower(trim(coalesce(o.buyer_email,u.email)))) AS devices,
+        (SELECT sum(b.slots) FROM stream_slots b WHERE b.event_id=e.event_id AND b.is_demo=${demo} AND b.email=lower(trim(coalesce(o.buyer_email,u.email)))) AS quota,
         sum(i.quantity)::integer AS packages
       FROM orders o JOIN order_items i ON i.order_id=o.id JOIN ticket_classes c ON c.id=i.class_id
-      LEFT JOIN stream_entitlements e ON e.order_id=o.id AND e.event_id=c.event_id
+      LEFT JOIN stream_entitlements e ON e.order_id=o.id AND e.event_id=i.purchased_event
       LEFT JOIN users u ON u.id=o.user_id
-      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND c.mode='LIVESTREAM'
+      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND i.purchased_mode='LIVESTREAM' AND i.purchased_event=(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)
         AND (${query}='' OR strpos(lower(coalesce(o.buyer_name,u.name,'')),${query})>0
           OR strpos(lower(coalesce(o.buyer_email,u.email,'')),${query})>0 OR strpos(o.id::text,${query})>0)
       GROUP BY o.id,e.id,u.id ORDER BY o.created_at DESC,o.id DESC,e.id DESC
       LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`,
-    sql`SELECT s.id,s.device_label,s.last_heartbeat,coalesce(o.buyer_name,u.name) AS name,
-        coalesce(o.buyer_email,u.email) AS email
+    sql`SELECT d.*,coalesce(o.buyer_name,u.name) AS name FROM stream_device_status d
+      JOIN orders o ON o.id=d.order_id LEFT JOIN users u ON u.id=o.user_id
+      WHERE d.is_demo=${demo} AND d.event_id=(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)
+      AND (${query}='' OR strpos(d.email,${query})>0 OR strpos(lower(coalesce(o.buyer_name,u.name,'')),${query})>0)
+      ORDER BY d.last_heartbeat DESC,d.id LIMIT ${pageSize + 1} OFFSET ${(devicePage - 1) * pageSize}`,
+    sql`SELECT s.id,s.device_label,s.last_heartbeat,coalesce(o.buyer_email,u.email) AS email
       FROM stream_viewer_sessions s JOIN stream_entitlements e ON e.id=s.entitlement_id
       JOIN orders o ON o.id=e.order_id LEFT JOIN users u ON u.id=o.user_id
-      LEFT JOIN claim_sessions claim ON claim.id=s.claim_session_id
-      WHERE o.is_demo=${demo} AND o.status='CONFIRMED' AND e.active=true AND e.revoked_at IS NULL
-        AND s.active=true AND s.last_heartbeat>now()-interval '90 seconds'
-        AND ((claim.scope='LIVESTREAM' AND claim.expires_at>now() AND claim.revoked_at IS NULL)
-          OR (${demo}=true AND s.user_id IS NOT NULL AND s.claim_session_id IS NULL))
-      ORDER BY s.last_heartbeat DESC`,
+      WHERE o.is_demo=${demo} AND s.event_id=(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)
+      AND (NOT s.active OR s.last_heartbeat<=now()-interval '90 seconds')
+      AND (${query}='' OR strpos(lower(coalesce(o.buyer_email,u.email,'')),${query})>0)
+      ORDER BY s.last_heartbeat DESC,s.id LIMIT 30`,
     sql`SELECT l.id,l.action,l.created_at FROM audit_logs l LEFT JOIN users u ON u.id=l.actor_id
       WHERE l.action IN ('UPDATE_LIVESTREAM_OPERATIONS','REVOKE_STREAM_ENTITLEMENT',
-        'END_STREAM_VIEWER_SESSION','STREAM_SESSION_TAKEOVER')
+        'RESTORE_STREAM_ENTITLEMENT','END_STREAM_VIEWER_SESSION','STREAM_SESSION_TAKEOVER')
         AND coalesce(u.is_demo,(l.details->>'demo')::boolean,false)=${demo}
       ORDER BY l.created_at DESC LIMIT 30`,
   ]);
@@ -115,13 +123,16 @@ export default async function LivestreamOperations({
     settings: en
       ? "Livestream settings saved."
       : "Pengaturan livestream disimpan.",
+    restored: en
+      ? "Viewing access restored."
+      : "Akses menonton sudah dipulihkan.",
     revoked: en ? "Buyer access revoked." : "Akses pembeli dicabut.",
     session: en ? "Viewing session ended." : "Sesi penonton diakhiri.",
   };
   const errors: Record<string, string> = {
     validation: en
-      ? "Check the dates, status, and session limit."
-      : "Periksa kembali tanggal, status, dan batas sesi.",
+      ? "Check the dates and broadcast status."
+      : "Cek tanggal dan status siaran.",
     video: en
       ? "Set a valid video ID before enabling playback."
       : "Isi ID video yang valid sebelum membuka tayangan.",
@@ -179,7 +190,13 @@ export default async function LivestreamOperations({
         </div>
         <div>
           <span>{label("Sesi aktif", "Active sessions")}</span>
-          <strong>{sessions.length}</strong>
+          <strong>{sales[0].devices}</strong>
+        </div>
+        <div>
+          <span>{label("Hak menonton dicabut", "Revoked tickets")}</span>
+          <strong>
+            {Math.max(0, Number(sales[0].packages) - Number(sales[0].slots))}
+          </strong>
         </div>
         <div>
           <span>{label("Penyedia tayangan", "Playback provider")}</span>
@@ -310,11 +327,6 @@ export default async function LivestreamOperations({
               required
             />
           </label>
-          <input
-            type="hidden"
-            name="sessionLimit"
-            value={config.sessionLimit}
-          />
           <p>
             {label(
               "Satu tiket berlaku untuk satu perangkat. Pembelian dengan email yang sama dijumlahkan.",
@@ -372,9 +384,35 @@ export default async function LivestreamOperations({
         <h2 id="sessions-heading">
           {label("Sesi penonton", "Viewing sessions")}
         </h2>
+        {devicePage > 1 && (
+          <Link
+            href={
+              "?query=" +
+              encodeURIComponent(query) +
+              "&devicePage=" +
+              (devicePage - 1) +
+              "#sessions"
+            }
+          >
+            {label("Sebelumnya", "Previous")}
+          </Link>
+        )}
+        {sessions.length > pageSize && (
+          <Link
+            href={
+              "?query=" +
+              encodeURIComponent(query) +
+              "&devicePage=" +
+              (devicePage + 1) +
+              "#sessions"
+            }
+          >
+            {label("Berikutnya", "Next")}
+          </Link>
+        )}
         {sessions.length ? (
           <div className="record-list">
-            {sessions.map((session) => (
+            {sessions.slice(0, pageSize).map((session) => (
               <article className="record" key={session.id}>
                 <div>
                   <strong>{session.name ?? label("Pembeli", "Buyer")}</strong>
@@ -399,6 +437,22 @@ export default async function LivestreamOperations({
           <p className="empty">
             {label("Belum ada sesi aktif.", "No active sessions.")}
           </p>
+        )}
+        {!!history.length && (
+          <details>
+            <summary>
+              {label(
+                "Riwayat perangkat · terakhir aktif",
+                "Device history · last active",
+              )}
+            </summary>
+            {history.map((s) => (
+              <p key={s.id}>
+                {s.email} · {s.device_label || "Browser"} ·{" "}
+                {formatDate(s.last_heartbeat)}
+              </p>
+            ))}
+          </details>
         )}
       </section>
 
@@ -449,14 +503,7 @@ export default async function LivestreamOperations({
                     <td>
                       {buyer.email ?? "—"}
                       <br />
-                      {
-                        sessions.filter(
-                          (s) =>
-                            s.email?.trim().toLowerCase() ===
-                            buyer.email?.trim().toLowerCase(),
-                        ).length
-                      }
-                      /{buyer.quota ?? 0}{" "}
+                      {buyer.devices}/{buyer.quota ?? 0}{" "}
                       {label("perangkat aktif", "devices active")}
                     </td>
                     <td>{buyer.id.slice(0, 8)}</td>
@@ -469,8 +516,71 @@ export default async function LivestreamOperations({
                           : label("Belum aktif", "Inactive")}
                     </td>
                     <td>
+                      {buyer.withdrawn_units > 0 && (
+                        <form action={restoreStreamEntitlement}>
+                          <input
+                            type="hidden"
+                            name="entitlementId"
+                            value={buyer.entitlement_id}
+                          />
+                          <input
+                            type="hidden"
+                            name="expected"
+                            value={buyer.withdrawn_units}
+                          />
+                          <label>
+                            {label(
+                              "Jumlah tiket yang dipulihkan",
+                              "Tickets to restore",
+                            )}
+                            <input
+                              name="units"
+                              type="number"
+                              min={1}
+                              max={buyer.withdrawn_units}
+                              required
+                            />
+                          </label>
+                          <label>
+                            {label(
+                              "Alasan pemulihan",
+                              "Reason for restoring access",
+                            )}
+                            <input
+                              name="reason"
+                              minLength={5}
+                              maxLength={500}
+                              required
+                            />
+                          </label>
+                          <label>
+                            <input type="checkbox" name="confirm" required />
+                            {label(
+                              "Saya sudah memeriksa hak menonton pembeli",
+                              "I verified the buyer’s viewing rights",
+                            )}
+                          </label>
+                          <AdminSubmitButton
+                            pendingLabel={label("Memulihkan…", "Restoring…")}
+                          >
+                            {label("Pulihkan akses", "Restore access")}
+                          </AdminSubmitButton>
+                        </form>
+                      )}
                       {buyer.active && !buyer.revoked_at && (
                         <form action={revokeStreamEntitlement}>
+                          <label>
+                            {label(
+                              "Alasan pencabutan",
+                              "Reason for revocation",
+                            )}
+                            <input
+                              name="reason"
+                              minLength={5}
+                              maxLength={500}
+                              required
+                            />
+                          </label>
                           <label>
                             {label(
                               "Jumlah tiket yang dicabut",
@@ -481,9 +591,7 @@ export default async function LivestreamOperations({
                               type="number"
                               min={1}
                               max={buyer.packages - buyer.withdrawn_units}
-                              defaultValue={
-                                buyer.packages - buyer.withdrawn_units
-                              }
+
                               required
                             />
                           </label>
@@ -495,8 +603,8 @@ export default async function LivestreamOperations({
                           <label>
                             <input name="confirm" type="checkbox" required />
                             {label(
-                              "Saya sudah cek pesanan ini",
-                              "I checked this order",
+                              "Saya mengerti perangkat yang melebihi batas akan keluar. Dana tidak dikembalikan otomatis.",
+                              "Devices over the limit will be signed out. No automatic refund.",
                             )}
                           </label>
                           <input

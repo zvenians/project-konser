@@ -31,12 +31,17 @@ try {
     await tx`INSERT INTO sessions VALUES (${tokenHash},${staff.id},now()+interval '1 hour')`;
     const [order] = await tx`INSERT INTO orders(idempotency_key,total,status,expires_at)
       VALUES (${randomUUID()},${tier.price},'CONFIRMED',now()+interval '1 hour') RETURNING id`;
-    const [item] = await tx`INSERT INTO order_items(order_id,class_id,quantity,unit_price)
-      VALUES (${order.id},${tier.id},1,${tier.price}) RETURNING id`;
+    const [bundle]=await tx`INSERT INTO ticket_classes(event_id,name,mode,price,pdf_class_id,pdf_units_per_unit,venue_admission,email_only)
+     VALUES(${event.id},'Legacy','LIVESTREAM',${tier.price},${tier.id},1,true,false) RETURNING id`;
+    const [item] = await tx`INSERT INTO order_items(order_id,class_id,quantity,unit_price,reserved_pool,reserved_units)
+      VALUES (${order.id},${bundle.id},1,${tier.price},${tier.id},1) RETURNING id`;
     const [ticket] = await tx`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status)
       VALUES (${tier.id},${'test-only/'+token},${official.sha256},${official.barcode},'SOLD') RETURNING id`;
     await tx`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
-    return { staff: staff.id, order: order.id, item: item.id, ticket: ticket.id, classId:tier.id,eventId:event.id };
+    await tx`UPDATE ticket_classes SET email_only=true WHERE id=${bundle.id}`;
+    const [saved]=await tx`SELECT admits_venue FROM order_items WHERE id=${item.id}`;
+    assert.equal(saved.admits_venue,true);
+    return { bundle:bundle.id,staff: staff.id, order: order.id, item: item.id, ticket: ticket.id, classId:tier.id,eventId:event.id };
   });
   const scan = (barcode = official.barcode, authenticated = true) => fetch(new URL("/api/admin/check-in",app), {
     method: "POST",
@@ -89,6 +94,7 @@ try {
     await tx`DELETE FROM orders WHERE id=${fixture.order}`;
     await tx`DELETE FROM sessions WHERE token_hash=${tokenHash}`;
     await tx`DELETE FROM users WHERE id=${fixture.staff}`;
+    await tx`DELETE FROM ticket_classes WHERE id=${fixture.bundle}`;
     await tx`DELETE FROM ticket_classes WHERE id=${fixture.classId}`;
     await tx`DELETE FROM events WHERE id=${fixture.eventId}`;
   });

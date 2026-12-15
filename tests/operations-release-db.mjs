@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import postgres from "postgres";
 import { z } from "zod";
@@ -82,6 +82,15 @@ try {
         )[0].n,
         1,
       );
+      form.set("previous", reference);
+      form.set("reference", reference.replaceAll("-", ""));
+      await assert.rejects(correctReceipt(form), /result=corrected/);
+      assert.equal(
+        (
+          await tx`SELECT count(*)::int n FROM qris_reference_claims WHERE reference_key=${review.referenceKey(reference)}`
+        )[0].n,
+        1,
+      );
       const [expired] =
         await tx`INSERT INTO orders(idempotency_key,total,status,expires_at) VALUES(${randomUUID()},100000,'EXPIRED',now()-interval '1 day') RETURNING id`;
       await tx`INSERT INTO order_items(order_id,class_id,quantity,unit_price) VALUES(${expired.id},${venue.id},1,100000)`;
@@ -93,8 +102,35 @@ try {
       await assert.rejects(reopenLatePayment(form), /result=reopened/);
       await assert.rejects(reopenLatePayment(form), /result=stale/);
       assert.equal(
+        (await tx`SELECT status FROM payment_exceptions WHERE id=${p.id}`)[0]
+          .status,
+        "OPEN",
+      );
+      assert.equal(
         (await tx`SELECT status FROM orders WHERE id=${expired.id}`)[0].status,
         "PENDING",
+      );
+      const tokenDigest = (x) => createHash("sha256").update(x).digest("hex");
+      const { recoverTracking } = isolatedModule("../lib/recovered-link.ts", {
+        "@/lib/auth": { requireAdmin: async () => actor },
+        "@/lib/db": { db: () => ({ begin: (cb) => tx.savepoint(cb) }) },
+        "@/lib/guest": {
+          tokenDigest,
+          newGuestToken: () => randomBytes(32).toString("base64url"),
+        },
+        zod: { z },
+      });
+      const oldHash = tokenDigest(randomUUID());
+      await tx`update orders set guest_access_revoked_at=now(), guest_token_hash=${oldHash} where id=${expired.id}`;
+      const fresh = new URL(await recoverTracking(p.id), "http://localhost");
+      assert.equal(fresh.pathname, "/orders/" + expired.id);
+      assert.equal(await recoverTracking(p.id), null);
+      const [reissued] =
+        await tx`select guest_token_hash from orders where id=${expired.id}`;
+      assert.ok(
+        reissued.guest_token_hash !== oldHash &&
+          reissued.guest_token_hash ===
+            tokenDigest(fresh.searchParams.get("access")),
       );
       const [more] =
         await tx`INSERT INTO orders(idempotency_key,total,status,expires_at,buyer_email) VALUES(${randomUUID()},200000,'CONFIRMED',now(),${email.toUpperCase()}) RETURNING id`;

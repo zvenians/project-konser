@@ -11,6 +11,7 @@
     "db:migrate": "node scripts/migrate.mjs",
     "db:verify": "node scripts/verify-production-db.mjs",
     "demo:seed": "tsx scripts/seed-demo.mjs",
+    "verify:release": "node scripts/verify-release.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "admin:create": "node scripts/create-admin.mjs"
   },

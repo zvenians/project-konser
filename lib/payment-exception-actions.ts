@@ -45,7 +45,7 @@ export async function resolvePaymentException(form: FormData) {
     throw new Error("Konfirmasi rekonsiliasi diperlukan.");
   await db().begin(async (tx) => {
     const [row] =
-      await tx`UPDATE payment_exceptions p SET status='RESOLVED',resolution=${resolution},resolved_by=${actor.id},resolved_at=now() WHERE p.id=${id} AND p.status='OPEN'
+      await tx`UPDATE payment_exceptions p SET status='RESOLVED',resolution=${resolution},resolved_by=${actor.id},resolved_at=now() WHERE p.id=${id} AND p.status='OPEN' AND (p.reopened_at IS NULL OR (p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders WHERE id=p.source_id AND status IN ('CONFIRMED','REFUNDED','CANCELLED'))) OR (p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations WHERE id=p.source_id AND status='VERIFIED')))
       AND ((p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders o WHERE o.id=p.source_id AND o.is_demo=${demoModeEnabled()})) OR (p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations d WHERE d.id=p.source_id AND d.is_demo=${demoModeEnabled()}))) RETURNING id`;
     if (!row) throw new Error("Kasus sudah berubah.");
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'RESOLVE_PAYMENT_EXCEPTION',${id},${tx.json({ resolution, noMoneyTransferred: true })})`;
@@ -88,8 +88,18 @@ export async function correctReceipt(form: FormData) {
       await tx`UPDATE bank_receipts SET bank_reference=${reference} WHERE source_id=${id}`;
       const proof =
         await tx`UPDATE payment_submissions SET qris_reference=${reference} WHERE source_id=${id} AND source_type=${receipt.source_type} AND status='VERIFIED' AND qris_reference=${previous} RETURNING id`;
-      if (proof.length !== 1) throw Error("stale");
-      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${admin.id},'CORRECT_QRIS_REFERENCE',${id},${tx.json({ previous, reference, reason, evidence })})`;
+      if (proof.length > 1) throw Error("stale");
+      if (!proof.length) {
+        const [conflict] =
+          await tx`SELECT 1 FROM payment_submissions WHERE source_id=${id} AND source_type=${receipt.source_type} AND status='VERIFIED'`;
+        if (
+          conflict ||
+          !receipt.merchant_paid_at ||
+          form.get("legacyConfirmed") !== "on"
+        )
+          throw Error("stale");
+      }
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${admin.id},'CORRECT_QRIS_REFERENCE',${id},${tx.json({ previous, reference, reason, evidence, legacy: !proof.length })})`;
       return "corrected";
     })
     .catch((e) => (e.code === "23505" ? "duplicate" : "stale"));
@@ -119,7 +129,7 @@ export async function reopenLatePayment(form: FormData) {
         if (!order) return "stale";
         if (order.status === "EXPIRED") {
           const items =
-            await tx`SELECT i.*,c.mode,c.purchase_limit FROM order_items i JOIN ticket_classes c ON i.class_id=c.id WHERE i.order_id=${p.source_id} ORDER BY c.id FOR UPDATE OF c`;
+            await tx`SELECT i.*,i.purchased_mode AS mode,c.purchase_limit FROM order_items i JOIN ticket_classes c ON i.class_id=c.id WHERE i.order_id=${p.source_id} ORDER BY c.id FOR UPDATE OF c`;
           if (!items.length) throw Error("stock");
           for (const item of items) {
             if (item.mode === "LIVESTREAM" && item.purchase_limit != null) {
@@ -154,7 +164,7 @@ export async function reopenLatePayment(form: FormData) {
           await tx`UPDATE donations SET status='PENDING',expires_at=now()+interval '24 hours' WHERE id=${p.source_id} AND amount=${p.received_amount} AND is_demo=${actor.is_demo} AND status IN ('PENDING','EXPIRED') AND expires_at<now() RETURNING id`;
         if (!d) return "stale";
       }
-      await tx`UPDATE payment_exceptions SET status='RESOLVED',resolution=${"24h: " + evidence},resolved_by=${actor.id},resolved_at=now() WHERE id=${id}`;
+      await tx`UPDATE payment_exceptions SET reopened_at=now(),resolution=${"24h: " + evidence} WHERE id=${id}`;
       await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'REOPEN_PAYMENT_REVIEW',${p.source_id},${tx.json({ id, evidence })})`;
       return "reopened";
     })

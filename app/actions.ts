@@ -52,9 +52,10 @@ import {
   ticketAvailability,
   type TicketCatalogRow,
 } from "@/lib/ticket-availability";
+import {issueStreamAccessCode} from "@/lib/stream-access-codes";
 import { requireSalesReady } from "@/lib/production-readiness";
 import { reservePdfPool } from "@/lib/shared-inventory";
-import { issueStreamAccessCode } from "@/lib/stream-access-codes";
+
 import { assertUatBuyerContact } from "@/lib/uat-contact";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
 
@@ -676,7 +677,7 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       VALUES (${payment.bankReference},${payment.receivedAmount},'ORDER',${id},${admin.id},${payment.paidAt})`;
 
     const items =
-      await tx`SELECT i.id,i.class_id,i.quantity,i.email_only,c.mode,coalesce(i.reserved_pool,c.pdf_class_id) AS pdf_class_id,coalesce(i.reserved_units::numeric/i.quantity,c.pdf_units_per_unit) AS pdf_units_per_unit FROM order_items i
+      await tx`SELECT i.id,i.class_id,i.quantity,i.email_only,i.purchased_mode AS mode,i.reserved_pool AS pdf_class_id,(i.reserved_units::numeric/i.quantity) AS pdf_units_per_unit FROM order_items i
       JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id}`;
     const venue = new Map(
       items
@@ -721,14 +722,18 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       await tx`UPDATE ticket_inventory SET status='SOLD' WHERE id IN ${tx(locked.map((ticket) => ticket.ticket_id))}`;
     await tx`UPDATE orders SET status='CONFIRMED',paid_at=${payment.paidAt},payment_reference=${payment.bankReference} WHERE id=${id}`;
     await tx`UPDATE stream_entitlements SET active=true WHERE order_id=${id} AND revoked_at IS NULL`;
-    if (items.some((item) => item.mode === "LIVESTREAM"))
-      await issueStreamAccessCode(tx, id);
+    const streaming = items.some(item=>item.mode==="LIVESTREAM");
+    if(streaming && order.buyer_email){
+       // The outbox can retry code preparation independently of the paid order.
+       await tx.savepoint(async sub=>issueStreamAccessCode(sub as unknown as typeof tx,id)).catch(()=>console.warn("Stream code preparation deferred to email worker"));
+       await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},'EMAIL','STREAM_ACCESS',${order.buyer_email}) ON CONFLICT DO NOTHING`;
+    }
     await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${admin.id},'PAYMENT_REVIEW','CONFIRMED')`;
     for (const [channel, recipient] of [
       ["WHATSAPP", order.buyer_phone],
       ["EMAIL", order.buyer_email],
     ]) {
-      if (recipient)
+      if (recipient && (channel==='WHATSAPP'||!streaming||locked.length))
         await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},${channel},'ORDER_FULFILLMENT',${recipient}) ON CONFLICT(order_id,channel,kind,recipient) DO NOTHING`;
     }
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
@@ -830,6 +835,7 @@ export async function reviewQrisPayment(_previous: string, form: FormData) {
       ].includes(String(error.constraint_name))
     )
       return "DUPLICATE_REFERENCE";
+    console.error("finance.review_uncertain",source,decision);
     return "REVIEW_UNCERTAIN";
   }
   const filter = String(form.get("returnFilters") ?? "").slice(0, 800);

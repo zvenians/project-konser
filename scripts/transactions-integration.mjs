@@ -64,6 +64,7 @@ async function testOrder(label, modes, allocate = true) {
       const [ticket] =
         await sql`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status)
         VALUES (${venueClass.id},${key},${key},${key},'RESERVED') RETURNING id`;
+      await sql`UPDATE order_items SET reserved_pool=${venueClass.id},reserved_units=1 WHERE id=${item.id}`;
       ticketIds.push(ticket.id);
       await sql`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket.id},${item.id})`;
     }
@@ -233,7 +234,7 @@ try {
   );
   assert.equal(
     (
-      await sql`SELECT count(*)::int n FROM delivery_jobs WHERE order_id=${order.id} OR donation_id=${donation.id}`
+      await sql`SELECT count(*)::int n FROM delivery_jobs WHERE (order_id=${order.id} OR donation_id=${donation.id}) AND kind<>'STREAM_ACCESS'`
     )[0].n,
     4,
   );

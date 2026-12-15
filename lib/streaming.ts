@@ -16,7 +16,6 @@ export type StreamConfig = {
   videoId?: string;
   scheduledStart: string;
   scheduledEnd: string;
-  sessionLimit: number;
   maintenanceMessage?: string;
   sampleUrl?: string;
   targetsPendingConfirmation?: boolean;
@@ -33,7 +32,6 @@ export const defaultStreamConfig: StreamConfig = {
   viewerAccess: false,
   scheduledStart: "2027-02-07T19:00:00+07:00",
   scheduledEnd: "2027-02-07T22:00:00+07:00",
-  sessionLimit: 1,
   maintenanceMessage: "",
   targetsPendingConfirmation: true,
 };
@@ -69,10 +67,6 @@ export function normalizeStreamConfig(value: unknown): StreamConfig {
     scheduledEnd: datesValid
       ? input.scheduledEnd!
       : defaultStreamConfig.scheduledEnd,
-    sessionLimit: Math.min(
-      5,
-      Math.max(1, Math.floor(Number(input.sessionLimit)) || 1),
-    ),
     viewerAccess: input.viewerAccess === true,
     maintenanceMessage:
       typeof input.maintenanceMessage === "string"

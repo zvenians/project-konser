@@ -72,12 +72,12 @@ export default async function OrderPage({
     ? `?access=${encodeURIComponent(trackedToken)}`
     : "";
   const [items, deliveries, tickets, submissions] = await Promise.all([
-    db()`SELECT c.name,c.mode,c.pdf_units_per_unit,i.email_only,i.quantity,i.unit_price FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id} ORDER BY c.mode,c.name`,
+    db()`SELECT i.purchased_name AS name,i.purchased_mode AS mode,i.reserved_units::numeric/i.quantity AS pdf_units_per_unit,i.email_only,i.quantity,i.unit_price FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id} ORDER BY c.mode,c.name`,
     db()`SELECT DISTINCT ON (channel) channel,status FROM delivery_jobs
-      WHERE order_id=${id} AND kind='ORDER_FULFILLMENT'
+      WHERE order_id=${id} AND kind IN ('ORDER_FULFILLMENT','STREAM_ACCESS')
       ORDER BY channel,created_at DESC,id DESC`,
-    db()`SELECT t.id,c.name FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id
-      WHERE i.order_id=${id} AND t.status='SOLD' AND t.is_demo=${demo} AND c.pdf_class_id=t.class_id ORDER BY c.name,t.id`,
+    db()`SELECT t.id,i.purchased_name AS name FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id
+      WHERE i.order_id=${id} AND t.status='SOLD' AND t.is_demo=${demo} AND NOT i.email_only AND (i.reserved_pool IS NULL OR i.reserved_pool=t.class_id) ORDER BY c.name,t.id`,
     db()`SELECT status,rejection_reason,submitted_at,reviewed_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=${id} ORDER BY submitted_at DESC,id DESC LIMIT 1`,
   ]);
 

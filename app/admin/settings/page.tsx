@@ -1,3 +1,4 @@
+import { db } from "@/lib/db";
 import { staffPage } from "@/lib/admin-access";
 import { getLocale } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
@@ -24,6 +25,7 @@ export default async function Settings({
   const [locale, params] = await Promise.all([getLocale(), searchParams]);
   const en = locale === "en";
   const demo = demoModeEnabled();
+  const ambiguous=demo?[]:await db()`SELECT DISTINCT i.order_id FROM order_items i JOIN orders o ON o.id=i.order_id WHERE NOT o.is_demo AND i.admits_venue IS NULL AND o.status IN ('PAYMENT_REVIEW','CONFIRMED')`;
   const readiness = demo
     ? null
     : await Promise.all([
@@ -48,6 +50,7 @@ export default async function Settings({
       {readiness && (
         <section className="panel" id="readiness">
           <h2>{en ? "System checks" : "Kesiapan sistem"}</h2>
+          {!!ambiguous.length&&<p role="alert">{en?"Confirm the original admission terms with the organizer before approving these orders.":"Cek ketentuan masuk dari panitia sebelum menyetujui pesanan lama ini."} {ambiguous.map(r=><a key={r.order_id} href={"/admin/transactions/"+r.order_id}>{String(r.order_id).slice(0,8)} </a>)}</p>}
           <p>
             {en
               ? "Each purchase type requires valid verification. A reminder appears seven days before expiry. Renew based on actual evidence; existing expiry dates are preserved. Livestream checks do not block venue tickets."
@@ -108,6 +111,7 @@ export default async function Settings({
           {Object.entries(readinessChecks).map(([key, label]) => {
             const row = readiness[0].checks.find((item) => item.key === key);
             const state = row ? readinessReviewState(row) : "pending";
+            const needsRenewal = row?.verified && row.expires_at && new Date(row.expires_at).getTime() <= Date.parse(readiness[3].end ?? "") && state === "verified";
             const states = {
               verified: en ? "Verified" : "Terverifikasi",
               expiring: en ? "Renew soon" : "Segera perpanjang",
@@ -117,7 +121,7 @@ export default async function Settings({
             return (
               <details key={key}>
                 <summary>
-                  {label[en ? 1 : 0]} — {states[state]}
+                  {label[en ? 1 : 0]} — {states[state]}{needsRenewal && (en ? " · Review again before the concert" : " · Cek lagi sebelum konser")}
                 </summary>
                 <p>
                   {en ? "Valid until" : "Berlaku sampai"}:{" "}

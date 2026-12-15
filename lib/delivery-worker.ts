@@ -158,7 +158,7 @@ export async function processDeliveryJobs(
       AND (${jobId}::uuid IS NULL OR j.id=${jobId})
       AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
         OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
-      ORDER BY (right(j.kind,4)='_OTP') DESC,(j.kind='STREAM_ACCESS_RESEND' OR j.created_at<now()-interval '10 minutes') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4, boundedLimit - claimed)} FOR UPDATE OF j SKIP LOCKED
+      ORDER BY (right(j.kind,4)='_OTP') DESC,(j.kind IN ('STREAM_ACCESS_RESEND','STREAM_ACCESS') OR j.created_at<now()-interval '10 minutes') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4, boundedLimit - claimed)} FOR UPDATE OF j SKIP LOCKED
     ) UPDATE delivery_jobs j SET status='PROCESSING',attempts=j.attempts+1,attempt_lease=gen_random_uuid(),
         dispatch_key=CASE WHEN j.status='FAILED' THEN gen_random_uuid() ELSE j.dispatch_key END,
         failure_class=NULL,submission_started_at=NULL,provider_name=NULL,provider_reference=NULL,updated_at=now()
@@ -236,7 +236,7 @@ async function processJob(
         process.env.BREVO_API_KEY?.trim() &&
         process.env.BREVO_SENDER_EMAIL?.trim()
       ) {
-        const retryAt = await reserveBrevoAttempt(tx, job.dispatch_key, isOtp);
+        const retryAt = await reserveBrevoAttempt(tx, job.dispatch_key, isOtp,job.kind==="STREAM_ACCESS_RESEND"||job.kind==="STREAM_ACCESS");
         if (retryAt) {
           const expiresWhileWaiting = isOtp && expiresAt <= retryAt.getTime();
           await tx`UPDATE delivery_jobs SET status=${expiresWhileWaiting ? "FAILED" : "PENDING"},
@@ -348,7 +348,7 @@ async function prepareMessage(
     return {
       template: "symphony_otp",
       variables: [job.payload.code!, "5"],
-      subject: "Kode akses Symphony of Faith",
+      subject: "Kode verifikasi sekali pakai · Symphony of Faith",
       html: `<p>Kode verifikasi Anda: <strong>${escapeHtml(job.payload.code!)}</strong>. Berlaku 5 menit sejak diminta.</p>`,
     };
   const origin = appOrigin();
@@ -386,12 +386,15 @@ async function prepareMessage(
     db()`SELECT t.id,t.file_key,coalesce(t.original_name,c.name || '-' || t.id || '.pdf') AS name FROM ticket_inventory t
       JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id
       WHERE i.order_id=${order.id} AND t.status='SOLD' AND t.is_demo=false ORDER BY t.id`,
-    db()`SELECT 1 FROM stream_entitlements WHERE order_id=${order.id} AND active=true AND revoked_at IS NULL LIMIT 1`,
+    db()`SELECT 1 FROM stream_entitlements WHERE order_id=${order.id} AND active=true AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM stream_slots WHERE order_id=${order.id} AND NOT is_demo) LIMIT 1`,
   ]);
-  const streamUrl = stream.length ? `${origin}/livestream` : "";
+  const accessJob=job.kind==="STREAM_ACCESS_RESEND"||job.kind==="STREAM_ACCESS";
+  if(accessJob&&(!stream.length||job.channel!=="EMAIL"))throw new Error("Stream entitlement unavailable");
+  if(job.kind==="TICKET_RESEND"&&!tickets.length)throw new Error("No allocated PDF");
+  const streamUrl = stream.length && job.kind!=="TICKET_RESEND" ? `${origin}/livestream` : "";
   const reference = String(order.id).slice(0, 8).toUpperCase();
   let streamCode = "";
-  if (streamUrl && job.channel === "EMAIL") {
+  if (streamUrl && job.channel === "EMAIL" && (accessJob||!tickets.length)) {
     const row = await db().begin(async (tx) => {
       await tx`SELECT id FROM orders WHERE id=${order.id} FOR UPDATE`;
       await issueStreamAccessCode(tx, order.id);
@@ -399,7 +402,7 @@ async function prepareMessage(
         await tx`SELECT code_encrypted FROM stream_access_codes WHERE order_id=${order.id} AND expires_at>now()`;
       return access;
     });
-    if (!row && (!tickets.length || job.kind === "STREAM_ACCESS_RESEND"))
+    if (!row && (!tickets.length || accessJob))
       throw new Error("Stream access code has expired");
     if (row)
       streamCode = decryptStreamAccessCode(
@@ -411,7 +414,7 @@ async function prepareMessage(
   const streamInstructions = streamCode
     ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a>. Masukkan email pembelian dan kode akses <strong>${streamCode}</strong>. Gunakan kode yang sama sampai siaran selesai. Satu tiket berlaku untuk satu perangkat pada saat yang sama.</p>`
     : "";
-  if (streamUrl && (!tickets.length || job.kind === "STREAM_ACCESS_RESEND"))
+  if (streamUrl && (!tickets.length || accessJob))
     return {
       template: "symphony_livestream",
       variables: [reference, streamUrl],

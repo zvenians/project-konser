@@ -33,6 +33,7 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
   const lastPlayback = useRef<PlaybackAccess | null>(null);
   const blocked = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
+  const interval = useRef(12000);
   const failures = useRef(0);
   const lastAttempt = useRef(0);
   const [panel, setPanel] = useState<{
@@ -107,6 +108,14 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
           return;
         }
         sessionStorage.setItem(storageKey, payload.session);
+        interval.current =
+          payload.config?.state === "LIVE"
+            ? 20000
+            : payload.config?.state === "INTERRUPTED"
+              ? 12000
+              : Date.parse(payload.config?.scheduledStart) - Date.now() > 60000
+                ? 40000
+                : 16000;
         failures.current = 0;
         const retainOnProviderFailure =
           payload.playbackError &&
@@ -142,14 +151,40 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
     let poll: ReturnType<typeof setTimeout>;
     const tick = async () => {
       setNow(Date.now());
-      await load("auto");
+      // Avoid renewing a second hidden tab when a visible tab owns the same session.
+      if (document.hidden && navigator.locks && lastPlayback.current) {
+        await navigator.locks.request(
+          "sof-viewer-visible",
+          { ifAvailable: true },
+          async (lock) => {
+            if (lock) await load("auto");
+          },
+        );
+      } else await load("auto");
       if (!disposed) {
         const delay = failures.current
           ? Math.min(12_000, 1_000 * 2 ** (failures.current - 1))
-          : 12_000;
+          : interval.current;
         poll = setTimeout(tick, delay + Math.random() * 3_000);
       }
     };
+    let release: (() => void) | undefined;
+    const visibility = () => {
+      release?.();
+      release = undefined;
+      if (!document.hidden && navigator.locks) {
+        const visible = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        void navigator.locks.request(
+          "sof-viewer-visible",
+          { mode: "shared" },
+          () => visible,
+        );
+      }
+    };
+    visibility();
+    document.addEventListener("visibilitychange", visibility);
     poll = setTimeout(tick, 0);
     const reconnect = () => {
       if (document.visibilityState === "visible") void load("auto");
@@ -160,6 +195,8 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
     const clock = setInterval(() => setNow(Date.now()), 1_000);
     return () => {
       disposed = true;
+      document.removeEventListener("visibilitychange", visibility);
+      release?.();
       clearTimeout(poll);
       clearInterval(clock);
       window.removeEventListener("online", reconnect);
@@ -371,6 +408,12 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
               {panel.limit - panel.devices.length}{" "}
               {label("perangkat masih bisa masuk", "devices available")}
             </p>
+            <p>
+              {label(
+                "Jika koneksi terputus, tunggu hingga 90 detik atau keluarkan perangkat lama. Browser lain dihitung sebagai perangkat berbeda.",
+                "If disconnected, wait up to 90 seconds or sign out the old device. Each browser counts separately.",
+              )}
+            </p>
             {panel.devices.map((d) => (
               <div key={d.id}>
                 <span>
@@ -399,7 +442,12 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
                       void load("retry", d.id);
                   }}
                 >
-                  {label("Keluar", "Sign out")}
+                  {d.own
+                    ? label(
+                        "Keluar dari perangkat ini",
+                        "Sign out on this device",
+                      )
+                    : label("Keluarkan perangkat", "Sign out device")}
                 </button>
               </div>
             ))}

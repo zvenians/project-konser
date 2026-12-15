@@ -1,3 +1,4 @@
+import {RecoveredLink} from "@/components/recovered-link";
 import Link from "next/link";
 import { staffPage } from "@/lib/admin-access";
 import { getLocale } from "@/lib/i18n";
@@ -72,10 +73,10 @@ export default async function Reconciliation({
     </>
   );
   const rows =
-    await db()`SELECT p.*,u.name AS actor FROM payment_exceptions p LEFT JOIN users u ON u.id=p.created_by WHERE p.status=${status} AND (p.reason ILIKE ${"%" + q + "%"} OR p.source_id::text ILIKE ${"%" + q + "%"})
-    AND ((p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders o WHERE o.id=p.source_id AND o.is_demo=${demo})) OR(p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations d WHERE d.id=p.source_id AND d.is_demo=${demo}))) ORDER BY p.created_at DESC LIMIT 25 OFFSET ${(page - 1) * 25}`;
+    await db()`SELECT p.*,u.name AS actor,CASE WHEN p.source_type='ORDER' THEN (SELECT status FROM orders WHERE id=p.source_id) ELSE (SELECT status FROM donations WHERE id=p.source_id) END AS payment_state FROM payment_exceptions p LEFT JOIN users u ON u.id=p.created_by WHERE p.status=${status} AND (p.reason ILIKE ${"%" + q + "%"} OR p.source_id::text ILIKE ${"%" + q + "%"})
+    AND ((p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders o WHERE o.id=p.source_id AND o.is_demo=${demo})) OR(p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations d WHERE d.id=p.source_id AND d.is_demo=${demo}))) ORDER BY p.created_at DESC,p.id LIMIT 26 OFFSET ${(page - 1) * 25}`;
   const stale =
-    await db()`SELECT id,buyer_name,created_at,extract(epoch FROM now()-created_at)/3600 AS hours FROM orders WHERE status='PAYMENT_REVIEW' AND is_demo=${demo} AND created_at<now()-interval '24 hours' ORDER BY created_at LIMIT 25`;
+    await db()`SELECT o.id,o.buyer_name,p.submitted_at,extract(epoch FROM now()-p.submitted_at)/3600 AS hours FROM orders o CROSS JOIN LATERAL(SELECT max(submitted_at) AS submitted_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=o.id) p WHERE o.status='PAYMENT_REVIEW' AND o.is_demo=${demo} AND p.submitted_at<now()-interval '24 hours' ORDER BY p.submitted_at LIMIT 25`;
   const audit =
     await db()`SELECT a.id,a.action,a.resource_id,a.created_at,u.name FROM audit_logs a JOIN users u ON u.id=a.actor_id WHERE (a.action ILIKE ${"%" + q + "%"} OR a.resource_id ILIKE ${"%" + q + "%"}) AND u.is_demo=${demo} ORDER BY a.id DESC LIMIT 30`;
   const kinds = {
@@ -147,6 +148,7 @@ export default async function Reconciliation({
                   />
                 </label>
                 {evidence}
+                <label><input type="checkbox" name="legacyConfirmed"/>{en?"For old receipts without an upload, I matched the amount and time with the merchant.":"Untuk transaksi lama tanpa unggahan, saya sudah mencocokkan nominal dan waktu dengan riwayat merchant."}</label>
                 <button>{en ? "Save correction" : "Simpan perbaikan"}</button>
               </form>
             </details>
@@ -201,13 +203,14 @@ export default async function Reconciliation({
         {!rows.length && (
           <p>{en ? "No matching cases." : "Tidak ada kasus yang sesuai."}</p>
         )}
-        {rows.map((row) => (
+        {rows.slice(0,25).map((row) => (
           <details key={row.id}>
             <summary>
               {kinds[row.kind as keyof typeof kinds]} · {row.source_id} ·{" "}
-              {row.status}
+              {row.status==="RESOLVED"?(en?"Resolved":"Selesai"):row.payment_state==="PAYMENT_REVIEW"?(en?"Review proof":"Periksa bukti"):row.reopened_at&&row.payment_state==="PENDING"?(en?"Reservation restored":"Reservasi dipulihkan"):(en?"Open":"Belum selesai")}
             </summary>
             <p>{row.reason}</p>
+            {admin&&row.reopened_at&&row.status==="OPEN"&&<RecoveredLink en={en} id={row.id}/>}
             <p>
               {row.actor} ·{" "}
               {new Date(row.created_at).toLocaleString(en ? "en-GB" : "id-ID", {
@@ -229,7 +232,7 @@ export default async function Reconciliation({
                   </button>
                 </form>
               )}
-            {row.status === "OPEN" ? (
+            {row.status === "OPEN" && (!row.reopened_at||["CONFIRMED","VERIFIED","CANCELLED","REFUNDED"].includes(row.payment_state)) ? (
               <form action={resolvePaymentException}>
                 <input type="hidden" name="id" value={row.id} />
                 <label>
@@ -256,17 +259,15 @@ export default async function Reconciliation({
             )}
           </details>
         ))}
-        <Link
+        {page>1&&<Link
           href={`?q=${encodeURIComponent(q)}&status=${status}&page=${Math.max(1, page - 1)}`}
         >
           {en ? "Previous" : "Sebelumnya"}
-        </Link>{" "}
-        ·{" "}
-        <Link
+        </Link>} {rows.length>25&&<Link
           href={`?q=${encodeURIComponent(q)}&status=${status}&page=${page + 1}`}
         >
           {en ? "Next" : "Berikutnya"}
-        </Link>
+        </Link>}
       </section>
       <section className="panel">
         <h2>

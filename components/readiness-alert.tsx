@@ -16,7 +16,7 @@ export async function ReadinessAlert({
 }) {
   if (demoModeEnabled() || !["ADMIN", "FINANCE"].includes(role)) return null;
   const rows =
-    await db()`SELECT key,verified,expires_at FROM production_readiness WHERE (key IN ${db()(requiredReadiness("VENUE"))} OR (key IN ${db()(requiredReadiness("LIVESTREAM"))} AND EXISTS(SELECT 1 FROM ticket_classes WHERE mode='LIVESTREAM' AND sale_enabled))) ORDER BY expires_at NULLS FIRST`;
+    await db()`SELECT key,verified,expires_at,expires_at <= NOW() AS expired FROM production_readiness WHERE (key IN ${db()(requiredReadiness("VENUE"))} OR (key IN ${db()([...requiredReadiness("LIVESTREAM"), ...(role === "ADMIN" ? requiredReadiness("LIVESTREAM", "playback") : [])])} AND EXISTS(SELECT 1 FROM ticket_classes WHERE mode='LIVESTREAM' AND sale_enabled))) ORDER BY expires_at NULLS FIRST`;
   const attention = rows.filter(
     (row) =>
       readinessReviewState({
@@ -41,18 +41,21 @@ export async function ReadinessAlert({
     >
       <strong>
         {en
-          ? "Review readiness before sales are interrupted"
-          : "Periksa kesiapan sebelum penjualan terhenti"}
+          ? "Check sales and broadcast readiness"
+          : "Cek kesiapan penjualan dan siaran"}
       </strong>
       <ul>
         {attention.map((row) => (
           <li key={row.key}>
+            {["livestream_capacity", "livestream_playback_3h"].includes(
+              row.key,
+            ) && (en ? "Broadcast only · " : "Khusus siaran · ")}
             {readinessChecks[row.key as keyof typeof readinessChecks]?.[
               en ? 1 : 0
             ] ?? row.key}
             :{" "}
             {row.verified && row.expires_at
-              ? `${new Date(row.expires_at).getTime() <= Date.now() ? (en ? "expired" : "sudah berakhir") : en ? "expires" : "perlu diperbarui sebelum"} ${date(row.expires_at)} WIB`
+              ? `${row.expired ? (en ? "expired" : "sudah berakhir") : en ? "expires" : "perlu diperbarui sebelum"} ${date(row.expires_at)} WIB`
               : en
                 ? "verification required"
                 : "perlu diverifikasi"}

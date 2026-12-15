@@ -1,7 +1,7 @@
 import { currentUser } from "@/lib/auth";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { currentClaim } from "@/lib/guest";
-import { requestClaim, verifyClaim } from "@/lib/claim-actions";
+import { StreamSignIn } from "@/components/stream-sign-in";
 import { getLocale } from "@/lib/i18n";
 import { StreamViewingRoom } from "@/components/stream-viewing-room";
 
@@ -47,36 +47,11 @@ export default async function LivestreamPage({
           )}
         </p>
       )}
-      <form action={verifyClaim} className="claim-form">
-        <input type="hidden" name="channel" value="EMAIL" />
-        <input type="hidden" name="scope" value="LIVESTREAM" />
-        <label>
-          {label("Email pembelian", "Purchase email")}
-          <input
-            name="destination"
-            type="email"
-            autoComplete="email"
-            maxLength={254}
-            required
-          />
-        </label>
-        <label>
-          {label("Kode akses 6 digit", "6-digit access code")}
-          <input
-            name="code"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern="[0-9]{6}"
-            maxLength={6}
-          />
-        </label>
-        <button type="submit">
-          {label("Buka ruang tayang", "Open viewing room")}
-        </button>
-        <button type="submit" formAction={requestClaim}>
-          {label("Kirim ulang kode ke email", "Resend code to email")}
-        </button>
-      </form>
+      <StreamSignIn
+        en={locale === "en"}
+        recovery={query.recovery === "1"}
+        remember={!!query.invalid || !!query.otp}
+      />
     </main>
   );
 }

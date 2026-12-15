@@ -124,7 +124,6 @@ export async function main() {
       provider: "simulation",
       state: "LIVE",
       viewerAccess: true,
-      sessionLimit: 1,
       scheduledStart: new Date(Date.now() - 3_600_000).toISOString(),
       scheduledEnd: new Date(Date.now() + 7_200_000).toISOString(),
     };
@@ -307,7 +306,11 @@ export async function main() {
         Math.round(
           latencies[Math.max(0, Math.ceil(latencies.length * p) - 1)] ?? 0,
         );
+      const [dbStats] =
+        await sql`SELECT count(*)::int connections,count(*) FILTER(WHERE wait_event_type='Lock')::int lock_waiters FROM pg_stat_activity WHERE datname=current_database()`;
       const result = {
+        ...dbStats,
+        runnerRSS: process.memoryUsage().rss,
         viewers: scope,
         phase,
         requests: scope,
@@ -328,7 +331,7 @@ export async function main() {
         `Failed ${scope} viewer ${phase} wave`,
       );
     }
-    for (const scope of [100, 500, 1000]) {
+    for (const scope of [100, 250, 500, 750, 1000]) {
       await sql`UPDATE stream_viewer_sessions SET active=false,ended_at=now() WHERE active=true`;
       for (const v of viewers) v.session = null;
       await wave(scope, "join", () => ({}));
@@ -369,6 +372,83 @@ export async function main() {
       await sql`UPDATE stream_entitlements SET active=true WHERE id=${viewers[0].entitlement}`;
       await sql`UPDATE stream_viewer_sessions SET last_heartbeat=now()-interval '91 seconds' WHERE token_hash=${digest(viewers[0].session)}`;
       await request(viewers[0], { session: viewers[0].session }, 409);
+    }
+    // Exercise the same browser cookie through a broadcast interruption and return.
+    const v = viewers[1];
+    for (const state of ["INTERRUPTED", "LIVE"]) {
+      await sql`UPDATE site_settings SET value=${sql.json({ ...config, state })} WHERE key='stream'`;
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Cookie: "sof_stream_claim=" + v.claim,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ session: v.session }),
+      });
+      const payload = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(payload.config.state, state);
+      assert.ok(payload.session === v.session);
+      if (state === "INTERRUPTED") assert.equal(payload.playback, null);
+      else assert.equal(payload.playback.provider, "simulation");
+    }
+    const duration = Number(process.env.SOF_LOAD_SECONDS ?? 0);
+    if (duration > 0) {
+      const start = performance.now(),
+        times = [],
+        errors = [];
+      const [plan] =
+        await sql`EXPLAIN (ANALYZE,FORMAT JSON) SELECT * FROM stream_slots WHERE id=${viewers[1].entitlement}`;
+      console.log(JSON.stringify({ plan: plan["QUERY PLAN"] }));
+      await request(viewers[0], {});
+      let peak = 0,
+        locks = 0;
+      const monitor = setInterval(async () => {
+        const [stats] =
+          await sql`select count(*)::int n,count(*) filter(where wait_event_type='Lock')::int locks from pg_stat_activity where datname=current_database()`;
+        peak = Math.max(peak, stats.n);
+        locks += stats.locks;
+      }, 3000);
+      try {
+        await Promise.all(
+          viewers.map(async (v, i) => {
+            await sleep(i * 20);
+            while (performance.now() - start < duration * 1000) {
+              try {
+                times.push(
+                  await request(v, {
+                    session: v.session,
+                    refreshPlayback: false,
+                  }),
+                );
+              } catch (err) {
+                errors.push(err.name);
+              }
+              await sleep(20000 + Math.random() * 3000);
+            }
+          }),
+        );
+      } finally {
+        clearInterval(monitor);
+      }
+      times.sort((a, b) => a - b);
+      const [totals] =
+        await sql`select count(*)::int n,count(distinct claim_session_id)::int buyers from stream_viewer_sessions where active and last_heartbeat>now()-interval '90 seconds'`;
+      console.log(
+        JSON.stringify({
+          duration,
+          requests: times.length,
+          rps: times.length / duration,
+          errors: errors.length,
+          peak,
+          locks,
+          totals,
+          ms: [0.5, 0.95, 0.99].map((p) => times[Math.floor(times.length * p)]),
+        }),
+      );
+      assert.equal(errors.length, 0);
+      assert.equal(totals.n, 1000);
+      assert.equal(totals.buyers, 1000);
     }
     console.log(
       JSON.stringify({

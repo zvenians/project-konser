@@ -82,6 +82,8 @@ try {
     VALUES (${randomUUID()},'CONFIRMED',50000,now(),'Worker test','worker@example.test') RETURNING id`;
   orderId=order.id;
   const [event] = await sql`SELECT id FROM events LIMIT 1`;
+  await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price,email_only)
+   SELECT ${orderId},id,1,price,true FROM ticket_classes WHERE event_id=${event.id} AND mode='LIVESTREAM' LIMIT 1`;
   await sql`INSERT INTO stream_entitlements(event_id,order_id,active) VALUES (${event.id},${orderId},true)`;
   const [staff] = await sql`INSERT INTO users(name,email,password_hash,role) VALUES ('Finance test',${randomUUID()+"@example.test"},'unused','FINANCE') RETURNING id`;
   staffId=staff.id;
@@ -302,7 +304,7 @@ try {
   if(diagnosticIds.length)await sql`DELETE FROM delivery_diagnostics WHERE id IN ${sql(diagnosticIds)}`;
   if(inboxReferences.size)await sql`DELETE FROM delivery_event_inbox WHERE reference IN ${sql([...inboxReferences])}`;
   await sql`TRUNCATE brevo_send_attempts`;
-  if(orderId){await sql`DELETE FROM audit_logs WHERE resource_id IN (SELECT id::text FROM delivery_jobs WHERE order_id=${orderId})`;await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;await sql`DELETE FROM orders WHERE id=${orderId}`;}
+  if(orderId){await sql`DELETE FROM audit_logs WHERE resource_id IN (SELECT id::text FROM delivery_jobs WHERE order_id=${orderId})`;await sql`DELETE FROM delivery_jobs WHERE order_id=${orderId}`;await sql`DELETE FROM stream_entitlements WHERE order_id=${orderId}`;await sql`DELETE FROM order_items WHERE order_id=${orderId}`;await sql`DELETE FROM orders WHERE id=${orderId}`;}
   if(staffId)await sql`DELETE FROM users WHERE id=${staffId}`;
   if(customerId)await sql`DELETE FROM users WHERE id=${customerId}`;
   await Promise.all([sql.end(),db().end()]);

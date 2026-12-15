@@ -107,7 +107,7 @@ try {
     waitUntil: "domcontentloaded",
   });
   await page.locator('input[name="destination"]').fill(mainEmail);
-  await page.locator("button[formaction]").click();
+  await page.locator("button[formaction]").first().click();
   await page.waitForURL("**/livestream?otp=1**");
   const jobs =
     await sql`SELECT order_id,status FROM delivery_jobs WHERE recipient=${mainEmail} AND kind='STREAM_ACCESS_RESEND'`;
@@ -185,7 +185,10 @@ try {
   );
   const full = load.findIndex((r) => r.status === 409);
   const first = load[full].body.devices[0];
-  await access(guests[full], { endDevice: first.id });
+  const takeover = await access(guests[full], { endDevice: first.id });
+  assert.equal(takeover.status, 200);
+  assert.ok(takeover.body.session);
+  assert.equal(takeover.body.devices.length, 5);
   assert.equal((await access(guests[full])).status, 200);
   assert.equal(
     (await access(anonymous, { session: mainToken })).body.error,
@@ -194,6 +197,52 @@ try {
   console.log(
     "20 clients, five slots, 15 denied. Explicit logout and reuse passed.",
   );
+  const additional = await order("Additional " + tag, mainEmail.toUpperCase());
+  await sql`UPDATE order_items SET quantity=2 WHERE order_id=${additional.orderId}`;
+  const deniedClients=guests.filter((_,index)=>index!==full&&load[index].status===409);
+  const upgraded=await Promise.all(deniedClients.map(ctx=>access(ctx)));
+  assert.equal(upgraded.filter(r=>r.status===200).length,2);
+  assert.ok(upgraded.every(r=>r.body.limit===7));
+  assert.equal((await access(second)).body.devices.length,7);
+  await sql`UPDATE orders SET status='REFUNDED' WHERE id=${additional.orderId}`;
+  assert.equal((await access(second)).body.devices.length,5);
+  console.log("5 to 7 devices and back to 5 after refund passed.");
+  const recoveryClient = await guest();
+  const recoveryPage = await recoveryClient.newPage();
+  await recoveryPage.goto(base.origin + "/livestream");
+  await recoveryPage.locator("[name=destination]").fill(otherEmail);
+  await recoveryPage
+    .getByRole("button", {
+      name: /Minta kode pemulihan|Request a one-time recovery/,
+    })
+    .click();
+  await recoveryPage.waitForURL("**recovery=1&otp=1");
+  const [queued] =
+    await sql`select payload from delivery_jobs where recipient=${otherEmail} and kind='LIVESTREAM_OTP' and status='PENDING'`;
+  assert.ok(queued && /^\d{6}$/.test(queued.payload.code));
+  const submitRecovery = async (p) => {
+    await p.locator("[name=destination]").fill(otherEmail);
+    await p.locator("[name=code]").fill(queued.payload.code);
+    await p.locator("form button").first().click();
+  };
+  await submitRecovery(recoveryPage);
+  await recoveryPage.waitForURL(base.origin + "/livestream");
+  await recoveryPage.getByText(/Akses terverifikasi|Access verified/).waitFor();
+  await recoveryPage.close();
+  const recovered = await access(recoveryClient);
+  assert.equal(recovered.status, 200);
+  const signOut = await access(recoveryClient, {
+    endDevice: recovered.body.devices.find((d) => d.own).id,
+  });
+  assert.equal(signOut.body.error, "DEVICE_ENDED");
+  assert.equal((await access(recoveryClient)).status, 401);
+  const replay = await recoveryClient.newPage();
+  await replay.goto(base.origin + "/livestream?recovery=1&otp=1");
+  await submitRecovery(replay);
+  await replay.waitForURL("**invalid=1");
+  assert.equal((await access(recoveryClient)).status, 401);
+  await replay.close();
+  console.log("Single-use recovery, explicit logout and denied replay passed.");
   const otherGuest = await guest();
   const concurrentGuest = await guest();
   await claim(otherGuest, otherEmail);
@@ -223,6 +272,7 @@ try {
   const repeat = operator.locator("#buyers tbody tr", {
     hasText: "Repeat " + tag,
   });
+  await repeat.locator("[name=reason]").fill("Partial withdrawal test");
   await repeat.locator("[name=units]").fill("1");
   await repeat.locator("[name=confirm]").check();
   await repeat.locator("button").click();
@@ -234,6 +284,8 @@ try {
   await operator.goto(
     base.origin + "/admin/livestream?query=" + tag + "#buyers",
   );
+  await row.locator("[name=units]").fill("1");
+  await row.locator("[name=reason]").fill("Full withdrawal test");
   await row.locator("[name=confirm]").check();
   await row.locator("button").click();
   await operator.waitForURL("**saved=revoked#buyers", {
@@ -247,6 +299,14 @@ try {
     (await access(second, { session: moved.body.session })).body.limit,
     3,
   );
+  await operator.goto(base.origin+"/admin/livestream?query="+tag+"#buyers");
+  const restore = row.locator("form").filter({has:operator.locator("[name=units]")});
+  await restore.locator("[name=units]").fill("1");
+  await restore.locator("[name=reason]").fill("Restore access after review");
+  await restore.locator("[name=confirm]").check();
+  await restore.locator("button").click();
+  await operator.waitForURL("**saved=restored#buyers");
+  assert.equal((await access(second)).body.limit,4);
   const [stillValid] =
     await sql`SELECT active FROM stream_entitlements WHERE id=${duplicate.entitlementId}`;
   assert.equal(stillValid.active, true);
@@ -271,6 +331,7 @@ try {
   await sql.begin(async (tx) => {
     await tx`DELETE FROM delivery_jobs WHERE order_id=ANY(${orderIds}::uuid[])`;
     await tx`DELETE FROM stream_viewer_sessions WHERE entitlement_id IN (SELECT id FROM stream_entitlements WHERE order_id=ANY(${orderIds}::uuid[]))`;
+    await tx`DELETE FROM claim_otps WHERE destination_hash=${hash("false:" + eventId + ":" + hash(otherEmail))}`;
     await tx`DELETE FROM claim_sessions WHERE destination_hash=ANY(${[hash(mainEmail), hash(otherEmail)]}::text[])`;
     await tx`DELETE FROM claim_otps WHERE destination_hash=ANY(${[hash(mainEmail), hash(otherEmail)]}::text[])`;
     await tx`DELETE FROM audit_logs WHERE actor_id=ANY(${staffIds}::uuid[]) OR (action='STREAM_SESSION_TAKEOVER' AND details->>'guest'='true' AND details->>'fixture'=${tag})`;

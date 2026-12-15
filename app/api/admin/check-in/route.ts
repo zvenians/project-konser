@@ -101,13 +101,12 @@ export async function POST(request: Request) {
         return { status, code, message };
       }
       const [ticket] = await tx`SELECT t.id,t.status,o.status AS order_status,
-        p.venue_admission,c.mode,(now()>=e.checkin_opens_at AND now()<e.checkin_closes_at) AS admission_open
+        i.admits_venue AND NOT i.email_only AND i.purchased_event=c.event_id AND (i.reserved_pool IS NULL OR i.reserved_pool=t.class_id) AS venue_admission,c.mode,(now()>=e.checkin_opens_at AND now()<e.checkin_closes_at) AS admission_open
         FROM ticket_inventory t
         JOIN ticket_classes c ON c.id=t.class_id
         JOIN events e ON e.id=c.event_id
         LEFT JOIN ticket_allocations a ON a.ticket_id=t.id
         LEFT JOIN order_items i ON i.id=a.item_id
-        LEFT JOIN ticket_classes p ON p.id=i.class_id
         LEFT JOIN orders o ON o.id=i.order_id AND o.is_demo=${demo}
         WHERE t.barcode=${input.barcode} AND t.is_demo=${demo}
         FOR UPDATE OF t FOR SHARE OF e`;

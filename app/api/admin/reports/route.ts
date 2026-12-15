@@ -53,9 +53,9 @@ export async function GET(request: Request) {
       ];
       const mode = kind === "venue" ? "VENUE" : "LIVESTREAM";
       rows =
-        await db()`SELECT o.id AS order_id,o.created_at,coalesce(u.name,o.buyer_name) AS buyer,coalesce(u.email,o.buyer_email) AS email,o.buyer_phone AS whatsapp,c.name AS category,i.quantity,i.unit_price,(i.quantity*i.unit_price) AS line_total,CASE WHEN c.mode='VENUE' THEN 'Venue' WHEN i.email_only THEN 'Digital' ELSE 'Livestream + PDF' END AS ticket_type,o.status
+        await db()`SELECT o.id AS order_id,o.created_at,coalesce(u.name,o.buyer_name) AS buyer,coalesce(u.email,o.buyer_email) AS email,o.buyer_phone AS whatsapp,i.purchased_name AS category,i.quantity,i.unit_price,(i.quantity*i.unit_price) AS line_total,CASE WHEN i.purchased_mode='VENUE' THEN 'Venue' WHEN i.email_only THEN 'Digital' ELSE 'Livestream + PDF' END AS ticket_type,o.status
         FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN users u ON u.id=o.user_id JOIN ticket_classes c ON c.id=i.class_id
-        WHERE o.is_demo=${demo} AND c.mode=${mode} ORDER BY o.created_at DESC`;
+        WHERE o.is_demo=${demo} AND i.purchased_mode=${mode} ORDER BY o.created_at DESC`;
     } else if (kind === "venue-capacity") {
       headers = [
         "category",

@@ -277,10 +277,11 @@ try {
   );
   assert.equal(
     (
-      await sql`SELECT count(*)::int n FROM delivery_jobs WHERE order_id=${orderId} AND status='PENDING'`
+      await sql`SELECT count(*)::int n FROM delivery_jobs WHERE order_id=${orderId} AND status='PENDING' AND kind='ORDER_FULFILLMENT'`
     )[0].n,
     2,
   );
+  assert.equal((await sql`SELECT count(*)::int n FROM delivery_jobs WHERE order_id=${orderId} AND channel='EMAIL' AND kind='STREAM_ACCESS' AND status='PENDING'`)[0].n,1);
   await assert.rejects(
     sql`INSERT INTO bank_receipts(bank_reference,amount,source_type,source_id,recorded_by) VALUES (${tag},100000,'ORDER',${randomUUID()},${staff.id})`,
     (error) => error.code === "23505",

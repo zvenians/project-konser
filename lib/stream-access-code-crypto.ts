@@ -2,6 +2,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  timingSafeEqual,
   randomBytes,
   randomInt,
 } from "node:crypto";
@@ -54,4 +55,22 @@ export function decryptStreamAccessCode(
     cipher.update(bytes.subarray(28)),
     cipher.final(),
   ]).toString("utf8");
+}
+
+// Only accept an authenticated, order-bound ciphertext. Null means legacy
+// data that must still be checked against the original slow hash.
+export function matchesStreamCipher(
+  input: string,
+  ciphertext: string | null,
+  orderId: string,
+  secret?: string,
+) {
+  if (!ciphertext || !secret || secret.length < 32) return null;
+  try {
+    const expected = decryptStreamAccessCode(ciphertext, secret, orderId);
+    if (!/^\d{6}$/.test(expected) || !/^\d{6}$/.test(input)) return null;
+    return timingSafeEqual(Buffer.from(input), Buffer.from(expected));
+  } catch {
+    return null;
+  }
 }

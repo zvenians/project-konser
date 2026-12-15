@@ -15,7 +15,7 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
     CREATE TABLE production_readiness(key text,verified boolean,expires_at timestamptz,evidence text);
     CREATE TABLE ticket_classes(id uuid PRIMARY KEY,name text,capacity int,mode text);
     CREATE TABLE ticket_inventory(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),class_id uuid,status text,is_demo boolean DEFAULT false,file_hash text,barcode text,file_key text);
-    CREATE TABLE order_items(id uuid PRIMARY KEY,order_id uuid);
+    CREATE TABLE order_items(id uuid PRIMARY KEY,order_id uuid,reserved_units int,reserved_pool uuid);
     CREATE TABLE ticket_allocations(ticket_id uuid,item_id uuid);`);
   for (const key of Object.keys(policy.readinessChecks))
     await tx`INSERT INTO production_readiness VALUES(${key},true,now()+interval '30 days','Isolated proof')`;
@@ -36,6 +36,7 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
     "../lib/production-readiness.ts",
     {
       "server-only": {},
+      "@/lib/streaming": {}, "@/lib/settings": {},
       "@/lib/brevo-quota-policy": {brevoQuotaConfiguration},
       "@/lib/db": { db: () => tx },
       "@/lib/providers": { realTransactionsEnabled: () => true },
@@ -109,6 +110,7 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
   stockSql.begin = (run) => tx.savepoint(() => run(stockSql));
   const actions = isolatedModule("../app/actions.ts", {
     bcryptjs: {},
+    "@/lib/stream-access-codes": {},
     "node:crypto": crypto,
     zod: { z },
     "@/lib/private-storage": {},

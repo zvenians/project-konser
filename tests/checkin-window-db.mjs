@@ -21,7 +21,7 @@ try {
       CREATE TABLE ticket_classes(id uuid PRIMARY KEY,event_id uuid,mode text,venue_admission boolean DEFAULT true);
       CREATE TABLE ticket_inventory(id uuid PRIMARY KEY,class_id uuid,status text,barcode text,is_demo boolean DEFAULT false);
       CREATE TABLE orders(id uuid PRIMARY KEY,status text,is_demo boolean DEFAULT false);
-      CREATE TABLE order_items(id uuid PRIMARY KEY,order_id uuid,class_id uuid);
+      CREATE TABLE order_items(id uuid PRIMARY KEY,order_id uuid,class_id uuid,admits_venue boolean DEFAULT true,email_only boolean DEFAULT false,purchased_event uuid,reserved_pool uuid);
       CREATE TABLE ticket_allocations(ticket_id uuid PRIMARY KEY,item_id uuid);
       CREATE TABLE ticket_checkins(ticket_id uuid PRIMARY KEY,checked_in_by uuid,checked_in_at timestamptz DEFAULT now());
       CREATE TABLE audit_logs(actor_id uuid,action text,resource_id uuid,details jsonb);`);
@@ -92,7 +92,7 @@ try {
       await tx`INSERT INTO ticket_classes(id,event_id,mode) VALUES(${tier},${legacy.id},'VENUE')`;
       await tx`INSERT INTO ticket_inventory(id,class_id,status,barcode) VALUES(${ticket},${tier},'SOLD','unchanged-original-qr-value')`;
       await tx`INSERT INTO orders(id,status) VALUES(${order},'CONFIRMED')`;
-      await tx`INSERT INTO order_items VALUES(${item},${order},${tier})`;
+      await tx`INSERT INTO order_items VALUES(${item},${order},${tier},true,false,${legacy.id},${tier})`;
       await tx`INSERT INTO ticket_allocations VALUES(${ticket},${item})`;
       const source = await readFile(
         new URL("../app/api/admin/check-in/route.ts", import.meta.url),

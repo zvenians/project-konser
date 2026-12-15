@@ -34,6 +34,8 @@ export default async function TransactionsPage({
   const en = locale === "en";
   const labels = transactionLabels[locale];
   const filters = parseTransactionFilters(await searchParams);
+  const reversed=!!(filters.from&&filters.to&&filters.from>filters.to);
+  if(reversed)[filters.from,filters.to]=[filters.to,filters.from];
   const [results, counts] = await Promise.all([
     listTransactions(demoModeEnabled(), filters),
     countTransactions(demoModeEnabled(), filters),
@@ -56,6 +58,7 @@ export default async function TransactionsPage({
 
   return (
     <main className="dashboard-section qris-admin-transactions">
+      {reversed&&<p role="alert">{en?"Dates were reversed. Showing the earlier date first.":"Tanggal awal dan akhir tertukar. Kami sudah mengurutkannya."}</p>}
       <div className="ops-page-heading">
         <div>
           <h1>{en ? "Transactions" : "Transaksi"}</h1>

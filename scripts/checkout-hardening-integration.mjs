@@ -16,7 +16,7 @@ registerHooks({resolve(specifier,context,next){
   if(specifier==="@/lib/production-readiness")return{url:"data:text/javascript,export async function requireSalesReady(){globalThis.checkoutGate()}",shortCircuit:true};
   if(specifier==="next/server")return next(server,context);
   if(specifier.startsWith("@/"))return next(new URL('../'+specifier.slice(2)+'.ts',import.meta.url).href,context);
-  if(context.parentURL?.includes('/Konser/lib/')&&specifier.startsWith('./')&&!/\.[a-z]+$/i.test(specifier))return next(new URL(specifier+'.ts',context.parentURL).href,context);
+  if(context.parentURL?.startsWith(new URL('../lib/',import.meta.url).href)&&specifier.startsWith('./')&&!/\.[a-z]+$/i.test(specifier))return next(new URL(specifier+'.ts',context.parentURL).href,context);
   return next(specifier,context);
 }});
 Object.assign(process.env,{DEMO_MODE:"false",REAL_TRANSACTIONS_ENABLED:"false",VERCEL_ENV:"preview"});

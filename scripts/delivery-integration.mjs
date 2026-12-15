@@ -154,6 +154,8 @@ try {
   const [order] = await sql`INSERT INTO orders(idempotency_key,status,total,expires_at,buyer_name,buyer_email,buyer_phone)
     VALUES (${randomUUID()},'CONFIRMED',50000,now(),'Stream Buyer','viewer@example.test','+6281000000000') RETURNING id`;
   orderId = order.id;
+  await sql`INSERT INTO order_items(order_id,class_id,quantity,unit_price,email_only)
+   SELECT ${orderId},id,1,price,true FROM ticket_classes WHERE event_id=${event.id} AND mode='LIVESTREAM' LIMIT 1`;
   await sql`INSERT INTO stream_entitlements(event_id,order_id,active) VALUES (${event.id},${orderId},true)`;
   const [expired] = await sql`INSERT INTO delivery_jobs(order_id,channel,kind,recipient,payload)
     VALUES (${orderId},'EMAIL','LIVESTREAM_OTP','viewer@example.test',

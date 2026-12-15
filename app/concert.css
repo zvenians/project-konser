@@ -1336,9 +1336,10 @@
   margin-bottom: 28px;
 }
 .stream-room-head h1 {
-  font-size: clamp(2.5rem, 7vw, 6rem);
-  line-height: 0.9;
-  margin: 0.3rem 0;
+  font-size: clamp(1.95rem, 5vw, 4rem);
+  line-height: 1.14;
+  margin: 0.3rem 0 0.75rem;
+  text-wrap: balance;
 }
 .stream-stage {
   border-top: 1px solid var(--line);
@@ -3630,3 +3631,12 @@ form[data-submitting="true"] button[type="submit"]::before {
 .stream-devices summary {cursor:pointer;min-height:44px;display:list-item;line-height:1.5}
 .stream-devices > div {display:flex;gap:.75rem;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:.6rem 0;border-top:1px solid #737373}
 .stream-devices button {min-height:44px}
+
+.stream-room-head > div, .claim-form label {min-width:0}
+.stream-status-line, .stream-devices > div {flex-wrap:wrap}
+.claim-form button:disabled {opacity:.65;cursor:wait}
+@media(max-width:480px){
+ .stream-room{padding:24px 16px 48px}
+ .stream-status-line{line-height:1.45;letter-spacing:.04em}
+ .claim-form button,.stream-devices button{white-space:normal;min-height:44px;height:auto;overflow-wrap:anywhere}
+}

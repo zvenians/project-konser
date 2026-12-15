@@ -62,6 +62,6 @@ export async function currentClaim(scope: "TICKET" | "LIVESTREAM") {
     jar.get(claimCookieName(scope))?.value ?? jar.get("sof_claim")?.value;
   if (!token) return null;
   const [session] =
-    await db()`SELECT id,destination_hash FROM claim_sessions WHERE token_hash=${tokenDigest(token)} AND scope=${scope} AND revoked_at IS NULL AND expires_at>now()`;
+    await db()`SELECT id,destination_hash,stream_event,stream_demo FROM claim_sessions WHERE token_hash=${tokenDigest(token)} AND scope=${scope} AND revoked_at IS NULL AND expires_at>now()`;
   return session ?? null;
 }

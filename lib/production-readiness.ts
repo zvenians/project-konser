@@ -43,7 +43,7 @@ export async function productionReadiness(
       missing.push("streaming_configuration");
     if ((process.env.STREAM_ACCESS_CODE_SECRET?.length ?? 0) < 32)
       missing.push("stream_secret");
-    return { ready: missing.length === 0, missing, checks };
+    return { ready: missing.length === 0, missing, checks, end };
   }
   const missing = readinessMissing(mode, checks, Date.now(), purpose);
   if (
@@ -84,7 +84,7 @@ export async function productionReadiness(
       await sql`SELECT count(*)::int AS count FROM ticket_inventory WHERE is_demo=false AND status IN ('AVAILABLE','RESERVED','SOLD') AND file_key NOT LIKE 'r2:%'`;
     if (legacy.count > 0) missing.push("storage_migration");
   }
-  return { ready: missing.length === 0, missing, checks };
+  return { ready: missing.length === 0, missing, checks, end: undefined };
 }
 
 export async function requireSalesReady(
