@@ -22,6 +22,7 @@ function fixture({ demo = false, ready = false, missing = [], custom = true, loc
     "@/lib/i18n": { getLocale: async () => locale },
     "@/lib/secondary-messages": { secondaryMessages },
     "@/lib/giving": giving,
+    "../contribution.css": {},
     "@/lib/giving-settings": { givingSettings: async () => ({ ...giving.DEFAULT_GIVING, custom }) },
     "@/lib/demo-config": { demoModeEnabled: () => demo },
     "@/lib/event": { contributionTiers: [{ name: "VIP", price: 100000 }] },
