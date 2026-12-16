@@ -1,3 +1,4 @@
+import "../contribution.css";
 import { givingSettings } from "@/lib/giving-settings";
 import { CUSTOM_SLUG, CUSTOM_NAME } from "@/lib/giving";
 import { randomUUID } from "node:crypto";
@@ -31,7 +32,7 @@ export default async function DonatePage({
       ? giving
       : undefined;
   return (
-    <main className="wrap section">
+    <main className="wrap section giving-page">
       <p className="eyebrow">SYMPHONY OF FAITH / {t.donationsLabel}</p>
       <h1>{t.giveWithCare}</h1>
       <p>{t.donationsAreRecordedSeparatelyFromTickets}</p>

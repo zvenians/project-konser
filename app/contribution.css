@@ -27,3 +27,17 @@
     grid-column: 2;
   }
 }
+
+.giving-page > h1 { margin-bottom: .65rem; text-wrap: balance; }
+.giving-page > h2 { margin: 1.25rem 0 .4rem; line-height: 1.2; }
+.giving-page > p:not(.eyebrow) { max-width: 66ch; line-height: 1.55; }
+.giving-page > p + p { margin-top: .45rem; }
+.giving-page .panel #amount-range.hint { color: #4b5348; margin-top: -.45rem; }
+.giving-page .panel #amount-range.checkout-warning { color: #8b0000; }
+.giving-page input[name="amount"]::placeholder {
+  color: #55594f;
+  font-weight: 400;
+  font-size: clamp(12px, 3.75vw, 15px);
+  opacity: 1;
+}
+.giving-page .panel button:disabled { opacity: 1; background: #625852; color: #fff; cursor: not-allowed; }
