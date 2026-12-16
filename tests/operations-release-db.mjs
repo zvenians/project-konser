@@ -36,6 +36,10 @@ try {
         "../lib/payment-exception-actions.ts",
         {
           zod: { z },
+          "@/lib/orders": isolatedModule("../lib/orders.ts",{
+            "server-only":{}, "@/lib/db":{db:()=>({begin:cb=>tx.savepoint(cb)})},
+            "@/lib/demo-config":{demoModeEnabled:()=>false},
+          }),
           "next/navigation": {
             redirect: (url) => {
               throw Error(url);
@@ -97,6 +101,11 @@ try {
       const [p] =
         await tx`INSERT INTO payment_exceptions(source_type,source_id,kind,received_amount,expected_amount,reason) VALUES('ORDER',${expired.id},'LATE',100000,100000,'fixture') RETURNING id`;
       form.set("id", p.id);
+      await tx`UPDATE orders SET buyer_email=${email},created_at=now()-interval '2 days' WHERE id=${expired.id}`;
+      form.set("merchantConfirmed","on");
+      form.set("receivedAmount","100000");
+      form.set("qrisReference",randomUUID());
+      form.set("merchantPaidAt",new Date(Date.now()+7*3600000).toISOString().slice(0,16));
       const key = randomUUID();
       await tx`INSERT INTO ticket_inventory(class_id,file_key,file_hash,barcode,status) VALUES(${venue.id},${key},${key},${key},'AVAILABLE')`;
       await assert.rejects(reopenLatePayment(form), /result=reopened/);
@@ -122,9 +131,9 @@ try {
       });
       const oldHash = tokenDigest(randomUUID());
       await tx`update orders set guest_access_revoked_at=now(), guest_token_hash=${oldHash} where id=${expired.id}`;
-      const fresh = new URL(await recoverTracking(p.id), "http://localhost");
+      const fresh = new URL(await recoverTracking(p.id,email), "http://localhost");
       assert.equal(fresh.pathname, "/orders/" + expired.id);
-      assert.equal(await recoverTracking(p.id), null);
+      assert.equal(await recoverTracking(p.id,email), null);
       const [reissued] =
         await tx`select guest_token_hash from orders where id=${expired.id}`;
       assert.ok(

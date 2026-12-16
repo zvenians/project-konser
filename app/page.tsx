@@ -1,3 +1,6 @@
+import { givingSettings } from "@/lib/giving-settings";
+import { CUSTOM_SLUG, CUSTOM_NAME } from "@/lib/giving";
+import "./contribution.css";
 import Image from "next/image";
 import Link from "next/link";
 import { CalendarDays, MapPin, Clock3, ArrowUpRight } from "lucide-react";
@@ -111,6 +114,8 @@ export default async function EventPage() {
         DONATION: (await productionReadiness("DONATION")).ready,
       };
   const locale = await getLocale();
+  const giving = ready.DONATION ? await givingSettings() : null;
+  const en = locale === "en";
   const t = translate(locale, messages);
   const content = eventContent[locale];
   const socialChannels: {
@@ -328,6 +333,28 @@ export default async function EventPage() {
                   </button>
                 );
               })}
+              {giving?.custom && (
+                <Link
+                  className="contribution-tier custom-gift"
+                  href={`/donate?tier=${CUSTOM_SLUG}`}
+                >
+                  <small>07</small>
+                  <span>
+                    <b>{CUSTOM_NAME}</b>
+                    <strong>{en ? "Any amount" : "Nominal seikhlasnya"}</strong>
+                    <span>
+                      {en
+                        ? "Give what feels right for you."
+                        : "Berbagi sesuai kemampuanmu."}{" "}
+                      {en ? giving.descriptionEn : giving.description}
+                    </span>
+                  </span>
+                  <span className="gift-action">
+                    {en ? "Choose your amount" : "Pilih nominal sendiri"}{" "}
+                    <ArrowUpRight aria-hidden="true" size={18} />
+                  </span>
+                </Link>
+              )}
             </div>
             {ready.DONATION ? (
               <Link href="/donate" className="event-cta">

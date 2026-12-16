@@ -1,3 +1,4 @@
+import * as giving from "../lib/giving.ts";
 import { ticketAvailability } from "../lib/ticket-availability.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -126,6 +127,7 @@ async function homepage({
     })),
   ];
   const page = load("app/page.tsx", {
+    "./contribution.css": {},
     "next/image": { default: "img" },
     "next/link": { default: "a" },
     "lucide-react": {
@@ -154,6 +156,8 @@ async function homepage({
       formatEventDate: () => "date",
       translate: (l, m) => m[l],
     },
+    "@/lib/giving": giving,
+    "@/lib/giving-settings": { givingSettings: async () => giving.DEFAULT_GIVING },
     "@/lib/demo-config": { demoModeEnabled: () => demo },
     "@/lib/orders": { expireReservations: async () => {} },
     "@/lib/production-readiness": {
@@ -227,6 +231,12 @@ test("closed donations have no purchase links; ready and demo donations retain l
       assert.ok(
         open.tree.some((n) => n.props?.href?.startsWith("/donate?tier=")),
       );
+      const links = open.tree.filter(n => n.props?.href?.startsWith("/donate?tier="));
+      assert.deepEqual(links.map(n => n.props.href), [
+        ...contributionTiers.map(t => "/donate?tier=" + encodeURIComponent(t.name)),
+        "/donate?tier=persembahan-sukacita",
+      ]);
+      assert.ok(JSON.stringify(links.at(-1)).includes(locale === "en" ? "Any amount" : "Nominal seikhlasnya"));
       if (state.demo) assert.deepEqual(open.checks, []);
     }
   }

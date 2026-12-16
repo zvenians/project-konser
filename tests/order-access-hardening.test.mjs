@@ -290,7 +290,15 @@ test("buyer pages gate the first data query before rendering or fetching details
       gate,
       /AND \(\(\(guest_token_hash=.*? OR guest_token_hash=.*?\)\s+AND guest_access_expires_at>now\(\) AND guest_access_revoked_at IS NULL\)\s+OR user_id=\$\{user\?\.id \?\? null\}\)/s,
     );
-    assert.match(page, /if \(!\w+\) notFound\(\)/);
+    if (path.includes("/orders/")) {
+      const denied = page.slice(page.indexOf("if (!order)"), page.indexOf("const expired ="));
+      assert.match(denied, /if \(!order\)\s+return\s*\(/);
+      assert.match(denied, /Order link unavailable/);
+      assert.match(denied, /Tautan pesanan tidak tersedia/);
+      assert.doesNotMatch(denied, /db\(\)|order\.|accessToken|guest_token_hash|expireReservations\(|<form/);
+    } else {
+      assert.match(page, /if \(!donation\) notFound\(\)/);
+    }
     assert.match(page, /orderAccessToken\(\(await searchParams\)\.access\)/);
   }
 });

@@ -6,15 +6,29 @@ export async function expireReservations() {
   const demo = demoModeEnabled();
   return db().begin(async (tx) => {
     await tx`DELETE FROM sessions s USING users u WHERE s.user_id=u.id AND s.expires_at<now() AND u.is_demo=${demo}`;
-    const expired =
-      await tx`UPDATE orders SET status='EXPIRED' WHERE is_demo=${demo} AND status IN ('PENDING','PAYMENT_REJECTED') AND expires_at<now() AND NOT EXISTS(SELECT 1 FROM payment_submissions p WHERE p.source_type='ORDER' AND p.source_id=orders.id AND p.status='SUBMITTED') RETURNING id`;
-    for (const order of expired) {
-      await tx`UPDATE ticket_inventory SET status='AVAILABLE' WHERE status='RESERVED' AND is_demo=${demo} AND id IN (SELECT a.ticket_id FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id WHERE i.order_id=${order.id})`;
-      await tx`DELETE FROM ticket_allocations WHERE item_id IN (SELECT id FROM order_items WHERE order_id=${order.id})`;
-      await tx`UPDATE stream_entitlements SET active=false WHERE order_id=${order.id}`;
-      await tx`INSERT INTO order_status_history(order_id,to_status) VALUES (${order.id},'EXPIRED')`;
-    }
-    await tx`UPDATE donations d SET status='EXPIRED' WHERE d.is_demo=${demo} AND d.status IN ('PENDING','REJECTED') AND d.expires_at<now()
+    const expired = await tx`
+    WITH due AS (
+      SELECT id,status FROM orders o WHERE is_demo=${demo}
+      AND status IN ('PENDING','PAYMENT_REJECTED') AND expires_at<=now()
+      AND NOT EXISTS(SELECT FROM payment_submissions p WHERE p.source_type='ORDER' AND p.source_id=o.id AND p.status='SUBMITTED')
+      AND NOT EXISTS(SELECT FROM stream_entitlements e WHERE e.order_id=o.id AND e.active)
+      AND NOT EXISTS(SELECT FROM order_items i JOIN ticket_allocations a ON a.item_id=i.id JOIN ticket_inventory t ON t.id=a.ticket_id WHERE i.order_id=o.id AND t.status='SOLD')
+      ORDER BY expires_at,id FOR UPDATE SKIP LOCKED
+    ), released AS (
+      UPDATE ticket_inventory t SET status='AVAILABLE'
+      FROM ticket_allocations a JOIN order_items i ON i.id=a.item_id JOIN due d ON d.id=i.order_id
+      WHERE t.id=a.ticket_id AND t.is_demo=${demo} AND t.status='RESERVED'
+      RETURNING t.id,i.order_id
+    ), detached AS (
+      DELETE FROM ticket_allocations a USING released r WHERE a.ticket_id=r.id
+    ), changed AS (
+      UPDATE orders o SET status='EXPIRED',released_units=o.released_units+
+        (SELECT count(*)::int FROM released r WHERE r.order_id=o.id)
+      FROM due d WHERE o.id=d.id RETURNING o.id,d.status
+    )
+    INSERT INTO order_status_history(order_id,from_status,to_status)
+      SELECT id,status,'EXPIRED' FROM changed RETURNING order_id`;
+    await tx`UPDATE donations d SET status='EXPIRED' WHERE d.is_demo=${demo} AND d.status IN ('PENDING','REJECTED') AND d.expires_at<=now()
       AND NOT EXISTS (SELECT 1 FROM payment_submissions p WHERE p.source_type='DONATION' AND p.source_id=d.id AND p.status='SUBMITTED')`;
     await tx`UPDATE delivery_jobs j SET payload='{}'::jsonb,
       status=CASE WHEN j.status IN ('PENDING','FAILED') THEN 'FAILED' ELSE j.status END,

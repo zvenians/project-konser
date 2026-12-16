@@ -1,3 +1,4 @@
+import * as giving from "../lib/giving.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -44,6 +45,7 @@ function donationModule(react = {}, action = async () => "INVALID_INPUT") {
           if (e?.digest?.startsWith("NEXT_REDIRECT")) throw e;
         },
       },
+      "@/lib/giving": giving,
       "@/app/actions": { submitDonationWithFeedback: action },
       "@/lib/event": {
         contributionTiers: [{ name: "Pilar Iman", price: 2000000 }],
@@ -342,5 +344,46 @@ test("reservation countdown refreshes once at expiry and clears its only interva
     assert.ok(clears > 0);
   } finally {
     Date.now = originalNow;
+  }
+});
+
+test("verified receipts retain program, amount and language for downloads and email", async () => {
+  const pdf = await import("pdf-lib");
+  for (const locale of ["id", "en"]) {
+    const details = { locale, contribution_tier: giving.CUSTOM_NAME };
+    const { renderDonationReceipt } = load("lib/donation-receipts.ts", {
+      "server-only": {},
+      "@/lib/event-content": { eventOrganizer: "Symphony of Faith" },
+      "@/lib/db": { db: () => async () => [details] },
+      "@/lib/guest": {},
+      "pdf-lib": pdf,
+    });
+    const donation = {
+      id: initialKey,
+      amount: "12345",
+      verified_at: new Date(),
+    };
+    for (const input of [donation, { ...donation, ...details }]) {
+      const receipt = await pdf.PDFDocument.load(
+        await renderDonationReceipt(input),
+      );
+      assert.equal(receipt.getPageCount(), 1);
+      assert.ok(
+        receipt
+          .getTitle()
+          .startsWith(
+            locale === "en" ? "Contribution receipt" : "Bukti kontribusi",
+          ),
+      );
+      const content = receipt.getPage(0).node.Contents().lookup(0);
+      const commands = Buffer.from(
+        pdf.decodePDFRawStream(content).decode(),
+      ).toString();
+      for (const label of ["Persembahan Sukacita", "Rp12.345"]) {
+        assert.ok(
+          commands.includes(Buffer.from(label).toString("hex").toUpperCase()),
+        );
+      }
+    }
   }
 });

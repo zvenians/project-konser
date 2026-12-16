@@ -234,11 +234,12 @@ try {
   );
   assert.equal(
     (
-      await sql`SELECT count(*)::int n FROM delivery_jobs WHERE (order_id=${order.id} OR donation_id=${donation.id}) AND kind<>'STREAM_ACCESS'`
+      await sql`SELECT count(*)::int n FROM delivery_jobs WHERE (order_id=${order.id} OR donation_id=${donation.id}) AND kind IN ('ORDER_FULFILLMENT','DONATION_FULFILLMENT')`
     )[0].n,
     4,
   );
 
+  assert.equal((await sql`SELECT count(distinct kind)::int n FROM delivery_jobs WHERE (order_id=${order.id} OR donation_id=${donation.id}) AND kind LIKE 'MAIL:%'`)[0].n,3);
   const stockRef = randomUUID().replaceAll("-", "");
   references.push(stockRef);
   await finance.goto(detail(missingStock));

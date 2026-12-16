@@ -29,8 +29,14 @@ type DeliveryJob = {
   donation_id: string | null;
   channel: "WHATSAPP" | "EMAIL";
   kind: string;
+  priority: number;
   recipient: string;
-  payload: { code?: string; expiresAt?: string };
+  payload: {
+    topic?: string;
+    hours?: number;
+    code?: string;
+    expiresAt?: string;
+  };
   dispatch_key: string;
   attempt_lease: string;
   created_at: Date;
@@ -45,13 +51,13 @@ const escapeHtml = (value: string) =>
       ]!,
   );
 
-export function emailLayout(subject: string, body: string) {
-  return `<!doctype html><html lang="id"><body style="margin:0;background:#f5f5dc;color:#121212;font-family:Arial,sans-serif">
+export function emailLayout(subject: string, body: string, locale = "id") {
+  return `<!doctype html><html lang="${locale === "en" ? "en" : "id"}"><body style="margin:0;background:#f5f5dc;color:#121212;font-family:Arial,sans-serif">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:24px 12px">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#fff;border:1px solid #dedaca">
     <tr><td style="padding:18px 24px;background:#8b0000;color:#fff;font-weight:bold;font-size:16px">Symphony of Faith</td></tr>
     <tr><td style="padding:24px;line-height:1.6;font-size:16px"><h1 style="margin:0 0 16px;font-size:22px;line-height:1.3">${escapeHtml(subject)}</h1>${body}</td></tr>
-    <tr><td style="padding:14px 24px;border-top:1px solid #dedaca;color:#555;font-size:13px">Pesan transaksi Symphony of Faith · ${escapeHtml(eventOrganizer)}.</td></tr>
+    <tr><td style="padding:14px 24px;border-top:1px solid #dedaca;color:#555;font-size:13px">${locale === "en" ? "Transactional email from" : "Pesan transaksi"} Symphony of Faith · ${escapeHtml(eventOrganizer)}.</td></tr>
     </table></td></tr></table></body></html>`;
 }
 
@@ -62,7 +68,7 @@ export async function enqueueDonationDelivery(
   await tx`INSERT INTO delivery_jobs(donation_id,channel,kind,recipient,status)
     SELECT d.id, channel.name,'DONATION_FULFILLMENT',channel.address,CASE WHEN d.is_demo THEN 'SIMULATED' ELSE 'PENDING' END
     FROM donations d CROSS JOIN LATERAL (VALUES ('WHATSAPP',d.donor_phone),('EMAIL',d.donor_email)) channel(name,address)
-    WHERE d.id=${donationId} AND d.status='VERIFIED' AND nullif(trim(channel.address),'') IS NOT NULL
+    WHERE d.id=${donationId} AND d.status='VERIFIED' AND (channel.name='EMAIL' OR d.source='PUBLIC') AND nullif(trim(channel.address),'') IS NOT NULL
     ON CONFLICT (donation_id,channel,kind,recipient) DO NOTHING`;
 }
 
@@ -94,8 +100,11 @@ export async function retryDeliveryJob(
       WHERE j.id=${id} AND j.status='FAILED' AND j.failure_class IN ('TEMPORARY','PERMANENT')
       AND j.manual_retry_count<3 AND right(j.kind,4)<>'_OTP'
       AND (j.last_manual_retry_at IS NULL OR j.last_manual_retry_at<now()-interval '5 minutes')
-      AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
-        OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
+      AND CASE WHEN j.kind LIKE 'MAIL:%' THEN payment_mail_eligible(j) AND ${process.env.UAT_MODE !== "true"}
+        AND (j.payload->>'topic'<>'REMINDER' OR ${reminderSchedulerEnabled()})
+        ELSE (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
+        OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false AND d.excluded_at IS NULL
+         AND (j.channel='EMAIL' OR d.source='PUBLIC'))) END
       RETURNING j.id,j.channel,j.dispatch_key,j.manual_retry_count`;
     if (!job) return false;
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details)
@@ -113,6 +122,20 @@ export async function retryDeliveryJob(
       })})`;
     return true;
   });
+}
+
+export function reminderSchedulerEnabled() {
+  return (
+    process.env.PAYMENT_REMINDER_SCHEDULER_ENABLED === "true" &&
+    process.env.UAT_MODE !== "true"
+  );
+}
+
+export async function schedulePaymentMail() {
+  if (!realTransactionsEnabled() || process.env.UAT_MODE === "true") return 0;
+  const [row] =
+    await db()`SELECT schedule_payment_mail(${reminderSchedulerEnabled()}) AS queued`;
+  return row.queued;
 }
 
 export async function processDeliveryJobs(
@@ -156,20 +179,29 @@ export async function processDeliveryJobs(
       AND j.next_attempt_at<=now() AND j.attempts<5
       AND (${orderId}::uuid IS NULL OR j.order_id=${orderId}) AND (${donationId}::uuid IS NULL OR j.donation_id=${donationId})
       AND (${jobId}::uuid IS NULL OR j.id=${jobId})
-      AND (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
-        OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false))
-      ORDER BY (right(j.kind,4)='_OTP') DESC,(j.kind IN ('STREAM_ACCESS_RESEND','STREAM_ACCESS') OR j.created_at<now()-interval '10 minutes') DESC,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4, boundedLimit - claimed)} FOR UPDATE OF j SKIP LOCKED
+      AND CASE WHEN j.kind LIKE 'MAIL:%' THEN payment_mail_eligible(j) AND ${process.env.UAT_MODE !== "true"}
+        AND (j.payload->>'topic'<>'REMINDER' OR ${reminderSchedulerEnabled()})
+        ELSE (EXISTS (SELECT 1 FROM orders o WHERE o.id=j.order_id AND o.status='CONFIRMED' AND o.is_demo=false)
+        OR EXISTS (SELECT 1 FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED' AND d.is_demo=false AND d.excluded_at IS NULL
+         AND (j.channel='EMAIL' OR d.source='PUBLIC'))) END
+      ORDER BY payment_mail_priority(j.kind), CASE WHEN j.kind LIKE 'MAIL:REMINDER:%' THEN (j.payload->>'hours')::int END,j.next_attempt_at,j.created_at,j.id LIMIT ${Math.min(4, boundedLimit - claimed)} FOR UPDATE OF j SKIP LOCKED
     ) UPDATE delivery_jobs j SET status='PROCESSING',attempts=j.attempts+1,attempt_lease=gen_random_uuid(),
         dispatch_key=CASE WHEN j.status='FAILED' THEN gen_random_uuid() ELSE j.dispatch_key END,
         failure_class=NULL,submission_started_at=NULL,provider_name=NULL,provider_reference=NULL,updated_at=now()
-      FROM picked WHERE j.id=picked.id RETURNING j.*`;
+      FROM picked WHERE j.id=picked.id RETURNING j.*,payment_mail_priority(j.kind) AS priority`;
     });
     if (!jobs.length) break;
     claimed += jobs.length;
-    const results = await Promise.all(
-      jobs.map((job) => processJob(job, providers, deadline)),
-    );
-    processed += results.filter(Boolean).length;
+    for (const priority of [...new Set(jobs.map((job) => job.priority))].sort(
+      (a, b) => a - b,
+    )) {
+      const results = await Promise.all(
+        jobs
+          .filter((job) => job.priority === priority)
+          .map((job) => processJob(job, providers, deadline)),
+      );
+      processed += results.filter(Boolean).length;
+    }
   }
   return { processed, claimed, disabled: false };
 }
@@ -222,6 +254,12 @@ async function processJob(
       ? process.env.NOTIFICATION_PROVIDER?.trim().toLowerCase() || "disabled"
       : process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "brevo";
     const started = await db().begin(async (tx) => {
+      if (job.kind.startsWith("MAIL:") || job.donation_id) {
+        if (job.order_id)
+          await tx`SELECT id FROM orders WHERE id=${job.order_id} FOR SHARE`;
+        else
+          await tx`SELECT id FROM donations WHERE id=${job.donation_id} FOR SHARE`;
+      }
       const [leased] = await tx`SELECT id FROM delivery_jobs WHERE id=${job.id}
         AND status='PROCESSING' AND attempt_lease=${job.attempt_lease} FOR UPDATE`;
       if (!leased) return false;
@@ -236,7 +274,19 @@ async function processJob(
         process.env.BREVO_API_KEY?.trim() &&
         process.env.BREVO_SENDER_EMAIL?.trim()
       ) {
-        const retryAt = await reserveBrevoAttempt(tx, job.dispatch_key, isOtp,job.kind==="STREAM_ACCESS_RESEND"||job.kind==="STREAM_ACCESS");
+        const retryAt = await reserveBrevoAttempt(
+          tx,
+          job.dispatch_key,
+          isOtp,
+          job.kind === "STREAM_ACCESS_RESEND" || job.kind === "STREAM_ACCESS",
+          job.payload.topic === "REMINDER"
+            ? message.lastReminder
+              ? "final"
+              : "early"
+            : job.donation_id
+              ? "donation"
+              : undefined,
+        );
         if (retryAt) {
           const expiresWhileWaiting = isOtp && expiresAt <= retryAt.getTime();
           await tx`UPDATE delivery_jobs SET status=${expiresWhileWaiting ? "FAILED" : "PENDING"},
@@ -253,6 +303,21 @@ async function processJob(
         await tx`UPDATE delivery_jobs SET status='FAILED',failure_class='PERMANENT',attempts=5,payload='{}',
           last_error='Kode OTP kedaluwarsa.',attempt_lease=NULL,updated_at=now() WHERE id=${job.id}`;
         return false;
+      }
+      if (job.kind.startsWith("MAIL:") || job.donation_id) {
+        const [valid] =
+          await tx`SELECT j.id FROM delivery_jobs j WHERE j.id=${job.id} AND j.recipient=${job.recipient}
+          AND CASE WHEN j.kind LIKE 'MAIL:%' THEN payment_mail_eligible(j) AND ${process.env.UAT_MODE !== "true"}
+           AND (j.payload->>'topic'<>'REMINDER' OR ${reminderSchedulerEnabled()})
+          ELSE EXISTS(SELECT FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED'
+           AND NOT d.is_demo AND d.excluded_at IS NULL AND
+           ((j.channel='EMAIL' AND j.recipient=d.donor_email AND payment_email_valid(j.recipient))
+            OR (d.source='PUBLIC' AND j.channel='WHATSAPP' AND d.donor_phone=j.recipient))) END`;
+        if (!valid) {
+          await tx`DELETE FROM brevo_send_attempts WHERE dispatch_key=${job.dispatch_key}`;
+          await tx`UPDATE delivery_jobs SET status='CANCELLED',attempt_lease=NULL,updated_at=now(),last_error=NULL WHERE id=${job.id}`;
+          return false;
+        }
       }
       await tx`UPDATE delivery_jobs SET submission_started_at=now(),provider_name=${provider},updated_at=now()
         WHERE id=${job.id}`;
@@ -271,7 +336,10 @@ async function processJob(
           recipient: job.recipient,
           reference: job.dispatch_key,
           subject: message.subject,
-          html: emailLayout(message.subject, message.html),
+          html: emailLayout(message.subject, message.html, message.locale),
+          ...(message.text && process.env.UAT_MODE !== "true"
+            ? { text: message.text }
+            : {}),
           attachments: message.attachments,
         });
     accepted = true;
@@ -342,6 +410,9 @@ async function prepareMessage(
   variables: string[];
   subject: string;
   html: string;
+  text?: string;
+  locale?: string;
+  lastReminder?: boolean;
   attachments?: Attachment[];
 }> {
   if (isOtp)
@@ -352,11 +423,24 @@ async function prepareMessage(
       html: `<p>Kode verifikasi Anda: <strong>${escapeHtml(job.payload.code!)}</strong>. Berlaku 5 menit sejak diminta.</p>`,
     };
   const origin = appOrigin();
+  if (job.kind.startsWith("MAIL:")) {
+    const { preparePaymentMail } = await import("@/lib/payment-mail-data");
+    return preparePaymentMail(job.id, origin);
+  }
   if (job.donation_id) {
     const [donation] = await db()<
-      DonationReceipt[]
-    >`SELECT id,amount,verified_at FROM donations WHERE id=${job.donation_id}
-      AND is_demo=false AND status='VERIFIED' AND verified_at IS NOT NULL`;
+      (DonationReceipt & {
+        name: string;
+        locale: string;
+        source: string;
+        anonymous: boolean;
+        publish: boolean;
+        moderated: boolean;
+      })[]
+    >`SELECT id,amount,verified_at,contribution_tier,locale,source,donor_name AS name,anonymous,publish,moderated FROM donations WHERE id=${job.donation_id}
+      AND is_demo=false AND status='VERIFIED' AND verified_at IS NOT NULL AND excluded_at IS NULL
+      AND ((${job.channel}='EMAIL' AND donor_email=${job.recipient} AND payment_email_valid(donor_email))
+        OR (${job.channel}='WHATSAPP' AND source='PUBLIC' AND donor_phone=${job.recipient}))`;
     if (!donation) throw new Error("Donation no longer verified");
     const token = await createDonationReceiptToken(donation.id);
     const url = `${origin}/api/donations/${donation.id}/receipt?token=${encodeURIComponent(token)}`;
@@ -366,6 +450,14 @@ async function prepareMessage(
       variables: [amount, url],
       subject: "Bukti donasi Symphony of Faith",
       html: `<p>Terima kasih. Panitia telah memverifikasi donasi Anda sebesar ${amount}.</p><p><a href="${escapeHtml(url)}">Unduh bukti donasi</a> (berlaku 7 hari).</p>`,
+      ...(job.channel === "EMAIL"
+        ? (await import("@/lib/payment-mail")).paymentMail(
+            "DONATION_FULFILLMENT",
+            donation,
+            origin,
+            url,
+          )
+        : {}),
       attachments:
         job.channel === "EMAIL"
           ? [
@@ -388,13 +480,17 @@ async function prepareMessage(
       WHERE i.order_id=${order.id} AND t.status='SOLD' AND t.is_demo=false ORDER BY t.id`,
     db()`SELECT 1 FROM stream_entitlements WHERE order_id=${order.id} AND active=true AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM stream_slots WHERE order_id=${order.id} AND NOT is_demo) LIMIT 1`,
   ]);
-  const accessJob=job.kind==="STREAM_ACCESS_RESEND"||job.kind==="STREAM_ACCESS";
-  if(accessJob&&(!stream.length||job.channel!=="EMAIL"))throw new Error("Stream entitlement unavailable");
-  if(job.kind==="TICKET_RESEND"&&!tickets.length)throw new Error("No allocated PDF");
-  const streamUrl = stream.length && job.kind!=="TICKET_RESEND" ? `${origin}/livestream` : "";
+  const accessJob =
+    job.kind === "STREAM_ACCESS_RESEND" || job.kind === "STREAM_ACCESS";
+  if (accessJob && (!stream.length || job.channel !== "EMAIL"))
+    throw new Error("Stream entitlement unavailable");
+  if (job.kind === "TICKET_RESEND" && !tickets.length)
+    throw new Error("No allocated PDF");
+  const streamUrl =
+    stream.length && job.kind !== "TICKET_RESEND" ? `${origin}/livestream` : "";
   const reference = String(order.id).slice(0, 8).toUpperCase();
   let streamCode = "";
-  if (streamUrl && job.channel === "EMAIL" && (accessJob||!tickets.length)) {
+  if (streamUrl && job.channel === "EMAIL" && (accessJob || !tickets.length)) {
     const row = await db().begin(async (tx) => {
       await tx`SELECT id FROM orders WHERE id=${order.id} FOR UPDATE`;
       await issueStreamAccessCode(tx, order.id);

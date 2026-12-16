@@ -21,6 +21,7 @@ for (const [id, pkg, file] of [
     "utf8",
   );
 for (const [id, file] of [
+  ["@/lib/giving", "lib/giving.ts"],
   ["@/lib/secondary-messages", "lib/secondary-messages.ts"],
   ["@/components/donation-form", "components/donation-form.tsx"],
   ["checkout", "components/checkout-cart.tsx"],
@@ -57,7 +58,7 @@ const bundle = `window.process={env:{NODE_ENV:'development'}};window.submissions
 const sources=${JSON.stringify(sources)}, cache={};
 function require(id){if(cache[id])return cache[id].exports;const m=cache[id]={exports:{}};new Function('require','module','exports',sources[id])(require,m,m.exports);return m.exports;}
 const React=require('react');const root=require('react-dom/client').createRoot(document.getElementById('root'));
-window.renderForm=(locale='en',tier,kind='donation')=>root.render(React.createElement(kind==='checkout'?require('checkout').CheckoutCart:require('@/components/donation-form').DonationForm,{locale,tier,idempotencyKey:crypto.randomUUID(),options:[{id:'11111111-1111-4111-8111-111111111111',name:'GOLD',mode:'VENUE',price:500000,available:10,active:true}]}));
+window.renderForm=(locale='en',tier,kind='donation')=>root.render(React.createElement(kind==='checkout'?require('checkout').CheckoutCart:require('@/components/donation-form').DonationForm,{locale,tier,giving:{min:1,max:10000000},idempotencyKey:crypto.randomUUID(),options:[{id:'11111111-1111-4111-8111-111111111111',name:'GOLD',mode:'VENUE',price:500000,available:10,active:true}]}));
 window.renderQris=()=>root.render(React.createElement(require('qris').QrisPayment,{locale:'en',amount:100000}));
 renderForm();`;
 const server = createServer((req, res) => {
@@ -131,6 +132,29 @@ try {
   assert.equal((await page.evaluate(() => submissions[2])).website, "");
   await page.evaluate(() => renderForm("id", undefined, "checkout"));
   assert.equal(await name.inputValue(), "Checkout Buyer");
+  await page.evaluate(() => renderForm("id", "persembahan-sukacita"));
+  const amount = page.getByLabel("Mau berkontribusi berapa?");
+  for (const bad of [
+    "0",
+    "-1",
+    "1.5",
+    "1e5",
+    "10000001",
+    "999999999999999999999",
+  ]) {
+    await amount.fill(bad);
+    assert.equal(await amount.evaluate((el) => el.checkValidity()), false);
+  }
+  await amount.fill("12345");
+  await page.getByText("Persembahan Sukacita · Rp12.345").waitFor();
+  await page.locator('#root button[type="submit"]').click();
+  await page.waitForFunction(() => submissions.length === 4);
+  const gift = await page.evaluate(() => submissions[3]);
+  assert.equal(gift.amount, "12345");
+  assert.equal(gift.tier, "persembahan-sukacita");
+  assert.equal(gift.locale, "id");
+  assert.equal(changed.locale, "en");
+  assert.equal(changed.tier, "Pilar Iman");
   await page.evaluate(() => renderQris());
   await page.getByRole("button", { name: "Copy amount" }).waitFor();
   await page.locator('input[type="file"]').setInputFiles({

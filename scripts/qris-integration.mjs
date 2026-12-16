@@ -170,7 +170,7 @@ try {
     0,
   );
   assert.doesNotMatch(
-    await stranger.locator("main").innerText(),
+    await stranger.locator("main:not(.loading-stage)").innerText(),
     /QRIS Test|test@example.test/,
   );
   async function submitProof() {
@@ -321,8 +321,8 @@ try {
     "Seed a donation campaign in the isolated test database first",
   );
   donationId = randomUUID();
-  await sql`INSERT INTO donations(id,campaign_id,idempotency_key,donor_name,donor_phone,donor_email,guest_token_hash,amount,status)
-    VALUES (${donationId},${campaign.id},${randomUUID()},'Test Donor','+6281200000000',NULL,${hash(donationToken)},100000,'PENDING')`;
+  await sql`INSERT INTO donations(id,campaign_id,idempotency_key,donor_name,donor_phone,donor_email,guest_token_hash,amount,status,program_slug,price_mode,contribution_tier)
+    VALUES (${donationId},${campaign.id},${randomUUID()},'Test Donor','+6281200000000',NULL,${hash(donationToken)},12345,'PENDING','persembahan-sukacita','CUSTOM_AMOUNT','Persembahan Sukacita')`;
   await guestContext.addCookies([
     { name: "sof_guest_donation", value: donationToken, url: base.origin },
   ]);
@@ -337,7 +337,7 @@ try {
   await finance.goto(
     base.origin + "/admin/transactions/" + donationId + "?kind=DONATION",
   );
-  await finance.locator("[name=receivedAmount]").fill("100000");
+  await finance.locator("[name=receivedAmount]").fill("12345");
   await finance.locator("[name=qrisReference]").fill("donation-" + tag);
   await finance
     .locator("[name=merchantPaidAt]")
@@ -350,8 +350,10 @@ try {
     .getByRole("button", { name: "Konfirmasi persetujuan", exact: true })
     .click();
   await guest.waitForSelector(".payment-status.success", { timeout: 45000 });
+  const receiptPdf = await guest.request.get(new URL(await guest.locator(".payment-status.success a[href*='/receipt']").getAttribute("href"),base).href);
+  assert.equal((await receiptPdf.body()).subarray(0,4).toString(),"%PDF");
   console.log(
-    "Donation without email, proof, merchant verification and automatic customer status refresh passed.",
+    "Rp12.345 donation receipt without email, proof, merchant verification and automatic customer status refresh passed.",
   );
 } finally {
   await browser?.close();

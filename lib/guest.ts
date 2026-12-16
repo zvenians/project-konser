@@ -1,4 +1,5 @@
 import "server-only";
+import {paymentMailGuestHash} from "@/lib/payment-mail-links";
 import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { db } from "@/lib/db";
@@ -32,6 +33,7 @@ export async function setGuestOrderToken(token: string) {
 
 export async function guestOrderTokenHash() {
   const token = (await cookies()).get("sof_guest_order")?.value;
+  if(token?.startsWith("mail."))return paymentMailGuestHash(token,"ORDER");
   return token ? tokenDigest(token) : null;
 }
 
@@ -47,6 +49,7 @@ export async function setGuestDonationToken(token: string) {
 
 export async function guestDonationTokenHash() {
   const token = (await cookies()).get("sof_guest_donation")?.value;
+  if(token?.startsWith("mail."))return paymentMailGuestHash(token,"DONATION");
   return token ? tokenDigest(token) : null;
 }
 

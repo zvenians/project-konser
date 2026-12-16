@@ -1,5 +1,6 @@
 export function paymentProofError(value: unknown, en: boolean) {
   const messages: Record<string, [string, string]> = {
+    REVIEW_REQUIRED: ["Bukti ditolak tiga kali. Hubungi panitia di 0823-7921-9493.","Three proofs were declined. Contact the organizer at +62 823 7921 9493."],
     INVALID_PROOF: ["Pilih JPG, PNG, atau WebP maksimal 4 MB.", "Choose a JPG, PNG, or WebP file up to 4 MB."],
     STORAGE_UNAVAILABLE: ["Unggah sementara tidak tersedia. Silakan coba lagi.", "Uploads are temporarily unavailable. Please try again."],
     PAYMENT_UNAVAILABLE: ["Status pembayaran berubah atau sudah kedaluwarsa. Muat ulang halaman.", "The payment status changed or expired. Reload this page."],

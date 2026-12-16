@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { processDeliveryJobs } from "@/lib/delivery-worker";
+import {
+  processDeliveryJobs,
+  schedulePaymentMail,
+} from "@/lib/delivery-worker";
 import { matchesWebhookSecret } from "@/lib/delivery-events";
 import { runEmailDiagnostic } from "@/lib/delivery-diagnostics";
 import { diagnosticInput } from "@/lib/diagnostic-policy";
@@ -9,19 +12,39 @@ export const maxDuration = 60;
 
 async function run(request: Request) {
   const secret = process.env.CRON_SECRET;
-  if (!matchesWebhookSecret(secret,request.headers.get("authorization")?.replace(/^Bearer /,"") || null))
+  if (
+    !matchesWebhookSecret(
+      secret,
+      request.headers.get("authorization")?.replace(/^Bearer /, "") || null,
+    )
+  )
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  if (request.method === "POST" && request.headers.get("content-type")?.includes("application/json")) {
+  if (
+    request.method === "POST" &&
+    request.headers.get("content-type")?.includes("application/json")
+  ) {
     const text = await request.text();
-    if (text.length > 1000) return NextResponse.json({ error: "payload too large" }, { status: 413 });
-    const parsed = diagnosticInput
-      .safeParse(await Promise.resolve().then(() => JSON.parse(text)).catch(() => null));
-    if (!parsed.success) return NextResponse.json({ error: "invalid diagnostic" }, { status: 400 });
+    if (text.length > 1000)
+      return NextResponse.json({ error: "payload too large" }, { status: 413 });
+    const parsed = diagnosticInput.safeParse(
+      await Promise.resolve()
+        .then(() => JSON.parse(text))
+        .catch(() => null),
+    );
+    if (!parsed.success)
+      return NextResponse.json(
+        { error: "invalid diagnostic" },
+        { status: 400 },
+      );
     return runEmailDiagnostic(parsed.data);
   }
-  const result=await processDeliveryJobs(60);
+  const remindersQueued = await schedulePaymentMail().catch(() => null);
+  const result = await processDeliveryJobs(60);
   await reconcileUatDeliveries();
-  return NextResponse.json(result);
+  return NextResponse.json(
+    { ...result, remindersQueued },
+    { status: remindersQueued === null ? 503 : 200 },
+  );
 }
 
 export const GET = run;

@@ -52,10 +52,16 @@ import {
   ticketAvailability,
   type TicketCatalogRow,
 } from "@/lib/ticket-availability";
-import {issueStreamAccessCode} from "@/lib/stream-access-codes";
+import { issueStreamAccessCode } from "@/lib/stream-access-codes";
 import { requireSalesReady } from "@/lib/production-readiness";
 import { reservePdfPool } from "@/lib/shared-inventory";
 
+import {
+  CUSTOM_SLUG,
+  CUSTOM_NAME,
+  parseGiving,
+  validAmount,
+} from "@/lib/giving";
 import { assertUatBuyerContact } from "@/lib/uat-contact";
 import { consumeRateLimit } from "@/lib/security-rate-limit";
 
@@ -329,7 +335,7 @@ export async function reserve(form: FormData) {
       throw new Error("Email wajib untuk pesanan livestream.");
     const total = cartTotal(prepared);
     const [order] =
-      await tx`INSERT INTO orders(user_id,idempotency_key,request_hash,total,expires_at,is_demo,buyer_name,buyer_phone,buyer_email,guest_token_hash) VALUES (NULL,${key},${requestHash},${total},now()+interval '24 hours',${demo},${buyer.name},${phone},${email},${tokenDigest(guestToken)}) RETURNING id`;
+      await tx`INSERT INTO orders(user_id,idempotency_key,request_hash,total,expires_at,is_demo,buyer_name,buyer_phone,buyer_email,guest_token_hash,locale) VALUES (NULL,${key},${requestHash},${total},now()+interval '24 hours',${demo},${buyer.name},${phone},${email},${tokenDigest(guestToken)},${form.get("locale") === "en" ? "en" : "id"}) RETURNING id`;
     createdOrderId = order.id;
     for (const item of prepared) {
       const [orderItem] =
@@ -346,6 +352,7 @@ export async function reserve(form: FormData) {
       await tx`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${allocation.ticketId},${allocation.itemId})`;
     }
   });
+  dispatchPaymentMail({ orderId: createdOrderId });
   await setGuestOrderToken(guestToken);
   redirect(
     `/orders/${createdOrderId}?access=${encodeURIComponent(guestToken)}`,
@@ -458,6 +465,22 @@ async function paymentProof(form: FormData) {
   }
 }
 
+// Jobs are committed with the transaction. The cron recovers interrupted dispatch.
+function dispatchPaymentMail(
+  scope: { orderId: string } | { donationId: string },
+) {
+  if (
+    process.env.REAL_TRANSACTIONS_ENABLED !== "true" ||
+    process.env.UAT_MODE === "true"
+  )
+    return;
+  after(async () => {
+    await processDeliveryJobs(3, scope).catch(() =>
+      console.error("Pending payment mail will retry from outbox"),
+    );
+  });
+}
+
 async function proofWithFeedback(
   source: "orders" | "donations",
   form: FormData,
@@ -473,9 +496,12 @@ async function proofWithFeedback(
     if (!id.success) redirect("/");
     const code =
       error instanceof Error &&
-      ["INVALID_PROOF", "STORAGE_UNAVAILABLE", "PAYMENT_UNAVAILABLE"].includes(
-        error.message,
-      )
+      [
+        "INVALID_PROOF",
+        "STORAGE_UNAVAILABLE",
+        "PAYMENT_UNAVAILABLE",
+        "REVIEW_REQUIRED",
+      ].includes(error.message)
         ? error.message
         : "REQUEST_FAILED";
     const token =
@@ -532,6 +558,7 @@ export async function submitPaymentProof(form: FormData) {
     );
     throw error;
   }
+  dispatchPaymentMail({ orderId });
   redirect(
     `/orders/${orderId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`,
   );
@@ -576,6 +603,7 @@ export async function submitDonationProof(form: FormData) {
     );
     throw error;
   }
+  dispatchPaymentMail({ donationId });
   redirect(
     `/donations/${donationId}?submitted=1${accessToken ? `&access=${encodeURIComponent(accessToken)}` : ""}`,
   );
@@ -585,12 +613,9 @@ export async function submitDemoDonation(form: FormData) {
   requireDemoMode();
   const user = await currentUser();
   if (user && !user.is_demo) throw new Error("Akun ini bukan akun demo.");
-  const amount = z.coerce
-    .number()
-    .int()
-    .min(10000)
-    .max(100000000)
-    .parse(form.get("amount"));
+  const raw = form.get("amount");
+  if (!validAmount(raw)) throw new Error("INVALID_AMOUNT");
+  const amount = Number(raw);
   const name = z.string().trim().min(2).max(100).parse(form.get("name"));
   const key = z.uuid().parse(form.get("idempotencyKey"));
   const tier = z
@@ -600,19 +625,29 @@ export async function submitDemoDonation(form: FormData) {
     .max(100)
     .optional()
     .parse(form.get("tier") || undefined);
-  const officialTier = tier
-    ? contributionTiers.find(
-        (item) => item.name === tier && item.price === amount,
-      )
-    : undefined;
-  if (tier && !officialTier) throw new Error("Paket kontribusi tidak valid.");
+  const custom = tier === CUSTOM_SLUG || !tier;
+  if (
+    !custom &&
+    !contributionTiers.some(
+      (item) => item.name === tier && item.price === amount,
+    )
+  )
+    throw new Error("Paket kontribusi tidak valid.");
+  const program = custom ? CUSTOM_NAME : tier;
+  const slug = custom
+    ? CUSTOM_SLUG
+    : program.toLowerCase().replaceAll(" ", "-");
+  if (custom) await checkGivingLimits(db(), amount);
+  const token = newGuestToken();
   const reference = `DEMO-DONATION-${key}`;
   const [campaign] =
     await db()`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
   const [donation] =
-    await db()`INSERT INTO donations(campaign_id,user_id,donor_name,amount,contribution_tier,payment_reference,bank_reference,anonymous,status,verified_at,is_demo)
-    VALUES (${campaign.id},${user?.id ?? null},${name},${amount},${tier ?? null},${reference},${`SIMULATED-${key}`},${form.get("anonymous") === "on"},'VERIFIED',now(),true)
-    ON CONFLICT(payment_reference) DO UPDATE SET payment_reference=excluded.payment_reference RETURNING id`;
+    await db()`INSERT INTO donations(guest_token_hash,campaign_id,user_id,donor_name,amount,contribution_tier,program_slug,price_mode,payment_reference,bank_reference,anonymous,status,verified_at,is_demo)
+    VALUES (${tokenDigest(token)},${campaign.id},${user?.id ?? null},${name},${amount},${program},${slug},${custom ? "CUSTOM_AMOUNT" : "FIXED_AMOUNT"},${reference},${`SIMULATED-${key}`},${form.get("anonymous") === "on"},'VERIFIED',now(),true)
+    ON CONFLICT(payment_reference) DO NOTHING RETURNING id`;
+  if (!donation) throw new Error("REQUEST_CONFLICT");
+  await setGuestDonationToken(token);
   redirect(`/donations/${donation.id}?demo=1`);
 }
 
@@ -722,18 +757,24 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       await tx`UPDATE ticket_inventory SET status='SOLD' WHERE id IN ${tx(locked.map((ticket) => ticket.ticket_id))}`;
     await tx`UPDATE orders SET status='CONFIRMED',paid_at=${payment.paidAt},payment_reference=${payment.bankReference} WHERE id=${id}`;
     await tx`UPDATE stream_entitlements SET active=true WHERE order_id=${id} AND revoked_at IS NULL`;
-    const streaming = items.some(item=>item.mode==="LIVESTREAM");
-    if(streaming && order.buyer_email){
-       // The outbox can retry code preparation independently of the paid order.
-       await tx.savepoint(async sub=>issueStreamAccessCode(sub as unknown as typeof tx,id)).catch(()=>console.warn("Stream code preparation deferred to email worker"));
-       await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},'EMAIL','STREAM_ACCESS',${order.buyer_email}) ON CONFLICT DO NOTHING`;
+    const streaming = items.some((item) => item.mode === "LIVESTREAM");
+    if (streaming && order.buyer_email) {
+      // The outbox can retry code preparation independently of the paid order.
+      await tx
+        .savepoint(async (sub) =>
+          issueStreamAccessCode(sub as unknown as typeof tx, id),
+        )
+        .catch(() =>
+          console.warn("Stream code preparation deferred to email worker"),
+        );
+      await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},'EMAIL','STREAM_ACCESS',${order.buyer_email}) ON CONFLICT DO NOTHING`;
     }
     await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${id},${admin.id},'PAYMENT_REVIEW','CONFIRMED')`;
     for (const [channel, recipient] of [
       ["WHATSAPP", order.buyer_phone],
       ["EMAIL", order.buyer_email],
     ]) {
-      if (recipient && (channel==='WHATSAPP'||!streaming||locked.length))
+      if (recipient && (channel === "WHATSAPP" || !streaming || locked.length))
         await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},${channel},'ORDER_FULFILLMENT',${recipient}) ON CONFLICT(order_id,channel,kind,recipient) DO NOTHING`;
     }
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
@@ -799,6 +840,7 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
     await enqueueDonationDelivery(tx, id);
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
   });
+  if (!payment) dispatchPaymentMail({ donationId: id });
   if (payment)
     after(async () => {
       await processDeliveryJobs(3, { donationId: id }).catch(() =>
@@ -835,7 +877,7 @@ export async function reviewQrisPayment(_previous: string, form: FormData) {
       ].includes(String(error.constraint_name))
     )
       return "DUPLICATE_REFERENCE";
-    console.error("finance.review_uncertain",source,decision);
+    console.error("finance.review_uncertain", source, decision);
     return "REVIEW_UNCERTAIN";
   }
   const filter = String(form.get("returnFilters") ?? "").slice(0, 800);
@@ -847,13 +889,21 @@ export async function reviewQrisPayment(_previous: string, form: FormData) {
   );
 }
 
+async function checkGivingLimits(
+  sql: import("postgres").TransactionSql | import("postgres").Sql,
+  amount: number,
+) {
+  const [setting] =
+    await sql`SELECT value FROM site_settings WHERE key='giving' FOR SHARE`;
+  const config = parseGiving(setting?.value);
+  if (!config.custom || !validAmount(amount, config.min, config.max))
+    throw new Error("INVALID_AMOUNT");
+}
 export async function submitDonation(form: FormData) {
-  const amount = z.coerce
-    .number()
-    .int()
-    .min(10000)
-    .max(100000000)
-    .parse(form.get("amount"));
+  if (demoModeEnabled()) throw new Error("DEMO_ONLY");
+  const raw = form.get("amount");
+  if (!validAmount(raw)) throw new Error("INVALID_AMOUNT");
+  const amount = Number(raw);
   const name = z.string().trim().min(2).max(100).parse(form.get("name"));
   const phone = normalizePhone(
     z.string().trim().min(8).max(30).parse(form.get("phone")),
@@ -872,12 +922,18 @@ export async function submitDonation(form: FormData) {
     .max(100)
     .optional()
     .parse(form.get("tier") || undefined);
-  const officialTier = tier
-    ? contributionTiers.find(
-        (item) => item.name === tier && item.price === amount,
-      )
-    : undefined;
-  if (tier && !officialTier) throw new Error("Paket kontribusi tidak valid.");
+  const custom = tier === CUSTOM_SLUG || !tier;
+  if (
+    !custom &&
+    !contributionTiers.some(
+      (item) => item.name === tier && item.price === amount,
+    )
+  )
+    throw new Error("Paket kontribusi tidak valid.");
+  const program = custom ? CUSTOM_NAME : tier;
+  const slug = custom
+    ? CUSTOM_SLUG
+    : program.toLowerCase().replaceAll(" ", "-");
   const guestToken = form.get("recoveryToken")
     ? z
         .string()
@@ -927,14 +983,16 @@ export async function submitDonation(form: FormData) {
         throw new Error("REQUEST_CONFLICT");
       return previous;
     }
+    if (custom) await checkGivingLimits(tx, amount);
     await tx`SELECT pg_advisory_xact_lock(hashtext(${"donation-buyer:" + phone}))`;
     const [active] =
       await tx`SELECT count(*)::int AS total FROM donations WHERE donor_phone=${phone} AND is_demo=false AND status IN ('PENDING','REJECTED') AND expires_at>now()`;
     if (active.total >= 3) throw new Error("ACTIVE_RESERVATION_LIMIT");
     const [row] =
-      await tx`INSERT INTO donations(campaign_id,idempotency_key,request_hash,donor_name,donor_phone,donor_email,guest_token_hash,amount,contribution_tier,anonymous) VALUES (${campaign.id},${key},${requestHash},${name},${phone},${email?.toLowerCase() ?? null},${tokenDigest(guestToken)},${amount},${tier ?? null},${form.get("anonymous") === "on"}) RETURNING id`;
+      await tx`INSERT INTO donations(campaign_id,idempotency_key,request_hash,donor_name,donor_phone,donor_email,guest_token_hash,amount,contribution_tier,program_slug,price_mode,locale,anonymous) VALUES (${campaign.id},${key},${requestHash},${name},${phone},${email?.toLowerCase() ?? null},${tokenDigest(guestToken)},${amount},${program},${slug},${custom ? "CUSTOM_AMOUNT" : "FIXED_AMOUNT"},${form.get("locale") === "en" ? "en" : "id"},${form.get("anonymous") === "on"}) RETURNING id`;
     return row;
   });
+  dispatchPaymentMail({ donationId: donation.id });
   await setGuestDonationToken(guestToken);
   redirect(
     `/donations/${donation.id}?access=${encodeURIComponent(guestToken)}`,

@@ -1,0 +1,78 @@
+.giving .gift,
+.giving > details {
+  padding: 1rem;
+  background: var(--ops-surface);
+  border: 1px solid var(--ops-line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.giving .gift header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  justify-content: space-between;
+}
+.giving summary,
+.giving .gift a {
+  cursor: pointer;
+  line-height: 1.6;
+  font-weight: 600;
+  padding: 0.6rem 0;
+}
+.giving .gift a {
+  display: inline-block;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+.giving .gift [data-status="VERIFIED"] {
+  color: #126644;
+}
+.giving .gift [data-status="PENDING"] {
+  color: #805500;
+}
+.giving .gift :is([data-status="REJECTED"], [data-status="EXPIRED"]) {
+  color: #a72a31;
+}
+.giving-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+  border: 0;
+  min-width: 0;
+  padding: 1rem 0;
+  margin: 0;
+  align-items: end;
+}
+.giving-form p {
+  grid-column: 1/-1;
+  margin: 0;
+}
+.giving-form label {
+  min-width: 0;
+}
+.giving-form label:has([type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+}
+.giving-form input[type="checkbox"] {
+  width: 1.2rem;
+  height: 1.2rem;
+  min-height: 0;
+}
+.giving-form :is(select, textarea, input:not([type="checkbox"])) {
+  width: 100%;
+  min-width: 0;
+  margin-top: 0.3rem;
+  min-height: 44px;
+  padding: 0.6rem;
+  border: 1px solid #969696;
+  border-radius: 0.4rem;
+  background: white;
+  color: var(--ops-text);
+}
+.giving-form textarea {
+  min-height: 7rem;
+}

@@ -28,8 +28,7 @@ export function QrisPayment({
   }, [copied]);
   useEffect(() => {
     // Enhance the existing server-rendered proof form without replacing its action.
-    const input = root.current
-      ?.closest("main")
+    const input = (root.current?.closest("dialog") ?? root.current?.closest("main"))
       ?.querySelector<HTMLInputElement>('input[type="file"][name="proof"]');
     if (!input) return;
     let url = "";

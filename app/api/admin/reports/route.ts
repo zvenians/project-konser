@@ -1,3 +1,8 @@
+import {
+  channel,
+  donationDetails,
+  financialSummary,
+} from "@/app/admin/reports/ledger";
 import { NextResponse } from "next/server";
 import { requireFinance } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -19,10 +24,23 @@ export async function GET(request: Request) {
   try {
     await requireFinance();
     const demo = demoModeEnabled();
-    const kind = new URL(request.url).searchParams.get("kind");
+    const params = new URL(request.url).searchParams;
+    const kind = params.get("kind");
     let headers: string[];
     let rows: Record<string, unknown>[];
-    if (kind === "orders") {
+    if (kind === "summary") {
+      headers = [
+        "channel",
+        "actual",
+        "pending",
+        "refunded",
+        "excluded",
+        "unmatched",
+        "anonymous",
+        "donors",
+      ];
+      rows = await financialSummary(demo);
+    } else if (kind === "orders") {
       headers = [
         "id",
         "created_at",
@@ -86,9 +104,30 @@ export async function GET(request: Request) {
         "payment_reference",
         "qris_reference",
         "merchant_paid_at",
+        "source",
+        "channel",
+        "price_mode",
+        "program_slug",
+        "event_id",
+        "event_title",
+        "received",
+        "reconciled",
+        "verified_at",
+        "submission_status",
+        "submitted_at",
+        "reviewed_at",
+        "reviewer",
+        "publish",
+        "moderated",
+        "excluded_at",
+        "audit_history",
       ];
-      rows =
-        await db()`SELECT d.id,d.created_at,d.donor_name,d.donor_phone,d.donor_email,d.anonymous,d.status,d.amount,d.contribution_tier,d.payment_reference,coalesce(br.bank_reference,d.bank_reference) AS qris_reference,br.merchant_paid_at FROM donations d LEFT JOIN bank_receipts br ON br.source_type='DONATION' AND br.source_id=d.id WHERE d.is_demo=${demo} ORDER BY d.created_at DESC`;
+      rows = await donationDetails(
+        demo,
+        channel(params.get("source")),
+        (params.get("q") ?? "").slice(0, 120).trim(),
+        (params.get("history") ?? "").slice(0, 36),
+      );
     } else
       return NextResponse.json(
         { error: "Jenis laporan tidak dikenal." },

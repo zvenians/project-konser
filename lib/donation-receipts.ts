@@ -15,11 +15,23 @@ export type DonationReceipt = {
   id: string;
   amount: string | number;
   verified_at: Date;
+  contribution_tier?: string | null;
+  locale?: "en" | "id";
 };
 
 export async function renderDonationReceipt(donation: DonationReceipt) {
+  // Older delivery callers only select the amount and verification date.
+  const details =
+    donation.contribution_tier === undefined
+      ? (
+          await db()`SELECT contribution_tier,locale FROM donations WHERE id=${donation.id}
+        AND status='VERIFIED' AND is_demo=false`
+        )[0]
+      : donation;
+  const en = details?.locale === "en";
+  const title = en ? "Contribution receipt" : "Bukti kontribusi";
   const pdf = await PDFDocument.create();
-  pdf.setTitle("Bukti donasi | Symphony of Faith");
+  pdf.setTitle(title + " | Symphony of Faith");
   pdf.setCreationDate(donation.verified_at);
   pdf.setModificationDate(donation.verified_at);
   const page = pdf.addPage([595, 420]);
@@ -34,7 +46,7 @@ export async function renderDonationReceipt(donation: DonationReceipt) {
     font: bold,
     color: rgb(1, 1, 1),
   });
-  page.drawText("Bukti donasi", {
+  page.drawText(title, {
     x: 38,
     y: 311,
     size: 32,
@@ -42,18 +54,23 @@ export async function renderDonationReceipt(donation: DonationReceipt) {
     color: ink,
   });
   const rows = [
-    ["Nomor donasi", donation.id.toUpperCase()],
+    [en ? "Donation number" : "Nomor donasi", donation.id.toUpperCase()],
     [
-      "Jumlah terverifikasi",
+      "Program",
+      details?.contribution_tier ||
+        (en ? "General contribution" : "Kontribusi umum"),
+    ],
+    [
+      en ? "Verified amount" : "Jumlah terverifikasi",
       `Rp${Number(donation.amount).toLocaleString("id-ID")}`,
     ],
     [
-      "Waktu verifikasi",
-      `${donation.verified_at.toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })} WIB`,
+      en ? "Verified on" : "Waktu verifikasi",
+      `${donation.verified_at.toLocaleString(en ? "en-GB" : "id-ID", { timeZone: "Asia/Jakarta" })} WIB`,
     ],
   ];
   for (const [index, [label, value]] of rows.entries()) {
-    const y = 258 - index * 44;
+    const y = 266 - index * 36;
     page.drawText(label, { x: 38, y, size: 11, font: regular, color: ink });
     page.drawText(value, { x: 187, y, size: 12, font: bold, color: ink });
   }
@@ -64,7 +81,9 @@ export async function renderDonationReceipt(donation: DonationReceipt) {
     color: rgb(0.77, 0.78, 0.73),
   });
   page.drawText(
-    "Donasi telah diverifikasi oleh panitia. Dokumen ini bukan tiket.",
+    en
+      ? "Verified by the committee. This receipt grants no concert or livestream access."
+      : "Diverifikasi panitia. Bukti ini bukan tiket dan tidak memberikan akses livestream.",
     {
       x: 38,
       y: 104,

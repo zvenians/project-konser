@@ -90,7 +90,16 @@ export async function productionReadiness(
 export async function requireSalesReady(
   mode: SaleMode,
   sql?: Sql | TransactionSql,
+  channel?: "LIVE_DONATION",
 ) {
-  if (!(await productionReadiness(mode, "sales", sql)).ready)
+  const { missing } = await productionReadiness(mode, "sales", sql);
+  const emailOnly = mode === "DONATION" && channel === "LIVE_DONATION";
+  if (
+    missing.some(
+      (key) =>
+        !emailOnly ||
+        !["whatsapp_configuration", "whatsapp_fulfillment"].includes(key),
+    )
+  )
     throw new Error("SALES_NOT_READY");
 }

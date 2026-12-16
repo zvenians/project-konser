@@ -15,6 +15,10 @@ const safe = Object.fromEntries(
 );
 const env = {
   ...safe,
+  SOF_SHOTS: process.env.SOF_SHOTS ?? "",
+  ...(process.env.RECOVERY_TEST_MODULE
+    ? { RECOVERY_TEST_MODULE: process.env.RECOVERY_TEST_MODULE }
+    : {}),
   ...testR2,
   DB_TARGET: "development",
   NODE_ENV: "test",
@@ -66,6 +70,10 @@ try {
       "app",
       "lib",
       "components/stream-viewing-room.tsx",
+      "components/live-giving.tsx",
+      "components/payment-help.tsx",
+      "components/donation-form.tsx",
+      "components/reservation-countdown.tsx",
       "components/stream-sign-in.tsx",
       "components/recovered-link.tsx",
       "components/readiness-alert.tsx",
@@ -87,6 +95,11 @@ try {
     "stream-login",
   ])
     await run(["tests/" + test + "-db.mjs"]);
+  await run([
+    "--experimental-strip-types",
+    "--test",
+    "tests/live-giving-db.mjs",
+  ]);
   await run(["tests/uat-relay-integration.mjs"]);
   for (const test of ["delivery", "delivery-hardening"])
     await run(["scripts/" + test + "-integration.mjs"], {

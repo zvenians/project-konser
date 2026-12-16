@@ -42,9 +42,23 @@ try{
   for(let i=0;i<2;i++)await assert.rejects(reserve(form(randomUUID(),randomBytes(32).toString('base64url'))),redirected);
   await assert.rejects(reserve(form(randomUUID(),randomBytes(32).toString('base64url'))),/ACTIVE_RESERVATION_LIMIT/);
   const donation=new FormData();for(const[k,v]of Object.entries({name:'Isolated Donation',phone,email:'',amount:'100000',idempotencyKey:randomUUID(),recoveryToken:randomBytes(32).toString('base64url')}))donation.set(k,v);
+  donation.set("amount","12345");
+  donation.set("tier","Pilar Iman");
+  await assert.rejects(submitDonation(donation), /Paket kontribusi/);
+  donation.set("tier","persembahan-sukacita");
+  for (const invalid of ["0","-2","1.5","1e6","10000001","9007199254740993"]) {
+    donation.set("amount",invalid);
+    await assert.rejects(submitDonation(donation),/INVALID_AMOUNT/);
+  }
+  donation.set("amount","12345");
   const donations=await Promise.allSettled([submitDonation(donation),submitDonation(donation)]);
   assert.ok(donations.every(row=>row.status==='rejected'&&redirected(row.reason)));
   assert.equal((await sql`SELECT count(*)::int AS n FROM donations WHERE donor_phone=${phone}`)[0].n,1);
+  const [custom]=await sql`SELECT amount,price_mode,contribution_tier,source FROM donations WHERE donor_phone=${phone}`;
+  assert.equal(Number(custom.amount),12345);
+  assert.equal(custom.contribution_tier,"Persembahan Sukacita");
+  assert.equal(custom.price_mode,"CUSTOM_AMOUNT");
+  assert.equal(custom.source,"PUBLIC");
   console.log('Checkout gate denied closed sales; duplicate concurrent checkout/donation created one record; valid retry recovered after gate closed; foreign token rejected; fourth active reservation blocked.');
 }finally{
   const orders=await sql`SELECT id FROM orders WHERE buyer_phone=${phone}`;const list=orders.map(row=>row.id);

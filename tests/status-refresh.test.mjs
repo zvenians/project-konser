@@ -24,7 +24,11 @@ async function render(
   locale = "en",
 ) {
   const queries = [];
+  let expiryCalls = 0;
   const imports = {
+    "@/lib/orders": { expireReservations: async () => { expiryCalls++; return 0; } },
+    "@/lib/production-readiness": { productionReadiness: async () => ({ ready: true }) },
+    "@/lib/ticket-availability": { ticketAvailability: () => ({ active: true, available: 1 }) },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "next/link": { default: "a" },
     "next/navigation": {
@@ -64,13 +68,21 @@ async function render(
               total: 100,
               amount: 100,
               expired,
+              server_now: new Date(),
+              rejections: 0,
               expires_at: new Date(),
             },
           ];
+        if (sql.includes("FROM payment_exceptions p LEFT JOIN payment_help_requests")) return [];
+        if (sql.includes("FROM ticket_classes c WHERE c.id IN"))
+          return [{ id, event_id: id, mode: "VENUE", price: 100, name: "Gold", max_per_order: 1 }];
+        if (sql.includes("FROM ticket_inventory")) return tickets;
         if (sql.includes("FROM order_items"))
           return [
             {
               mode: "VENUE",
+              class_id: id,
+              purchased_event: id,
               pdf_units_per_unit: 1,
               name: "Gold",
               quantity: 1,
@@ -78,7 +90,6 @@ async function render(
             },
           ];
         if (sql.includes("FROM delivery_jobs")) return deliveries;
-        if (sql.includes("FROM ticket_inventory")) return tickets;
         if (sql.includes("FROM payment_submissions"))
           return submission ? [submission] : [];
         throw Error(sql);
@@ -105,6 +116,7 @@ async function render(
   );
   return {
     queries,
+    get expiryCalls() { return expiryCalls; },
     tree: nodes(
       await loaded.exports.default({
         params: Promise.resolve({ id }),
@@ -121,6 +133,7 @@ for (const kind of ["orders", "donations"]) {
       status: "SUBMITTED",
     });
     assert.equal(review.tree.filter((n) => n.type === StatusRefresh).length, 1);
+    assert.equal(review.expiryCalls, 0);
     assert.equal(
       review.tree.some((n) => n.type === "form"),
       false,
@@ -140,6 +153,7 @@ for (const kind of ["orders", "donations"]) {
         { status: "REJECTED" },
         ["EXPIRED", "REFUNDED"].includes(status),
       );
+      assert.equal(f.expiryCalls, Number(kind === "orders" && status === "EXPIRED"));
       assert.equal(
         f.tree.some((n) => n.type === StatusRefresh),
         false,

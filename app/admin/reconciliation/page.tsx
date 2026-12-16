@@ -1,4 +1,8 @@
-import {RecoveredLink} from "@/components/recovered-link";
+import { VerifiedLink } from "./verified-link";
+import { Reservations, OrderSnapshot, wib } from "./reservations";
+import { expireReservations } from "@/lib/orders";
+import { formatRupiah } from "@/lib/locale-format";
+import { RecoveredLink } from "@/components/recovered-link";
 import Link from "next/link";
 import { staffPage } from "@/lib/admin-access";
 import { getLocale } from "@/lib/i18n";
@@ -6,6 +10,8 @@ import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 import {
   correctReceipt,
+  reviewRefund,
+  recordAlternative,
   reopenLatePayment,
   recordPaymentException,
   resolvePaymentException,
@@ -30,6 +36,7 @@ export default async function Reconciliation({
     ? Number(query.page)
     : 1;
   const demo = demoModeEnabled();
+  await expireReservations();
   const receipts = admin
     ? await db()`SELECT b.bank_reference,b.source_id,b.amount,b.source_type FROM bank_receipts b
  WHERE (b.bank_reference ILIKE ${"%" + q + "%"} OR b.source_id::text ILIKE ${"%" + q + "%"})
@@ -73,7 +80,7 @@ export default async function Reconciliation({
     </>
   );
   const rows =
-    await db()`SELECT p.*,u.name AS actor,CASE WHEN p.source_type='ORDER' THEN (SELECT status FROM orders WHERE id=p.source_id) ELSE (SELECT status FROM donations WHERE id=p.source_id) END AS payment_state FROM payment_exceptions p LEFT JOIN users u ON u.id=p.created_by WHERE p.status=${status} AND (p.reason ILIKE ${"%" + q + "%"} OR p.source_id::text ILIKE ${"%" + q + "%"})
+    await db()`SELECT p.*,h.id AS help_id,h.reference,h.merchant_paid_at AS reported_time,h.merchant_paid_at<=o.original_deadline AS on_time,u.name AS actor,staff.name AS recovery_actor,CASE WHEN p.source_type='ORDER' THEN (SELECT status FROM orders WHERE id=p.source_id) ELSE (SELECT status FROM donations WHERE id=p.source_id) END AS payment_state FROM payment_exceptions p LEFT JOIN payment_help_requests h ON h.case_id=p.id LEFT JOIN orders o ON o.id=p.source_id AND p.source_type='ORDER' LEFT JOIN users staff ON staff.id=p.reopened_by LEFT JOIN users u ON u.id=p.created_by WHERE p.status=${status} AND (h.reference ILIKE ${"%" + q + "%"} OR p.reason ILIKE ${"%" + q + "%"} OR p.source_id::text ILIKE ${"%" + q + "%"})
     AND ((p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders o WHERE o.id=p.source_id AND o.is_demo=${demo})) OR(p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations d WHERE d.id=p.source_id AND d.is_demo=${demo}))) ORDER BY p.created_at DESC,p.id LIMIT 26 OFFSET ${(page - 1) * 25}`;
   const stale =
     await db()`SELECT o.id,o.buyer_name,p.submitted_at,extract(epoch FROM now()-p.submitted_at)/3600 AS hours FROM orders o CROSS JOIN LATERAL(SELECT max(submitted_at) AS submitted_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=o.id) p WHERE o.status='PAYMENT_REVIEW' AND o.is_demo=${demo} AND p.submitted_at<now()-interval '24 hours' ORDER BY p.submitted_at LIMIT 25`;
@@ -97,6 +104,7 @@ export default async function Reconciliation({
       {query.result && Object.hasOwn(notices, query.result) && (
         <p role="status">{notices[query.result]}</p>
       )}
+      <Reservations en={en} />
       <form method="get" className="panel">
         <label>
           {en ? "Search case / audit" : "Cari kasus / audit"}
@@ -135,7 +143,9 @@ export default async function Reconciliation({
                 <input type="hidden" name="id" value={r.source_id} />
                 <input type="hidden" name="previous" value={r.bank_reference} />
                 <label>
-                  {en ? "Correct QRIS number" : "Nomor referensi transaksi QRIS yang benar"}
+                  {en
+                    ? "Correct QRIS number"
+                    : "Nomor referensi transaksi QRIS yang benar"}
                   <input name="reference" required maxLength={100} />
                 </label>
                 <label>
@@ -148,7 +158,12 @@ export default async function Reconciliation({
                   />
                 </label>
                 {evidence}
-                <label><input type="checkbox" name="legacyConfirmed"/>{en?"For old receipts without an upload, I matched the amount and time with the merchant.":"Untuk transaksi lama tanpa unggahan, saya sudah mencocokkan nominal dan waktu dengan riwayat merchant."}</label>
+                <label>
+                  <input type="checkbox" name="legacyConfirmed" />
+                  {en
+                    ? "For old receipts without an upload, I matched the amount and time with the merchant."
+                    : "Untuk transaksi lama tanpa unggahan, saya sudah mencocokkan nominal dan waktu dengan riwayat merchant."}
+                </label>
                 <button>{en ? "Save correction" : "Simpan perbaikan"}</button>
               </form>
             </details>
@@ -203,16 +218,140 @@ export default async function Reconciliation({
         {!rows.length && (
           <p>{en ? "No matching cases." : "Tidak ada kasus yang sesuai."}</p>
         )}
-        {rows.slice(0,25).map((row) => (
+        {rows.slice(0, 25).map((row) => (
           <details key={row.id}>
             <summary>
+              {row.refund_review_at
+                ? en
+                  ? "Refund review"
+                  : "Peninjauan refund"
+                : row.stock_failed_at && !row.reopened_at
+                  ? en
+                    ? "Stock unavailable"
+                    : "Stok tidak tersedia"
+                  : row.help_id
+                    ? row.on_time
+                      ? en
+                        ? "Late upload"
+                        : "Terlambat unggah"
+                      : en
+                        ? "Late payment"
+                        : "Terlambat bayar"
+                    : null}{" "}
               {kinds[row.kind as keyof typeof kinds]} · {row.source_id} ·{" "}
-              {row.status==="RESOLVED"?(en?"Resolved":"Selesai"):row.payment_state==="PAYMENT_REVIEW"?(en?"Review proof":"Periksa bukti"):row.reopened_at&&row.payment_state==="PENDING"?(en?"Reservation restored":"Reservasi dipulihkan"):(en?"Open":"Belum selesai")}
+              {row.status === "RESOLVED"
+                ? en
+                  ? "Resolved"
+                  : "Selesai"
+                : row.payment_state === "PAYMENT_REVIEW"
+                  ? en
+                    ? "Review proof"
+                    : "Periksa bukti"
+                  : row.reopened_at && row.payment_state === "PENDING"
+                    ? en
+                      ? "Reservation restored"
+                      : "Reservasi dipulihkan"
+                    : en
+                      ? "Open"
+                      : "Belum selesai"}
             </summary>
             <p>{row.reason}</p>
-            {admin&&row.reopened_at&&row.status==="OPEN"&&<RecoveredLink en={en} id={row.id}/>}
             <p>
-              {row.actor} ·{" "}
+              {en ? "Expected / reported" : "Tagihan / dilaporkan"} ·{" "}
+              {formatRupiah(Number(row.expected_amount))} /{" "}
+              {formatRupiah(Number(row.received_amount))}
+            </p>
+            {row.source_type === "ORDER" && (
+              <OrderSnapshot id={row.source_id} en={en} />
+            )}
+            {row.help_id && (
+              <p>
+                {en ? "Buyer report" : "Laporan pembeli"} · {row.reference} ·{" "}
+                {wib(row.reported_time, en)} ·{" "}
+                <a
+                  href={"/admin/reconciliation/proof/" + row.help_id}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {en ? "Private proof" : "Bukti pribadi"}
+                </a>
+              </p>
+            )}
+            {row.recovery_reference && (
+              <p>
+                {row.recovery_actor} · {row.recovery_reference} ·{" "}
+                {wib(row.merchant_paid_at, en)} ·{" "}
+                {en ? "Recovery deadline" : "Batas pemulihan"}{" "}
+                {wib(row.recovery_deadline, en)}
+              </p>
+            )}
+            {admin &&
+              row.kind === "LATE" &&
+              row.status === "OPEN" &&
+              (row.source_type === "ORDER" ? (
+                <VerifiedLink en={en} id={row.id} />
+              ) : (
+                row.reopened_at && <RecoveredLink en={en} id={row.id} />
+              ))}
+            {row.alternative_note && <p>{row.alternative_note}</p>}
+            {row.status === "OPEN" &&
+              row.payment_state === "EXPIRED" &&
+              row.stock_failed_at &&
+              !row.reopened_at &&
+              !row.refund_review_at && (
+                <form action={recordAlternative}>
+                  <input type="hidden" name="id" value={row.id} />
+                  <label>
+                    {en
+                      ? "Alternative category and buyer consent reference"
+                      : "Kategori alternatif dan referensi persetujuan pembeli"}
+                    <textarea
+                      required
+                      name="agreement"
+                      minLength={20}
+                      maxLength={800}
+                    />
+                  </label>
+                  <label>
+                    {en
+                      ? "Agreed price difference (IDR)"
+                      : "Selisih harga yang disepakati (Rp)"}
+                    <input name="difference" type="number" required />
+                  </label>
+                  <label>
+                    <input required type="checkbox" name="consent" />
+                    {en
+                      ? "Buyer agreed. Recording consent leaves the original tickets and payment unchanged."
+                      : "Pembeli setuju. Pencatatan ini tidak mengubah tiket dan pembayaran asli."}
+                  </label>
+                  <button>{en ? "Record consent" : "Catat persetujuan"}</button>
+                </form>
+              )}
+            {row.payment_state === "EXPIRED" &&
+              row.source_type === "ORDER" &&
+              row.status === "OPEN" &&
+              !row.refund_review_at && (
+                <form action={reviewRefund}>
+                  <input name="id" type="hidden" value={row.id} />
+                  <label>
+                    {en
+                      ? "Record buyer discussion, consent and any price difference."
+                      : "Catat diskusi, persetujuan pembeli dan selisih harga."}
+                    <textarea
+                      required
+                      name="reason"
+                      minLength={12}
+                      maxLength={500}
+                    />
+                  </label>
+                  <button>
+                    {en ? "Request refund review" : "Ajukan peninjauan refund"}
+                  </button>
+                </form>
+              )}
+
+            <p>
+              {row.actor ?? (en ? "Buyer" : "Pembeli")} ·{" "}
               {new Date(row.created_at).toLocaleString(en ? "en-GB" : "id-ID", {
                 timeZone: "Asia/Jakarta",
               })}{" "}
@@ -221,9 +360,42 @@ export default async function Reconciliation({
             {admin &&
               row.status === "OPEN" &&
               row.kind === "LATE" &&
+              !row.reopened_at &&
+              !row.refund_review_at &&
               row.expected_amount === row.received_amount && (
                 <form action={reopenLatePayment}>
                   <input type="hidden" name="id" value={row.id} />
+                  <label>
+                    {en
+                      ? "Amount on merchant statement"
+                      : "Nominal pada mutasi merchant"}
+                    <input
+                      type="number"
+                      name="receivedAmount"
+                      min={1}
+                      required
+                    />
+                  </label>
+                  <label>
+                    {en ? "Merchant QRIS reference" : "Referensi QRIS merchant"}
+                    <input name="qrisReference" required maxLength={100} />
+                  </label>
+                  <label>
+                    {en
+                      ? "Merchant payment time (WIB)"
+                      : "Waktu bayar merchant (WIB)"}
+                    <input
+                      type="datetime-local"
+                      name="merchantPaidAt"
+                      required
+                    />
+                  </label>
+                  <label>
+                    <input type="checkbox" required name="merchantConfirmed" />
+                    {en
+                      ? "I verified all three values against the merchant statement."
+                      : "Saya memeriksa ketiga data pada mutasi merchant."}
+                  </label>
                   {evidence}
                   <button>
                     {en
@@ -232,9 +404,88 @@ export default async function Reconciliation({
                   </button>
                 </form>
               )}
-            {row.status === "OPEN" && (!row.reopened_at||["CONFIRMED","VERIFIED","CANCELLED","REFUNDED"].includes(row.payment_state)) ? (
+            {row.status === "OPEN" &&
+            (row.refund_review_at ||
+              (!row.reopened_at && !row.stock_failed_at) ||
+              ["CONFIRMED", "VERIFIED", "CANCELLED", "REFUNDED"].includes(
+                row.payment_state,
+              )) ? (
               <form action={resolvePaymentException}>
                 <input type="hidden" name="id" value={row.id} />
+                <label>
+                  {en ? "Verified outcome" : "Hasil terverifikasi"}
+                  <select name="outcome" required>
+                    {row.refund_review_at ? (
+                      <option value="VERIFIED_REFUND">
+                        {en
+                          ? "Refund completed and verified"
+                          : "Dana sudah dikembalikan dan diverifikasi"}
+                      </option>
+                    ) : (
+                      <>
+                        {(!row.help_id ||
+                          [
+                            "CONFIRMED",
+                            "CANCELLED",
+                            "REFUNDED",
+                            "VERIFIED",
+                          ].includes(row.payment_state)) && (
+                          <option value="RECORDED">
+                            {en ? "Result recorded" : "Hasil dicatat"}
+                          </option>
+                        )}
+                        {!row.reopened_at && (
+                          <option value="NO_MATCH">
+                            {en
+                              ? "No matching merchant payment"
+                              : "Tidak ada pembayaran yang cocok"}
+                          </option>
+                        )}
+                      </>
+                    )}
+                  </select>
+                </label>
+                {row.refund_review_at && (
+                  <>
+                    <label>
+                      {en
+                        ? "Full amount returned (IDR)"
+                        : "Seluruh dana dikembalikan (Rp)"}
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        name="receivedAmount"
+                      />
+                    </label>
+                    <label>
+                      {en
+                        ? "Refund transfer reference"
+                        : "Referensi transfer pengembalian"}
+                      <input required name="qrisReference" maxLength={100} />
+                    </label>
+                    <label>
+                      {en
+                        ? "Refund transfer time (WIB)"
+                        : "Waktu transfer pengembalian (WIB)"}
+                      <input
+                        type="datetime-local"
+                        required
+                        name="merchantPaidAt"
+                      />
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        name="merchantConfirmed"
+                        required
+                      />
+                      {en
+                        ? "I verified the completed transfer in the bank statement."
+                        : "Saya sudah memverifikasi transfer pengembalian yang berhasil pada mutasi bank."}
+                    </label>
+                  </>
+                )}
                 <label>
                   {en
                     ? "Resolution and merchant reference"
@@ -255,19 +506,27 @@ export default async function Reconciliation({
                 <button>{en ? "Resolve record" : "Selesaikan catatan"}</button>
               </form>
             ) : (
-              <p>{row.resolution}</p>
+              <p>
+                {row.resolution} {row.refund_reference}{" "}
+                {row.refunded_at && wib(row.refunded_at, en)}
+              </p>
             )}
           </details>
         ))}
-        {page>1&&<Link
-          href={`?q=${encodeURIComponent(q)}&status=${status}&page=${Math.max(1, page - 1)}`}
-        >
-          {en ? "Previous" : "Sebelumnya"}
-        </Link>} {rows.length>25&&<Link
-          href={`?q=${encodeURIComponent(q)}&status=${status}&page=${page + 1}`}
-        >
-          {en ? "Next" : "Berikutnya"}
-        </Link>}
+        {page > 1 && (
+          <Link
+            href={`?q=${encodeURIComponent(q)}&status=${status}&page=${Math.max(1, page - 1)}`}
+          >
+            {en ? "Previous" : "Sebelumnya"}
+          </Link>
+        )}{" "}
+        {rows.length > 25 && (
+          <Link
+            href={`?q=${encodeURIComponent(q)}&status=${status}&page=${page + 1}`}
+          >
+            {en ? "Next" : "Berikutnya"}
+          </Link>
+        )}
       </section>
       <section className="panel">
         <h2>

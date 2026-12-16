@@ -1,0 +1,134 @@
+.lgift {
+  margin: 1.25rem auto;
+  max-width: 1080px;
+  color: #f5f5dc;
+  overflow-wrap: anywhere;
+}
+.lgift h2,
+.lgift h3 {
+  font-size: 1.2rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.lgift p,
+.lgift li {
+  font-size: 0.94rem;
+  line-height: 1.55;
+  margin: 0.6rem 0;
+  color: #ddd;
+}
+.lgift button,
+.lgift summary {
+  cursor: pointer;
+  min-height: 44px;
+  font-size: 0.94rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid #686861;
+  border-radius: 10px;
+  margin: 0.25rem 0.3rem 0.25rem 0;
+  max-width: 100%;
+  color: inherit;
+}
+.lgift button:hover,
+.lgift button[aria-pressed="true"] {
+  border-color: #d4af37;
+}
+.lgift button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.lgift .give {
+  background: #8b0000;
+  color: white;
+  border-color: #bd5858;
+}
+.lgift .past {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.lgift summary {
+  border: none;
+  padding-left: 0;
+  font-weight: 600;
+}
+.lgift li {
+  border-bottom: 1px solid #383834;
+  padding: 0.5rem 0;
+}
+.lgift li strong {
+  display: block;
+}
+.lgift li:nth-child(-n + 3) b,
+.lgift .thanks {
+  color: #d4af37;
+}
+.lgift dialog {
+  background: #191919;
+  color: #f5f5dc;
+  border: 1px solid #555;
+  border-radius: 18px;
+  width: min(100%, 510px);
+  max-width: 100%;
+  max-height: 88dvh;
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0 1.25rem max(1.5rem, env(safe-area-inset-bottom));
+}
+.lgift dialog::backdrop {
+  background: #0009;
+}
+.lgift header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #191919;
+  padding: 0.65rem 0;
+}
+.lgift label {
+  display: block;
+  margin: 0.95rem 0;
+  line-height: 1.5;
+}
+.lgift input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid #686861;
+  background: #121212;
+  color: white;
+  font-size: 16px;
+  margin: 0.35rem 0;
+  border-radius: 9px;
+}
+.lgift input[type="checkbox"] {
+  margin-right: 0.6rem;
+  accent-color: #8b0000;
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+}
+.lgift [role="alert"] {
+  color: #ffb6b6;
+}
+@media (max-width: 600px) {
+  .lgift dialog {
+    margin: auto 0 0;
+    border-radius: 18px 18px 0 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lgift .thanks,
+  .lgift dialog[open] {
+    animation: gift-in 0.18s ease-out;
+  }
+  @keyframes gift-in {
+    from {
+      opacity: 0;
+      transform: translateY(5px);
+    }
+  }
+}

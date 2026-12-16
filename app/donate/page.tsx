@@ -1,7 +1,9 @@
+import { givingSettings } from "@/lib/giving-settings";
+import { CUSTOM_SLUG, CUSTOM_NAME } from "@/lib/giving";
 import { randomUUID } from "node:crypto";
 import { submitDemoDonation } from "@/app/actions";
 import Link from "next/link";
-import { DonationForm } from "@/components/donation-form";
+import { DonationForm, DemoGiftAmount } from "@/components/donation-form";
 import { getLocale } from "@/lib/i18n";
 import { secondaryMessages } from "@/lib/secondary-messages";
 import { demoModeEnabled } from "@/lib/demo-config";
@@ -22,12 +24,44 @@ export default async function DonatePage({
   const selectedTier = contributionTiers.find(
     (tier) => tier.name === params.tier,
   );
+  const giving = ready && !selectedTier ? await givingSettings() : null;
+  const en = locale === "en";
+  const custom =
+    giving?.custom && (!params.tier || params.tier === CUSTOM_SLUG)
+      ? giving
+      : undefined;
   return (
     <main className="wrap section">
       <p className="eyebrow">SYMPHONY OF FAITH / {t.donationsLabel}</p>
       <h1>{t.giveWithCare}</h1>
       <p>{t.donationsAreRecordedSeparatelyFromTickets}</p>
-      {demo ? (
+      {custom && (
+        <>
+          <h2>{CUSTOM_NAME}</h2>
+          <p>{en ? custom.descriptionEn : custom.description}</p>
+          <p>
+            {en
+              ? "This voluntary contribution does not include a concert ticket or livestream access."
+              : "Kontribusi ini merupakan dukungan sukarela dan tidak termasuk tiket konser atau akses livestream."}
+          </p>
+        </>
+      )}
+      {ready && !selectedTier && !custom ? (
+        <section>
+          <h2>
+            {en ? "Choose a contribution program" : "Pilih program kontribusi"}
+          </h2>
+          <ul>
+            {contributionTiers.map(({ name, price }) => (
+              <li key={name}>
+                <Link href={`/donate?tier=${encodeURIComponent(name)}`}>
+                  {name} · Rp{price.toLocaleString("id-ID")}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : demo ? (
         <div className="split demo-donation-flow">
           <div className="payment-box">
             <h2>
@@ -40,6 +74,7 @@ export default async function DonatePage({
             </p>
           </div>
           <form className="panel" action={submitDemoDonation}>
+            <input type="hidden" name="locale" value={locale} />
             <input type="hidden" name="idempotencyKey" value={randomUUID()} />
             {selectedTier && (
               <input type="hidden" name="tier" value={selectedTier.name} />
@@ -54,19 +89,17 @@ export default async function DonatePage({
               {t.donorName}
               <input name="name" minLength={2} maxLength={100} required />
             </label>
-            <label>
-              {t.donationAmountRp}
-              <input
-                name="amount"
-                type="number"
-                min={10000}
-                max={100000000}
-                step={1000}
-                defaultValue={selectedTier?.price}
-                readOnly={!!selectedTier}
-                required
+            {custom ? (
+              <DemoGiftAmount
+                locale={locale}
+                giving={custom && { min: custom.min, max: custom.max }}
               />
-            </label>
+            ) : (
+              <label>
+                {t.donationAmountRp}
+                <input name="amount" value={selectedTier?.price} readOnly />
+              </label>
+            )}
             <label className="check">
               <input type="checkbox" name="anonymous" />{" "}
               {t.showMeAsAnonymousIfA}
@@ -90,7 +123,8 @@ export default async function DonatePage({
           </div>
           <DonationForm
             locale={locale}
-            tier={selectedTier?.name}
+            tier={selectedTier?.name ?? CUSTOM_SLUG}
+            giving={custom && { min: custom.min, max: custom.max }}
             idempotencyKey={randomUUID()}
           />
         </div>

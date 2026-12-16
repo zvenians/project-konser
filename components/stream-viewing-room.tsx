@@ -1,4 +1,5 @@
 "use client";
+import { LiveGiving } from "./live-giving";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -462,6 +463,7 @@ export function StreamViewingRoom({ locale }: { locale: "id" | "en" }) {
           </p>
         )}
       </section>
+      {data && <LiveGiving locale={locale} session={data.session} />}
     </main>
   );
 }

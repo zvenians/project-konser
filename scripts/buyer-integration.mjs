@@ -159,6 +159,9 @@ try {
   await guest.reload();
   assert.equal(await dialog.isVisible(), false);
   await stranger.goto(app.origin + "/orders/" + orderId);
+  await stranger.getByRole("heading", { name: /Tautan pesanan tidak tersedia|Order link unavailable/ }).waitFor();
+  assert.equal(await stranger.locator("main input[name=accessToken], main input[type=file], main .order-sheet, main .qris-payment-card").count(), 0);
+  assert.doesNotMatch(await stranger.locator("main").innerText(), /buyer-fixture@example\.test|Buyer Fixture/);
   assert.equal(await stranger.getByText("Buyer Fixture").count(), 0);
   assert.equal((await stranger.request.get(bulk)).status(), 404);
   assert.equal(

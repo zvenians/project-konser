@@ -1,7 +1,12 @@
 "use server";
 import { z } from "zod";
 import { redirect } from "next/navigation";
-import { referenceKey, validReference } from "@/lib/qris-review";
+import { expireReservations } from "@/lib/orders";
+import {
+  parseMerchantPayment,
+  referenceKey,
+  validReference,
+} from "@/lib/qris-review";
 import { reservePdfPool } from "@/lib/shared-inventory";
 import { requireFinance, requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -43,13 +48,66 @@ export async function resolvePaymentException(form: FormData) {
     .parse(form.get("resolution"));
   if (form.get("confirmed") !== "on")
     throw new Error("Konfirmasi rekonsiliasi diperlukan.");
-  await db().begin(async (tx) => {
-    const [row] =
-      await tx`UPDATE payment_exceptions p SET status='RESOLVED',resolution=${resolution},resolved_by=${actor.id},resolved_at=now() WHERE p.id=${id} AND p.status='OPEN' AND (p.reopened_at IS NULL OR (p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders WHERE id=p.source_id AND status IN ('CONFIRMED','REFUNDED','CANCELLED'))) OR (p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations WHERE id=p.source_id AND status='VERIFIED')))
-      AND ((p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders o WHERE o.id=p.source_id AND o.is_demo=${demoModeEnabled()})) OR (p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations d WHERE d.id=p.source_id AND d.is_demo=${demoModeEnabled()}))) RETURNING id`;
-    if (!row) throw new Error("Kasus sudah berubah.");
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'RESOLVE_PAYMENT_EXCEPTION',${id},${tx.json({ resolution, noMoneyTransferred: true })})`;
-  });
+  const outcome = z
+    .enum(["VERIFIED_REFUND", "NO_MATCH", "RECORDED"])
+    .parse(form.get("outcome"));
+  const refund =
+    outcome === "VERIFIED_REFUND"
+      ? (() => {
+          try {
+            return parseMerchantPayment(form);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+  if (outcome === "VERIFIED_REFUND" && !refund)
+    redirect("/admin/reconciliation?result=invalid");
+  const result = await db()
+    .begin(async (tx) => {
+      const [p] =
+        await tx`SELECT p.*,EXISTS(SELECT FROM payment_help_requests WHERE case_id=p.id) AS requested
+ FROM payment_exceptions p WHERE id=${id} AND status='OPEN' FOR UPDATE`;
+      if (!p) return "stale";
+      const [source] =
+        await tx`SELECT status,created_at FROM ${tx(p.source_type === "ORDER" ? "orders" : "donations")} WHERE id=${p.source_id} AND is_demo=${actor.is_demo} FOR UPDATE`;
+      if (!source) return "stale";
+      if (refund) {
+        if (
+          p.source_type !== "ORDER" ||
+          source.status !== "EXPIRED" ||
+          !p.refund_review_at ||
+          refund.receivedAmount !== Number(p.received_amount) ||
+          refund.paidAt.getTime() + 60000 <
+            new Date(p.refund_review_at).getTime()
+        )
+          return "invalid";
+        await tx`UPDATE orders SET status='REFUNDED' WHERE id=${p.source_id}`;
+        await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES(${p.source_id},${actor.id},'EXPIRED','REFUNDED')`;
+      } else {
+        const terminal = [
+          "CONFIRMED",
+          "VERIFIED",
+          "REFUNDED",
+          "CANCELLED",
+        ].includes(source.status);
+        if (
+          p.refund_review_at ||
+          (outcome === "NO_MATCH" &&
+            (p.reopened_at || p.stock_failed_at || terminal)) ||
+          (outcome === "RECORDED" &&
+            (p.requested || p.reopened_at || p.stock_failed_at) &&
+            !terminal)
+        )
+          return "stale";
+      }
+      await tx`UPDATE payment_exceptions SET status='RESOLVED',resolution=${outcome + " · " + resolution},resolved_by=${actor.id},resolved_at=now(),
+ refund_reference=${refund ? referenceKey(refund.bankReference) : null},refunded_at=${refund?.paidAt ?? null} WHERE id=${id}`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'RESOLVE_PAYMENT_EXCEPTION',${id},${tx.json({ resolution, outcome, noMoneyTransferred: true, refundReference: refund?.bankReference ?? null })})`;
+      return "resolved";
+    })
+    .catch((e) => (e.code === "23505" ? "duplicate" : "stale"));
+  if (result !== "resolved") redirect("/admin/reconciliation?result=" + result);
   redirect("/admin/reconciliation");
 }
 
@@ -57,7 +115,7 @@ export async function checkReference(raw: string) {
   await requireFinance();
   if (typeof raw !== "string" || !validReference(raw)) return false;
   const [row] =
-    await db()`SELECT 1 FROM qris_reference_claims WHERE reference_key=${referenceKey(raw)}`;
+    await db()`SELECT 1 FROM qris_reference_claims WHERE reference_key=${referenceKey(raw)} UNION ALL SELECT 1 FROM payment_exceptions WHERE status='OPEN' AND recovery_reference=${referenceKey(raw)}`;
   return !!row;
 }
 
@@ -118,60 +176,165 @@ export async function reopenLatePayment(form: FormData) {
     .parse(form.get("evidence"));
   if (form.get("confirmed") !== "on")
     redirect("/admin/reconciliation?result=invalid");
+  const payment = (() => {
+    try {
+      return parseMerchantPayment(form);
+    } catch {
+      return null;
+    }
+  })();
+  if (!payment) redirect("/admin/reconciliation?result=invalid");
+  const key = referenceKey(payment.bankReference);
+  await expireReservations();
   const result = await db()
     .begin(async (tx) => {
       const [p] =
-        await tx`SELECT * FROM payment_exceptions WHERE id=${id} AND status='OPEN' AND kind='LATE' AND received_amount=expected_amount FOR UPDATE`;
-      if (!p) return "stale";
+        await tx`SELECT * FROM payment_exceptions WHERE id=${id} AND status='OPEN' AND kind='LATE' AND reopened_at IS NULL AND refund_review_at IS NULL AND received_amount=expected_amount FOR UPDATE`;
+      if (!p || Number(p.received_amount) !== payment.receivedAmount)
+        return "stale";
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${"recovery:" + key}))`;
+      const [claimed] =
+        await tx`SELECT 1 FROM qris_reference_claims WHERE reference_key=${key} UNION ALL SELECT 1 FROM payment_exceptions WHERE status='OPEN' AND recovery_reference=${key}`;
+      if (claimed) return "duplicate";
+      const [request] =
+        await tx`SELECT reference,merchant_paid_at FROM payment_help_requests WHERE case_id=${id}`;
+      if (
+        request &&
+        (referenceKey(request.reference) !== key ||
+          new Date(request.merchant_paid_at).getTime() !==
+            payment.paidAt.getTime())
+      )
+        return "invalid";
+      let deadline: Date;
+
       if (p.source_type === "ORDER") {
         const [order] =
-          await tx`SELECT status FROM orders WHERE id=${p.source_id} AND total=${p.received_amount} AND is_demo=${actor.is_demo} AND status IN ('EXPIRED','PAYMENT_REVIEW') AND expires_at<now() FOR UPDATE`;
+          await tx`SELECT status FROM orders o WHERE id=${p.source_id} AND total=${p.received_amount} AND is_demo=${actor.is_demo}
+          AND created_at<=${payment.paidAt}::timestamptz+interval '1 minute'
+          AND ((status IN ('EXPIRED','PAYMENT_REVIEW') AND expires_at<=now()) OR
+          (status='PAYMENT_REJECTED' AND order_proof_limit_reached(o.id))) FOR UPDATE`;
         if (!order) return "stale";
+        const [prior] =
+          await tx`SELECT id FROM payment_exceptions WHERE source_type='ORDER' AND source_id=${p.source_id} AND (reopened_at IS NOT NULL OR refund_review_at IS NOT NULL)`;
+        if (prior) return "stale";
         if (order.status === "EXPIRED") {
-          const items =
-            await tx`SELECT i.*,i.purchased_mode AS mode,c.purchase_limit FROM order_items i JOIN ticket_classes c ON i.class_id=c.id WHERE i.order_id=${p.source_id} ORDER BY c.id FOR UPDATE OF c`;
-          if (!items.length) throw Error("stock");
-          for (const item of items) {
-            if (item.mode === "LIVESTREAM" && item.purchase_limit != null) {
-              const [usage] =
-                await tx`SELECT coalesce(sum(i.quantity),0) AS n FROM order_items i JOIN orders o ON i.order_id=o.id WHERE i.class_id=${item.class_id} AND o.is_demo=${actor.is_demo} AND o.status IN ('CONFIRMED','PAYMENT_REVIEW','PAYMENT_REJECTED','PENDING')`;
-              if (Number(usage.n) + item.quantity > item.purchase_limit)
-                throw Error("stock");
-            }
-            if (item.email_only) continue;
-            if (!item.reserved_pool && item.mode !== "VENUE")
-              throw Error("unknown");
-            const tickets = await reservePdfPool(
-              tx,
-              {
-                pdf_class_id: item.reserved_pool ?? item.class_id,
-                pdf_units_per_unit: item.reserved_units
-                  ? item.reserved_units / item.quantity
-                  : 1,
-                venue_admission: true,
-              },
-              item.quantity,
-              actor.is_demo,
-            );
-            for (const ticket of tickets)
-              await tx`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket},${item.id})`;
+          const reserved = await tx
+            .savepoint(async (tx) => {
+              const items =
+                await tx`SELECT i.*,i.purchased_mode AS mode,c.purchase_limit FROM order_items i JOIN ticket_classes c ON i.class_id=c.id WHERE i.order_id=${p.source_id} ORDER BY c.id FOR UPDATE OF c`;
+              if (!items.length) throw Error("stock");
+              for (const item of items) {
+                if (item.mode === "LIVESTREAM" && item.purchase_limit != null) {
+                  const [usage] =
+                    await tx`SELECT coalesce(sum(i.quantity),0) AS n FROM order_items i JOIN orders o ON i.order_id=o.id WHERE i.class_id=${item.class_id} AND o.is_demo=${actor.is_demo} AND o.status IN ('CONFIRMED','PAYMENT_REVIEW','PAYMENT_REJECTED','PENDING')`;
+                  if (Number(usage.n) + item.quantity > item.purchase_limit)
+                    throw Error("stock");
+                }
+                if (item.email_only) continue;
+                if (
+                  !item.reserved_pool ||
+                  !item.reserved_units ||
+                  item.admits_venue == null
+                )
+                  throw Error("unknown");
+                const tickets = await reservePdfPool(
+                  tx,
+                  {
+                    pdf_class_id: item.reserved_pool,
+                    pdf_units_per_unit: item.reserved_units / item.quantity,
+                    venue_admission: item.admits_venue,
+                  },
+                  item.quantity,
+                  actor.is_demo,
+                );
+                for (const ticket of tickets)
+                  await tx`INSERT INTO ticket_allocations(ticket_id,item_id) VALUES (${ticket},${item.id})`;
+              }
+              return true;
+            })
+            .catch((error) => {
+              if (
+                ![
+                  "stock",
+                  "unknown",
+                  "STOCK_UNAVAILABLE",
+                  "PDF_MAPPING_UNCONFIRMED",
+                ].includes(error.message)
+              )
+                throw error;
+              return false;
+            });
+          if (!reserved) {
+            await tx`UPDATE payment_exceptions SET stock_failed_at=now() WHERE id=${id}`;
+            await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'RECOVERY_STOCK_UNAVAILABLE',${p.source_id},${tx.json({ id, evidence, key, paidAt: payment.paidAt.toISOString() })})`;
+            return "stock";
           }
-          await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${p.source_id},${actor.id},'EXPIRED','PENDING')`;
         }
-        await tx`UPDATE orders SET status=CASE WHEN status='EXPIRED' THEN 'PENDING' ELSE status END,expires_at=now()+interval '24 hours' WHERE id=${p.source_id}`;
+        if (order.status !== "PAYMENT_REVIEW")
+          await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES (${p.source_id},${actor.id},${order.status},'PENDING')`;
+        const [changed] =
+          await tx`UPDATE orders SET status=CASE WHEN status='PAYMENT_REVIEW' THEN status ELSE 'PENDING' END,expires_at=clock_timestamp()+interval '24 hours' WHERE id=${p.source_id} RETURNING expires_at`;
+        deadline = changed.expires_at;
       } else {
         const [d] =
-          await tx`UPDATE donations SET status='PENDING',expires_at=now()+interval '24 hours' WHERE id=${p.source_id} AND amount=${p.received_amount} AND is_demo=${actor.is_demo} AND status IN ('PENDING','EXPIRED') AND expires_at<now() RETURNING id`;
+          await tx`UPDATE donations SET status='PENDING',expires_at=clock_timestamp()+interval '24 hours' WHERE id=${p.source_id} AND amount=${p.received_amount} AND is_demo=${actor.is_demo} AND status IN ('PENDING','EXPIRED') AND expires_at<now() AND created_at<=${payment.paidAt}::timestamptz+interval '1 minute' RETURNING expires_at`;
         if (!d) return "stale";
+        const [prior] =
+          await tx`SELECT id FROM payment_exceptions WHERE source_type='DONATION' AND source_id=${p.source_id} AND (reopened_at IS NOT NULL OR refund_review_at IS NOT NULL)`;
+        if (prior) throw Error("stale");
+        deadline = d.expires_at;
       }
-      await tx`UPDATE payment_exceptions SET reopened_at=now(),resolution=${"24h: " + evidence} WHERE id=${id}`;
-      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'REOPEN_PAYMENT_REVIEW',${p.source_id},${tx.json({ id, evidence })})`;
+      await tx`UPDATE payment_exceptions SET reopened_at=clock_timestamp(),reopened_by=${actor.id},recovery_reference=${key},merchant_paid_at=${payment.paidAt},recovery_deadline=${deadline},resolution=${"24h: " + evidence} WHERE id=${id}`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'REOPEN_PAYMENT_REVIEW',${p.source_id},${tx.json({ id, evidence, key, paidAt: payment.paidAt.toISOString() })})`;
       return "reopened";
     })
-    .catch((e) =>
-      ["stock", "STOCK_UNAVAILABLE", "unknown"].includes(e.message)
-        ? "stock"
-        : "stale",
-    );
+    .catch((e) => (e.code === "23505" ? "duplicate" : "stale"));
   redirect("/admin/reconciliation?result=" + result);
+}
+
+export async function reviewRefund(form: FormData) {
+  const actor = await requireFinance();
+  const id = z.uuid().parse(form.get("id"));
+  const reason = z.string().trim().min(12).max(500).parse(form.get("reason"));
+  await db().begin(async (tx) => {
+    const [locked] =
+      await tx`SELECT p.id FROM payment_exceptions p JOIN orders o ON o.id=p.source_id WHERE p.id=${id} AND p.source_type='ORDER' AND o.is_demo=${actor.is_demo} AND o.status='EXPIRED' FOR UPDATE OF p,o`;
+    if (!locked) throw Error("stale");
+    const [prior] =
+      await tx`SELECT id FROM payment_exceptions WHERE source_type='ORDER' AND source_id=(SELECT source_id FROM payment_exceptions WHERE id=${id}) AND refund_review_at IS NOT NULL`;
+    if (prior) throw Error("stale");
+    const [row] =
+      await tx`UPDATE payment_exceptions p SET refund_review_at=now() FROM orders o
+ WHERE p.id=${id} AND p.status='OPEN' AND p.source_type='ORDER' AND p.source_id=o.id AND o.is_demo=${actor.is_demo}
+ AND p.refund_review_at IS NULL AND o.status='EXPIRED' RETURNING p.source_id`;
+    if (!row) throw Error("stale");
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'RECOVERY_REFUND_REVIEW',${row.source_id},${tx.json({ id, reason })})`;
+  });
+  redirect("/admin/reconciliation");
+}
+
+export async function recordAlternative(form: FormData) {
+  const actor = await requireFinance();
+  const id = z.uuid().parse(form.get("id"));
+  const note = z.string().trim().min(20).max(800).parse(form.get("agreement"));
+  const difference = z.coerce
+    .number()
+    .int()
+    .min(-1000000000)
+    .max(1000000000)
+    .parse(form.get("difference"));
+  if (!form.get("difference") || form.get("consent") !== "on")
+    redirect("/admin/reconciliation?result=invalid");
+  const saved = await db().begin(async (tx) => {
+    const [row] =
+      await tx`UPDATE payment_exceptions p SET alternative_note=${note + " · Δ Rp " + difference}
+ FROM orders o WHERE p.source_type='ORDER' AND p.source_id=o.id AND o.is_demo=${actor.is_demo} AND o.status='EXPIRED'
+ AND p.id=${id} AND p.status='OPEN' AND p.stock_failed_at IS NOT NULL AND p.refund_review_at IS NULL AND p.reopened_at IS NULL RETURNING p.source_id`;
+    if (!row) return false;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'RECOVERY_ALTERNATIVE_CONSENT',${row.source_id},${tx.json({ id, note, difference })})`;
+    return true;
+  });
+  redirect(
+    saved ? "/admin/reconciliation" : "/admin/reconciliation?result=stale",
+  );
 }

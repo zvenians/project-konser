@@ -10,7 +10,7 @@ export type PlaybackAccess =
   | { provider: "cloudflare"; iframeUrl: string; expiresAt: string };
 export interface PaymentProvider { mode: ProviderMode; createPayment(input: { orderId: string; amount: number; customer: { name: string; email: string; phone?: string } }): Promise<{ reference: string; redirectUrl?: string }> }
 export interface NotificationProvider { mode: ProviderMode; sendTemplate(input: { recipient: string; template: string; variables: string[]; reference?: string }): Promise<{ reference: string }>; sendDocument(input: { recipient: string; url: string; filename: string; caption?: string }): Promise<{ reference: string }> }
-export interface EmailProvider { mode: ProviderMode; send(input: { recipient: string; subject: string; html: string; attachments?: Array<{ name: string; content: string }>; reference?: string }): Promise<{ reference: string }> }
+export interface EmailProvider { mode: ProviderMode; send(input: { recipient: string; subject: string; html: string; text?: string; attachments?: Array<{ name: string; content: string }>; reference?: string }): Promise<{ reference: string }> }
 export interface StreamingProvider { name: StreamingProviderName; connectionStatus(): Promise<"configured" | "not_configured" | "simulation">; createViewerAccess(input: { videoId?: string; expiresInSeconds?: number }): Promise<PlaybackAccess> }
 
 type ProviderEnvironment = Record<string, string | undefined>;
@@ -158,7 +158,7 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
       if (emailProvider === "resend") {
         const apiKey = required(env, "RESEND_API_KEY");
         const from = required(env, "RESEND_FROM");
-        const response = await sendRequest(transport, "https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", ...(input.reference ? { "Idempotency-Key": input.reference } : {}) }, body: JSON.stringify({ from, to: [input.recipient], subject: input.subject, html: input.html, attachments: input.attachments?.map(item => ({ filename: item.name, content: item.content })) }), signal: AbortSignal.timeout(15_000) }, "Resend");
+        const response = await sendRequest(transport, "https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", ...(input.reference ? { "Idempotency-Key": input.reference } : {}) }, body: JSON.stringify({ from, to: [input.recipient], subject: input.subject, html: input.html, text: input.text, attachments: input.attachments?.map(item => ({ filename: item.name, content: item.content })) }), signal: AbortSignal.timeout(15_000) }, "Resend");
         const payload = await response.json().catch(() => ({})) as { id?: string };
         if (!response.ok || !messageReference(payload.id)) throw new ProviderSendError("Resend", response.status);
         return { reference: payload.id };
@@ -167,7 +167,7 @@ export function createProviderRegistry(env: ProviderEnvironment = process.env, t
       const apiKey = required(env, "BREVO_API_KEY");
       const senderEmail = required(env, "BREVO_SENDER_EMAIL");
       const senderName = env.BREVO_SENDER_NAME || "Symphony of Faith";
-      const response = await sendRequest(transport, "https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": apiKey, "Content-Type": "application/json", accept: "application/json" }, body: JSON.stringify({ sender: { email: senderEmail, name: senderName }, to: [{ email: input.recipient }], subject: input.subject, htmlContent: input.html, headers: input.reference ? { IdempotencyKey: input.reference } : undefined, tags: input.reference ? [`sof-${input.reference}`] : undefined, attachment: input.attachments?.length ? input.attachments.map(item => ({ name: item.name, content: item.content })) : undefined }), signal: AbortSignal.timeout(15_000) }, "Brevo");
+      const response = await sendRequest(transport, "https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": apiKey, "Content-Type": "application/json", accept: "application/json" }, body: JSON.stringify({ sender: { email: senderEmail, name: senderName }, to: [{ email: input.recipient }], subject: input.subject, htmlContent: input.html, textContent: input.text, headers: input.reference ? { IdempotencyKey: input.reference } : undefined, tags: input.reference ? [`sof-${input.reference}`] : undefined, attachment: input.attachments?.length ? input.attachments.map(item => ({ name: item.name, content: item.content })) : undefined }), signal: AbortSignal.timeout(15_000) }, "Brevo");
       const payload = await response.json().catch(() => ({})) as { messageId?: string };
       if (!response.ok || !messageReference(payload.messageId)) throw new ProviderSendError("Brevo", response.status);
       return { reference: payload.messageId };

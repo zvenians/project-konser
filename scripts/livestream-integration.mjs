@@ -21,6 +21,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const orderIds = [];
 const staffIds = [];
 const buyerContexts = [];
+const [giving] = await sql`SELECT value FROM site_settings WHERE key='giving'`;
 let eventId;
 let classId;
 
@@ -83,6 +84,7 @@ try {
     await sql`SELECT id,event_id FROM ticket_classes WHERE mode='LIVESTREAM' LIMIT 1`;
   classId = ticketClass.id;
   eventId = ticketClass.event_id;
+  await sql`UPDATE site_settings SET value=value||'{"live":true,"leaderboard":true,"appreciation":true}' WHERE key='giving'`;
   const main = await order("Guest " + tag, mainEmail);
   const duplicate = await order("Repeat " + tag, mainEmail);
   const other = await order("Other " + tag, otherEmail);
@@ -150,6 +152,43 @@ try {
   const mainToken = await page.evaluate(() =>
     sessionStorage.getItem("sof_stream_session"),
   );
+  // Exercise the real authenticated route and UI on local fixtures. Never enable payments.
+  const stage=await page.locator(".stream-frame").elementHandle();
+  const panel=page.locator(".lgift");
+  await panel.locator(".give").first().click({timeout:15000});
+  const drawer=panel.locator("dialog");
+  await drawer.locator("[name=name]").fill("Keluarga Test");
+  await drawer.locator("[name=email]").fill(otherEmail);
+  await drawer.locator("[inputmode=numeric]").fill("12345");
+  await drawer.locator("input[type=checkbox]").first().check();
+  await drawer.locator("form .give").first().click();
+  await drawer.getByRole("alert").filter({hasText:/sama dengan|bought your/}).waitFor({timeout:10000});
+  await drawer.locator("[name=email]").fill(mainEmail);
+  for(const width of [360,390,768,1280,1440]){
+   await page.setViewportSize({width,height:844});
+   assert.ok(await drawer.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   if(process.env.SOF_SHOTS && [390,1280].includes(width)){
+    await drawer.locator("[name=email]").fill("");
+    await drawer.evaluate(el=>el.scrollTop=0);
+    await page.screenshot({path:process.env.SOF_SHOTS+"/live-"+width+".png"});
+   }
+  }
+  await page.keyboard.press("Escape");
+  const [gift]=await sql`INSERT INTO donations(campaign_id,event_id,donor_digest,source,donor_name,donor_email,amount,price_mode,program_slug,contribution_tier,anonymous,publish)
+   SELECT id,event_id,${hash(mainEmail)},'LIVE','Keluarga Test',${mainEmail},12345,'CUSTOM_AMOUNT','live','Donasi Livestream',false,true FROM donation_campaigns WHERE event_id=${eventId} LIMIT 1 RETURNING id`;
+  await panel.locator(":scope > button").first().click();
+  await drawer.locator(".past").first().click({timeout:10000});
+  await drawer.locator("input[name=proof]").waitFor();
+  await sql`UPDATE donations SET status='VERIFIED',verified_at=now() WHERE id=${gift.id}`;
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  const download=page.waitForEvent("download",{timeout:22000});
+  await drawer.getByRole("button",{name:/Unduh bukti donasi|Download receipt/}).click({timeout:19000});
+  assert.ok((await download).suggestedFilename().endsWith(".pdf"));
+  await page.keyboard.press("Escape");
+  await panel.locator("ol li").filter({hasText:"Keluarga Test"}).first().waitFor({state:"attached",timeout:20000});
+  assert.ok(await stage.evaluate(el=>el.isConnected));
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem("sof_stream_session")),mainToken);
+  console.log("Live donation: verified email mismatch, drawer, history, private receipt, ranking, stable session and frame.");
   await sql`UPDATE claim_sessions SET created_at=created_at-interval '3 hours',
     expires_at=expires_at-interval '3 hours' WHERE token_hash=${claimHash}`;
   const renewal = await access(anonymous, { session: mainToken });
@@ -329,6 +368,9 @@ try {
 } finally {
   await browser.close();
   await sql.begin(async (tx) => {
+    await tx`UPDATE site_settings SET value=${giving.value} WHERE key='giving'`;
+    await tx`DELETE FROM delivery_jobs WHERE donation_id IN (SELECT id FROM donations WHERE donor_digest=${hash(mainEmail)})`;
+    await tx`DELETE FROM donations WHERE donor_digest=${hash(mainEmail)}`;
     await tx`DELETE FROM delivery_jobs WHERE order_id=ANY(${orderIds}::uuid[])`;
     await tx`DELETE FROM stream_viewer_sessions WHERE entitlement_id IN (SELECT id FROM stream_entitlements WHERE order_id=ANY(${orderIds}::uuid[]))`;
     await tx`DELETE FROM claim_otps WHERE destination_hash=${hash("false:" + eventId + ":" + hash(otherEmail))}`;

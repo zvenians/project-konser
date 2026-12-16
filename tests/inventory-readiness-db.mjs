@@ -110,6 +110,7 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
   stockSql.begin = (run) => tx.savepoint(() => run(stockSql));
   const actions = isolatedModule("../app/actions.ts", {
     bcryptjs: {},
+    "@/lib/giving": {},
     "@/lib/stream-access-codes": {},
     "node:crypto": crypto,
     zod: { z },
@@ -177,6 +178,12 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
     "VOIDED and other non-available stock cannot be purchased",
   );
 
+  await tx.unsafe(`
+    CREATE TABLE orders(id uuid,status text,is_demo boolean,expires_at timestamptz,released_units int default 0);
+    CREATE TABLE stream_entitlements(order_id uuid,active boolean);
+    CREATE TABLE payment_submissions(source_type text,source_id uuid,status text);
+    CREATE TABLE order_status_history(order_id uuid,from_status text,to_status text);`);
+  await tx`INSERT INTO orders VALUES(${orderId},'PENDING',false,now()-interval '1 minute',0)`;
   const expirationTickets = [];
   await tx`INSERT INTO order_items VALUES(${itemId},${orderId})`;
   for (const status of [
@@ -189,11 +196,11 @@ await isolatedLocalDatabase("inventory_proof", async (tx) => {
     const [ticket] =
       await tx`INSERT INTO ticket_inventory(class_id,status) VALUES(${tier.id},${status}) RETURNING id`;
     expirationTickets.push({ id: ticket.id, status });
-    await tx`INSERT INTO ticket_allocations VALUES(${ticket.id},${itemId})`;
+    if(status!=="SOLD") await tx`INSERT INTO ticket_allocations VALUES(${ticket.id},${itemId})`;
   }
   const expireSql = async (strings, ...values) => {
     const query = strings.join("?");
-    if (query.startsWith("UPDATE orders")) return [{ id: orderId }];
+
     if (query.includes("UPDATE ticket_inventory"))
       return tx(strings, ...values);
     return [];

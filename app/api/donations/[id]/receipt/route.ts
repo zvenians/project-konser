@@ -20,7 +20,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     delivery ? null : guestDonationTokenHash(), currentUser(),
   ]);
   const deliveryHash = valid(delivery) ? tokenDigest(delivery) : null;
-  const [donation] = await db()<DonationReceipt[]>`SELECT d.id,d.amount,d.verified_at FROM donations d
+  const [donation] = await db()<DonationReceipt[]>`SELECT d.id,d.amount,d.verified_at,d.contribution_tier,d.locale FROM donations d
     WHERE d.id=${id.data} AND d.status='VERIFIED' AND d.verified_at IS NOT NULL AND d.is_demo=false
     AND (((d.guest_token_hash=${guestHash} OR d.guest_token_hash=${cookieHash})
       AND d.guest_access_expires_at>now() AND d.guest_access_revoked_at IS NULL)

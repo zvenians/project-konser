@@ -15,6 +15,16 @@ import {
 import { realTransactionsEnabled } from "@/lib/providers";
 
 const kinds: Record<string, [string, string]> = {
+  CHECKOUT: ["Pesanan dibuat", "Order created"],
+  REMINDER: ["Pengingat pembayaran", "Payment reminder"],
+  ORDER_PROOF: ["Bukti tiket diterima", "Ticket proof received"],
+  ORDER_EXPIRED: ["Reservasi berakhir", "Reservation expired"],
+  HELP: ["Bantuan pembayaran", "Payment help requested"],
+  RESTORED: ["Reservasi dipulihkan", "Reservation restored"],
+  DONATION_CREATED: ["Donasi dibuat", "Donation created"],
+  DONATION_PROOF: ["Bukti donasi diterima", "Donation proof received"],
+  DONATION_EXPIRED: ["Donasi kedaluwarsa", "Donation expired"],
+  DONATION_REJECTED: ["Periksa bukti donasi", "Donation proof rejected"],
   ORDER_FULFILLMENT: ["Pesanan tiket", "Ticket order"],
   TICKET_RESEND: ["Klaim tiket", "Ticket claim"],
   TICKET_OTP: ["Kode verifikasi tiket", "Ticket verification code"],
@@ -24,8 +34,11 @@ const kinds: Record<string, [string, string]> = {
   ],
   DONATION_FULFILLMENT: ["Donasi", "Donation"],
   LIVESTREAM_DELIVERY: ["Livestream", "Livestream"],
-  STREAM_ACCESS: ["Kode livestream","Livestream access code"],
-  STREAM_ACCESS_RESEND: ["Kirim ulang kode livestream", "Resend livestream access code"],
+  STREAM_ACCESS: ["Kode livestream", "Livestream access code"],
+  STREAM_ACCESS_RESEND: [
+    "Kirim ulang kode livestream",
+    "Resend livestream access code",
+  ],
 };
 const statuses = [
   "PENDING",
@@ -60,7 +73,13 @@ export default async function Deliveries({
       ? await brevoQuotaSummary()
       : null;
   const quotaUsed = quota?.used ?? null;
-  const [clock] = await db()`SELECT now() AS current_at`;
+  const scheduler =
+    enabled &&
+    !demo &&
+    process.env.PAYMENT_REMINDER_SCHEDULER_ENABLED === "true" &&
+    process.env.UAT_MODE !== "true";
+  const [clock] =
+    await db()`SELECT now() AS current_at, (SELECT string_agg(hours::text,', ' ORDER BY hours DESC) FROM payment_reminder_hours) AS hours`;
   const now = new Date(clock.current_at).getTime();
   const waiting = (date: Date) => {
     const minutes = Math.max(
@@ -77,7 +96,8 @@ export default async function Deliveries({
   const status = statuses.includes(params.status ?? "") ? params.status! : "";
   const page = pageNumber(params.page);
   const rows =
-    await db()`SELECT j.id, j.order_id, j.donation_id, j.channel, j.kind, j.status, j.attempts, j.updated_at, j.dispatch_key,
+    await db()`SELECT j.id, j.order_id, j.donation_id, j.channel, j.kind,j.payload->>'topic' AS topic, j.payload->>'hours' AS hours,payment_mail_priority(j.kind) AS priority,
+      CASE WHEN j.kind LIKE 'MAIL:%' THEN payment_mail_eligible(j) ELSE true END AS eligible, j.status, j.attempts, j.updated_at, j.dispatch_key,
       j.created_at,j.next_attempt_at,j.last_error,j.failure_class,j.provider_name,j.provider_reference,
       j.manual_retry_count,j.last_manual_retry_at,coalesce(u.name,o.buyer_name,d.donor_name) AS name
     FROM delivery_jobs j LEFT JOIN orders o ON o.id=j.order_id LEFT JOIN users u ON u.id=o.user_id
@@ -92,6 +112,18 @@ export default async function Deliveries({
   return (
     <main className="ops-page">
       <h1>{en ? "Deliveries" : "Pengiriman"}</h1>
+      <p className="ops-status-note">
+        {scheduler && clock.hours
+          ? en
+            ? `Payment reminders configured for ${clock.hours} hours before expiry. A frequent scheduler is required.`
+            : `Pengingat diatur ${clock.hours} jam sebelum batas pembayaran. Penjadwal berkala diperlukan.`
+          : en
+            ? "Timed payment reminders are off."
+            : "Pengingat pembayaran terjadwal nonaktif."}{" "}
+        {en
+          ? "Priority 1 is highest. Access codes and ticket delivery take precedence."
+          : "Prioritas 1 paling tinggi. Kode akses dan tiket didahulukan."}
+      </p>
       {!enabled && (
         <p className="ops-status-note">
           {en
@@ -307,10 +339,18 @@ export default async function Deliveries({
                     <td>
                       {row.channel === "WHATSAPP" ? "WhatsApp" : "Email"}
                       <br />
-                      {kinds[row.kind]?.[en ? 1 : 0] ?? row.kind}
+                      {kinds[row.topic ?? row.kind]?.[en ? 1 : 0] ?? row.kind}
+                      {row.hours && ` · ${row.hours} ${en ? "h" : "jam"}`}
+                      <small className="ops-status-note">
+                        {en ? "Priority" : "Prioritas"} {row.priority}
+                      </small>
                     </td>
                     <td>
-                      {deliveryStatus(row.status, locale)}
+                      {row.status === "CANCELLED"
+                        ? en
+                          ? "Cancelled"
+                          : "Dibatalkan"
+                        : deliveryStatus(row.status, locale)}
                       {(row.status === "FAILED" ||
                         row.status === "UNKNOWN" ||
                         overdueReceipt ||
@@ -406,6 +446,8 @@ export default async function Deliveries({
                           row.failure_class,
                         ) &&
                         row.manual_retry_count < 3 &&
+                        row.eligible !== false &&
+                        (row.topic !== "REMINDER" || scheduler) &&
                         !retryCoolingDown && (
                           <form action={retryDelivery}>
                             <input type="hidden" name="id" value={row.id} />

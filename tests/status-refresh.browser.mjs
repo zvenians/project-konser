@@ -35,7 +35,7 @@ function Snapshot({record}){
 }
 function App(){const [record,setRecord]=React.useState(window.server);window.update=setRecord;
 return h(React.Fragment,null,
-  record.status!=='rejected' && record.status!=='closed' ? h(Refresh,{key:record.status+record.settled,settled:record.settled,locale}):null,
+  ['review','approved'].includes(record.status) ? h(Refresh,{key:record.status+record.settled,settled:record.settled,locale}):null,
   h(React.Suspense,{fallback:'Loading'},h(Snapshot,{record})));}
 root.render(h(App));`;
 let browser;
@@ -172,6 +172,13 @@ try {
   await page.waitForFunction(() => document.querySelector('h1').textContent === 'rejected');
   await tick(900_000);
   assert.equal(await count(),1,'rejection unmounts the active timer');
+
+  await fresh();
+  await page.evaluate(() => { window.server={status:'expired'}; });
+  await tick(15_000, 1);
+  await page.waitForFunction(() => document.querySelector('h1').textContent === 'expired');
+  await tick(900_000);
+  assert.equal(await count(),1,'expired reservations stop polling');
 
   await fresh();
   for (let n=1;n<=60;n++) await tick(n<=8 ? 15_000 : n<=30 ? 60_000 : 300_000, n);

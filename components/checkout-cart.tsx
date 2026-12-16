@@ -234,6 +234,7 @@ export function CheckoutCart({
                 })),
             )}
           />
+          <input type="hidden" name="locale" value={locale} />
           <input
             type="hidden"
             name="idempotencyKey"
