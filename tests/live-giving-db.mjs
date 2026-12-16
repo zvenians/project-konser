@@ -33,7 +33,11 @@ async function setup() {
     const [check] =
       await tx`select current_database() as db,host(inet_server_addr()) as host,inet_server_port() as port`;
     assert.equal(check.db, "sof_operations_test");
-    assert.equal(check.host, "127.0.0.1");
+    // Actions publishes the service on loopback, while PostgreSQL sees its Docker bridge.
+    assert.equal(new URL(target).hostname, "127.0.0.1");
+    if (process.env.CI === "true")
+      assert.match(check.host, /^(?:127\.0\.0\.1|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/);
+    else assert.equal(check.host, "127.0.0.1");
     assert.equal(check.port, 58431);
     await tx`create schema ${tx(schema)}`;
     const [path] = await tx`select current_schema() as name`;
