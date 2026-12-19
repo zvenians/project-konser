@@ -57,7 +57,7 @@ test("official contribution tiers remain separate from tickets", () => {
   );
 });
 test("WIB start, live and ended phases", () => {
-  const start = Date.parse("2027-02-07T12:00:00Z");
+  const start = Date.parse("2027-03-07T12:00:00Z");
   assert.deepEqual(countdown(start - 86401000).values, [1, 0, 0, 1]);
   assert.equal(countdown(start).phase, "live");
   assert.equal(countdown(start + 3 * 3600000).phase, "ended");

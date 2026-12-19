@@ -7,10 +7,11 @@ import {
   type TicketCatalogRow,
 } from "@/lib/ticket-availability";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect, RedirectType } from "next/navigation";
 import { z } from "zod";
 import { StatusRefresh } from "@/components/status-refresh";
 import { OrganizerSupport } from "@/components/organizer-support";
+import { schedule } from "@/lib/schedule";
 import { PaymentSuccess, type BuyerTicket } from "@/components/payment-success";
 import { QrisPayment } from "@/components/qris-payment";
 import { isUatMode } from "@/lib/uat-policy";
@@ -23,7 +24,7 @@ import { paymentProofError } from "@/lib/buyer-access";
 import { currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
-import { guestOrderTokenHash } from "@/lib/guest";
+import { guestOrderTokenHash, setGuestOrderToken } from "@/lib/guest";
 import {
   guestAccessMatches,
   orderAccessHash,
@@ -63,8 +64,12 @@ export default async function OrderPage({
   const en = locale === "en";
   const proofError = paymentProofError((await searchParams).proofError, en);
   const demo = demoModeEnabled();
-  const [order] =
-    await db()`SELECT id,user_id,status,total,reservation_version,expires_at,clock_timestamp() AS server_now,
+  const snapshot =
+    () => db()`SELECT id,user_id,status,total,reservation_version,expires_at,clock_timestamp() AS server_now,
+ (SELECT json_build_object('id',p.id,'status',p.status,'stock_failed_at',p.stock_failed_at,'refund_review_at',p.refund_review_at,'reopened_at',p.reopened_at)
+ FROM payment_exceptions p LEFT JOIN payment_help_requests h ON h.case_id=p.id
+ WHERE p.source_type='ORDER' AND p.source_id=orders.id AND (p.status='OPEN' OR h.reservation_version=orders.reservation_version)
+ ORDER BY (p.status='OPEN') DESC,p.created_at DESC LIMIT 1) AS help,
  order_proof_limit_reached(orders.id) AS at_limit,
  EXISTS(SELECT FROM payment_exceptions WHERE source_type='ORDER' AND source_id=orders.id AND reopened_at IS NOT NULL) AS restored,
  expires_at<=now() AS expired,buyer_name,buyer_phone,buyer_email,guest_token_hash,
@@ -73,6 +78,15 @@ export default async function OrderPage({
     AND (((guest_token_hash=${accessHash} OR guest_token_hash=${cookieHash})
       AND guest_access_expires_at>now() AND guest_access_revoked_at IS NULL)
       OR user_id=${user?.id ?? null})`;
+  let [order] = await snapshot();
+  if (
+    order &&
+    (order.status === "EXPIRED" ||
+      (order.expired && ["PENDING", "PAYMENT_REJECTED"].includes(order.status)))
+  ) {
+    await expireReservations(id);
+    [order] = await snapshot();
+  }
   if (!order)
     return (
       <main className="order-confirmation event-container">
@@ -87,24 +101,36 @@ export default async function OrderPage({
         <OrganizerSupport locale={locale} />
       </main>
     );
-  const expired =
-    order.status === "EXPIRED" ||
-    (order.expired && ["PENDING", "PAYMENT_REJECTED"].includes(order.status));
+  const expired = order.status === "EXPIRED";
+  if ((await searchParams).access !== undefined) {
+    const path = "/orders/" + id;
+    if (
+      !accessToken ||
+      !guestAccessMatches(order, accessHash) ||
+      cookieHash === accessHash ||
+      user?.id === order.user_id
+    )
+      redirect(path, RedirectType.replace);
+    async function openPrivateOrder() {
+      "use server";
+      if (!accessToken) notFound();
+      const [valid] =
+        await db()`SELECT id FROM orders WHERE id=${id} AND is_demo=${demoModeEnabled()} AND guest_token_hash=${orderAccessHash(accessToken)} AND guest_access_revoked_at IS NULL AND guest_access_expires_at>clock_timestamp()`;
+      if (valid) await setGuestOrderToken(accessToken);
+      redirect(path, RedirectType.replace);
+    }
+    return (
+      <main className="order-confirmation event-container">
+        <form action={openPrivateOrder}>
+          <button>{en ? "Open private order" : "Buka pesanan pribadi"}</button>
+        </form>
+      </main>
+    );
+  }
   const capped = order.status === "PAYMENT_REJECTED" && order.at_limit;
-  if (expired) await expireReservations();
-  const [help] =
-    expired || capped
-      ? await db()`SELECT p.stock_failed_at,p.refund_review_at,p.status,p.reopened_at,h.id FROM payment_exceptions p LEFT JOIN payment_help_requests h ON h.case_id=p.id WHERE p.source_type='ORDER' AND p.source_id=${id} AND ((p.status='OPEN' AND (h.id IS NOT NULL OR p.stock_failed_at IS NOT NULL OR p.refund_review_at IS NOT NULL)) OR (p.status='RESOLVED' AND h.reservation_version=${order.reservation_version})) ORDER BY (p.status='OPEN') DESC,p.created_at DESC LIMIT 1`
-      : [];
-
+  const help = order.help;
   if (isUatMode()) await reconcileUatDeliveries().catch(() => undefined);
 
-  const trackedToken = guestAccessMatches(order, accessHash)
-    ? accessToken
-    : undefined;
-  const accessQuery = trackedToken
-    ? `?access=${encodeURIComponent(trackedToken)}`
-    : "";
   const [items, deliveries, tickets, submissions] = await Promise.all([
     db()`SELECT i.class_id,i.purchased_event,i.purchased_name AS name,i.purchased_mode AS mode,i.reserved_units::numeric/i.quantity AS pdf_units_per_unit,i.email_only,i.quantity,i.unit_price FROM order_items i JOIN ticket_classes c ON c.id=i.class_id WHERE i.order_id=${id} ORDER BY c.mode,c.name`,
     db()`SELECT DISTINCT ON (channel) channel,status FROM delivery_jobs
@@ -112,13 +138,30 @@ export default async function OrderPage({
       ORDER BY channel,created_at DESC,id DESC`,
     db()`SELECT t.id,i.purchased_name AS name FROM ticket_inventory t JOIN ticket_allocations a ON a.ticket_id=t.id JOIN order_items i ON i.id=a.item_id JOIN ticket_classes c ON c.id=i.class_id
       WHERE i.order_id=${id} AND t.status='SOLD' AND t.is_demo=${demo} AND NOT i.email_only AND (i.reserved_pool IS NULL OR i.reserved_pool=t.class_id) ORDER BY c.name,t.id`,
-    db()`SELECT status,rejection_reason,submitted_at,reviewed_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=${id} ORDER BY submitted_at DESC,id DESC LIMIT 1`,
+    db()`SELECT status,CASE
+ WHEN rejection_reason ~* '(buram|tidak terbaca|blurry|unreadable)' THEN 'BLUR'
+ WHEN rejection_reason ~* '(nominal|amount)' THEN 'AMOUNT'
+ WHEN rejection_reason ~* '(duplikat|duplicate|sudah digunakan)' THEN 'DUPLICATE' END AS reason,submitted_at,reviewed_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=${id} ORDER BY submitted_at DESC,id DESC LIMIT 1`,
   ]);
 
+  const canReorder = expired && !order.restored && help?.status !== "OPEN";
+  const version = Number(order.reservation_version);
+  async function checkReorder() {
+    "use server";
+    const [owner, guest] = await Promise.all([
+      currentUser(),
+      guestOrderTokenHash(),
+    ]);
+    const [eligible] =
+      await db()`SELECT id FROM orders o WHERE id=${id} AND is_demo=${demoModeEnabled()} AND status='EXPIRED' AND reservation_version=${version}
+    AND (user_id=${owner?.id ?? null} OR (guest_token_hash=${guest} AND guest_access_expires_at>clock_timestamp() AND guest_access_revoked_at IS NULL))
+    AND NOT EXISTS(SELECT FROM payment_exceptions WHERE source_type='ORDER' AND source_id=o.id AND (status='OPEN' OR reopened_at IS NOT NULL))`;
+    return !!eligible;
+  }
   const cart: Record<string, number> = {};
   const changes: string[] = [];
   let unavailable = false;
-  if (expired && (!help || help.status === "RESOLVED")) {
+  if (canReorder) {
     const catalog = await db()<
       (TicketCatalogRow & { event_id: string; max_per_order: number })[]
     >`
@@ -181,17 +224,19 @@ export default async function OrderPage({
     !reviewing &&
     (order.expired || !["PENDING", "PAYMENT_REJECTED"].includes(order.status));
   const livestream = items.some((item) => item.mode === "LIVESTREAM");
+  const preparing =
+    tickets.length <
+    items
+      .filter((item) => !item.email_only && item.pdf_units_per_unit)
+      .reduce(
+        (sum, item) =>
+          sum + Number(item.quantity) * Number(item.pdf_units_per_unit),
+        0,
+      );
   const watchDelivery =
     confirmed &&
-    (deliveries.length === 0 ||
-      tickets.length <
-        items
-          .filter((item) => !item.email_only && item.pdf_units_per_unit)
-          .reduce(
-            (sum, item) =>
-              sum + Number(item.quantity) * Number(item.pdf_units_per_unit),
-            0,
-          ) ||
+    (preparing ||
+      deliveries.length === 0 ||
       deliveries.some((entry) =>
         ["PENDING", "PROCESSING", "SENT"].includes(entry.status),
       ));
@@ -199,11 +244,11 @@ export default async function OrderPage({
   const buyerTickets: BuyerTicket[] = tickets.map((ticket) => ({
     id: String(ticket.id),
     name: String(ticket.name),
-    url: `/api/tickets/${ticket.id}${accessQuery}`,
+    url: `/api/tickets/${ticket.id}`,
   }));
   const archiveUrl =
     tickets.length > 1 && tickets.length <= 100
-      ? `/api/tickets/order/${id}${accessQuery}`
+      ? `/api/tickets/order/${id}`
       : undefined;
   const wib = (value: string | Date) =>
     new Intl.DateTimeFormat(en ? "en-US" : "id-ID", {
@@ -213,35 +258,43 @@ export default async function OrderPage({
     }).format(new Date(value)) + " WIB";
   const title = expired
     ? en
-      ? "Your reservation has expired"
-      : "Waktu pemesananmu sudah habis"
+      ? "Payment time has expired."
+      : "Waktu bayar sudah habis."
     : order.restored && order.status === "PENDING"
       ? en
         ? "Reservation restored"
         : "Reservasi dipulihkan"
       : confirmed
         ? en
-          ? "Payment verified"
-          : "Pembayaran terverifikasi"
+          ? preparing
+            ? "Payment successful. Your tickets are being prepared."
+            : "Payment successful. Your tickets are ready."
+          : preparing
+            ? "Pembayaran berhasil. Tiket sedang disiapkan."
+            : "Pembayaran berhasil. Tiketmu sudah siap."
         : order.status === "REFUNDED"
           ? en
             ? "Payment refunded"
             : "Pembayaran dikembalikan"
-          : closed
+          : order.status === "CANCELLED"
             ? en
-              ? "Reservation closed"
-              : "Reservasi ditutup"
-            : reviewing
+              ? "Order cancelled"
+              : "Pesanan dibatalkan"
+            : closed
               ? en
-                ? "Payment under review"
-                : "Pembayaran sedang diverifikasi"
-              : rejected
+                ? "Reservation closed"
+                : "Reservasi ditutup"
+              : reviewing
                 ? en
-                  ? "Payment proof rejected"
-                  : "Bukti pembayaran ditolak"
-                : en
-                  ? "Your order was created!"
-                  : "Pesananmu berhasil dibuat!";
+                  ? "Payment under review"
+                  : "Pembayaran sedang diverifikasi"
+                : rejected
+                  ? en
+                    ? "We couldn’t verify your payment proof."
+                    : "Bukti pembayaran belum bisa kami konfirmasi."
+                  : en
+                    ? "Your order was created!"
+                    : "Pesananmu berhasil dibuat!";
   const maskedPhone = String(order.buyer_phone ?? "").replace(
     /(^\+\d{3})\d+(\d{3})$/,
     "$1••••$2",
@@ -267,27 +320,13 @@ export default async function OrderPage({
         {en ? "ORDER" : "PESANAN"} {reference}
       </p>
       <h1>{title}</h1>
-      {!closed && !reviewing && !confirmed && (
+      {!closed && !reviewing && !confirmed && !capped && (
         <>
           {!rejected && !order.restored && (
-            <>
-              <p>
-                {en
-                  ? "Pay and upload your proof within 24 hours."
-                  : "Silakan lakukan pembayaran dan unggah bukti pembayarannya dalam waktu 24 jam, ya."}
-              </p>
-              <p>
-                {en
-                  ? "If the deadline passes before you submit proof, the reservation closes and tickets return to stock."
-                  : "Kalau batas waktunya habis sebelum kamu mengajukan verifikasi, reservasi akan ditutup dan tiket dikembalikan ke stok."}
-              </p>
-            </>
-          )}
-          {!capped && (
             <p>
               {en
-                ? "Already paid? Upload your proof so the committee can check it."
-                : "Sudah bayar? Jangan lupa unggah buktinya supaya bisa diperiksa panitia."}
+                ? "Pay and upload your receipt within 24 hours of placing your order."
+                : "Silakan bayar dalam 24 jam sejak pesanan dibuat dan unggah bukti pembayarannya, ya."}
             </p>
           )}
           <ReservationCountdown
@@ -302,18 +341,17 @@ export default async function OrderPage({
           <>
             <p className="payment-status waiting" role="status">
               {en
-                ? "The committee is matching your proof against the QRIS record. Your tickets remain reserved."
-                : "Pembayaran sedang diperiksa. Tiketmu tetap aman selama panitia memeriksa bukti pembayaran."}
+                ? "We received your receipt. The committee is checking it. Do not pay again."
+                : "Bukti pembayaranmu sudah kami terima. Panitia sedang mengeceknya. Tidak perlu bayar lagi."}
             </p>
           </>
         )}
-        {!confirmed && !closed && !reviewing && (
+        {!confirmed && !closed && !reviewing && !capped && (
           <p>
-            {en ? "Payment deadline" : "Batas pembayaran"}:{" "}
-            {wib(order.expires_at)}
+            {en ? "Payment deadline" : "Batas bayar"}: {wib(order.expires_at)}
           </p>
         )}
-        {submission?.submitted_at && !confirmed && (
+        {submission?.submitted_at && reviewing && (
           <p>
             {en ? "Proof received" : "Bukti diterima"}:{" "}
             {wib(submission.submitted_at)}
@@ -361,6 +399,11 @@ export default async function OrderPage({
       </section>
       {confirmed ? (
         <>
+          <p>
+            <strong>{schedule.date[locale]}, {schedule.time}.</strong>{" "}
+            {en ? "The concert has been rescheduled. If your ticket shows the earlier date, keep it and use the same QR code."
+              : "Jadwal konser berubah. Jika tiket masih mencantumkan tanggal lama, simpan tiket dan gunakan kode QR yang sama."}
+          </p>
           <PaymentSuccess
             orderId={id}
             locale={locale}
@@ -415,73 +458,52 @@ export default async function OrderPage({
       ) : expired || capped ? (
         <section>
           {proofError && <p role="alert">{proofError}</p>}
-          {submission?.rejection_reason && <p>{submission.rejection_reason}</p>}
-          {expired ? (
+          {canReorder && (
             <>
-              <p>
-                {en
-                  ? "Reservations last 24 hours. You can still continue your purchase."
-                  : "Reservasi tiket berlaku selama 24 jam. Tapi tenang, kamu masih bisa melanjutkan pembelian."}
-              </p>
-              {(!help || help.status === "RESOLVED") && (
+              {unavailable && (
+                <p>
+                  {en
+                    ? "Some tickets are no longer available. Please adjust your selection."
+                    : "Sebagian tiket yang kamu pilih sudah tidak tersedia. Yuk, sesuaikan pilihanmu."}
+                </p>
+              )}
+              {changes.length > 0 && (
                 <>
-                  <p>
+                  <h2>
                     {en
-                      ? "Haven’t paid? You can reorder while tickets remain available."
-                      : "Belum melakukan pembayaran? Kamu bisa memesan ulang tiket selama stoknya masih tersedia."}
-                  </p>
-                  {unavailable && (
-                    <p>
-                      {en
-                        ? "Some tickets are no longer available. Please adjust your selection."
-                        : "Sebagian tiket yang kamu pilih sudah tidak tersedia. Yuk, sesuaikan pilihanmu."}
-                    </p>
-                  )}
-                  {changes.length > 0 && (
-                    <>
-                      <h2>
-                        {en
-                          ? "Current prices per ticket"
-                          : "Harga terbaru per tiket"}
-                      </h2>
-                      {changes.map((line, i) => (
-                        <p key={i}>{line}</p>
-                      ))}
-                      <Reorder
-                        en={en}
-                        cart={cart}
-                        buyer={{
-                          name: order.buyer_name,
-                          ...(user && order.user_id === user.id
-                            ? {
-                                email: order.buyer_email,
-                                phone: order.buyer_phone,
-                              }
-                            : {}),
-                        }}
-                      />
-                    </>
-                  )}
-                  {unavailable && (
-                    <Link href="/#tickets">
-                      {en ? "Choose tickets" : "Pilih tiket"}
-                    </Link>
-                  )}
+                      ? "Current prices per ticket"
+                      : "Harga terbaru per tiket"}
+                  </h2>
+                  {changes.map((line, i) => (
+                    <p key={i}>{line}</p>
+                  ))}
+                  <Reorder en={en} cart={cart} check={checkReorder} />
                 </>
               )}
+              {unavailable && (
+                <Link href="/#tickets">
+                  {en ? "Choose tickets" : "Pilih tiket"}
+                </Link>
+              )}
             </>
-          ) : (
+          )}
+          {capped && (
             <p>
               {en
-                ? "The proof upload limit has been reached. Please request assistance."
-                : "Batas unggah bukti sudah tercapai. Silakan ajukan bantuan."}
+                ? "Proof upload limit reached."
+                : "Batas unggah bukti sudah tercapai."}
             </p>
           )}
           <p>
             {en
-              ? "Already paid? Please do not pay twice. We’ll help check your payment."
-              : "Sudah melakukan pembayaran? Jangan bayar dua kali, ya. Kami akan membantu memeriksa pembayaranmu."}
+              ? "If you paid, do not pay again."
+              : "Jika sudah bayar, jangan bayar lagi."}
           </p>
+          {help && (
+            <p>
+              {en ? "Case" : "Kasus"} {help.id}
+            </p>
+          )}
           {help?.status === "RESOLVED" ? (
             <p>
               {en
@@ -496,14 +518,14 @@ export default async function OrderPage({
             <p>
               {en
                 ? "Your payment is under review, but your ticket category is unavailable. The committee will help resolve this."
-                : "Pembayaran sedang ditindaklanjuti. Pembayaranmu sedang diperiksa, tetapi kategori tiket yang sebelumnya kamu pilih sudah tidak tersedia. Panitia akan membantu mencari penyelesaian."}
+                : "Pembayaranmu sedang diperiksa, tetapi kategori tiket yang sebelumnya kamu pilih sudah tidak tersedia. Panitia akan membantu mencari penyelesaian."}
             </p>
           ) : (
             <PaymentHelp
               en={en}
               id={id}
-              access={trackedToken}
-              received={!!help?.id && !help.reopened_at}
+
+              received={help?.status === "OPEN"}
             />
           )}
         </section>
@@ -522,11 +544,11 @@ export default async function OrderPage({
         </div>
       ) : (
         <>
-          {order.restored ? (
+          {order.restored || rejected ? (
             <p>
               {en
-                ? "Do not pay again. Submit the original receipt."
-                : "Jangan bayar lagi. Ajukan bukti pembayaran asli."}
+                ? "Do not pay again. Upload the correct receipt."
+                : "Jangan bayar lagi. Unggah bukti yang benar."}
             </p>
           ) : (
             <QrisPayment
@@ -536,20 +558,21 @@ export default async function OrderPage({
             />
           )}
           <section className="proof-upload-panel">
-            {rejected && submission?.rejection_reason && (
-              <p className="payment-status rejected" role="alert">
-                {submission.rejection_reason}
+            {rejected && submission?.reason && (
+              <p role="alert">
+                {submission.reason === "BLUR"
+                  ? en
+                    ? "The image is unreadable."
+                    : "Gambar tidak terbaca."
+                  : submission.reason === "AMOUNT"
+                    ? en
+                      ? "The amount does not match."
+                      : "Nominal tidak sesuai."
+                    : en
+                      ? "This receipt was already used."
+                      : "Bukti sudah digunakan."}
               </p>
             )}
-            <h2>
-              {rejected
-                ? en
-                  ? "Upload new proof"
-                  : "Unggah ulang bukti"
-                : en
-                  ? "Submit payment proof"
-                  : "Ajukan bukti pembayaran"}
-            </h2>
             <p>
               {en
                 ? "JPG, PNG, or WebP · Up to 4 MB"
@@ -562,9 +585,6 @@ export default async function OrderPage({
             )}
             <form action={submitPaymentProofWithFeedback}>
               <input type="hidden" name="orderId" value={id} />
-              {trackedToken && (
-                <input type="hidden" name="accessToken" value={trackedToken} />
-              )}
               <label>
                 {en ? "Payment proof" : "Bukti pembayaran"}
                 <input
@@ -582,11 +602,6 @@ export default async function OrderPage({
         </>
       )}
       <OrganizerSupport locale={locale} />
-      <p>
-        {en
-          ? "Save this private order link to check your status later. Do not share it."
-          : "Simpan link pesanan ini untuk melanjutkan pembayaran atau melihat statusnya nanti. Jangan bagikan tautannya."}
-      </p>
     </main>
   );
 }

@@ -18,6 +18,7 @@ const kinds: Record<string, [string, string]> = {
   CHECKOUT: ["Pesanan dibuat", "Order created"],
   REMINDER: ["Pengingat pembayaran", "Payment reminder"],
   ORDER_PROOF: ["Bukti tiket diterima", "Ticket proof received"],
+  ORDER_REJECTED: ["Bukti tiket ditolak", "Ticket proof rejected"],
   ORDER_EXPIRED: ["Reservasi berakhir", "Reservation expired"],
   HELP: ["Bantuan pembayaran", "Payment help requested"],
   RESTORED: ["Reservasi dipulihkan", "Reservation restored"],
@@ -49,6 +50,7 @@ const statuses = [
   "FAILED",
   "UNKNOWN",
   "SIMULATED",
+  "CANCELLED",
 ];
 
 export default async function Deliveries({
@@ -80,6 +82,16 @@ export default async function Deliveries({
     process.env.UAT_MODE !== "true";
   const [clock] =
     await db()`SELECT now() AS current_at, (SELECT string_agg(hours::text,', ' ORDER BY hours DESC) FROM payment_reminder_hours) AS hours`;
+  const [backlog] = await db()`SELECT count(*)::int AS due,
+    floor(extract(epoch FROM now()-min(due_at))/60)::int AS minutes,
+    (SELECT count(*)::int FROM orders o WHERE is_demo=${demo} AND status IN ('PENDING','PAYMENT_REJECTED')
+      AND expires_at<=now()-interval '5 minutes'
+      AND NOT EXISTS(SELECT FROM payment_submissions p WHERE p.source_type='ORDER' AND p.source_id=o.id AND p.status='SUBMITTED')) AS overdue
+    FROM (SELECT CASE WHEN j.status='PROCESSING' THEN j.updated_at+interval '5 minutes' ELSE j.next_attempt_at END AS due_at
+      FROM delivery_jobs j LEFT JOIN orders o ON o.id=j.order_id LEFT JOIN donations d ON d.id=j.donation_id
+      WHERE coalesce(o.is_demo,d.is_demo)=${demo} AND
+      ((j.status='PROCESSING' AND j.updated_at<now()-interval '5 minutes') OR
+       ((j.status='PENDING' OR (j.status='FAILED' AND j.failure_class='TEMPORARY')) AND j.attempts<5 AND j.next_attempt_at<=now()))) jobs`;
   const now = new Date(clock.current_at).getTime();
   const waiting = (date: Date) => {
     const minutes = Math.max(
@@ -129,6 +141,13 @@ export default async function Deliveries({
           {en
             ? "Delivery actions are disabled by the production gates."
             : "Tindakan pengiriman dinonaktifkan oleh gerbang produksi."}
+        </p>
+      )}
+      {(backlog.minutes >= 5 || backlog.overdue > 0) && (
+        <p role="alert">
+          {en
+            ? `Check the scheduler. ${backlog.due} jobs due, oldest ${backlog.minutes ?? 0} min late. ${backlog.overdue} reservations overdue by at least 5 min.`
+            : `Periksa penjadwal. ${backlog.due} tugas menunggu, paling lama ${backlog.minutes ?? 0} menit. ${backlog.overdue} reservasi lewat batas minimal 5 menit.`}
         </p>
       )}
       {quotaUsed !== null && (

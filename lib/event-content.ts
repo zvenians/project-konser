@@ -1,34 +1,31 @@
+import { schedule } from "./schedule.ts";
+
 export const eventOrganizer = "Gereja Advent Firdaus Tanah Karo";
+const dateId = schedule.date.id;
 
 export const eventContent = {
   id: {
     organizer: eventOrganizer,
-    headline:
-      "Bersama dalam pujian, bersatu dalam pelayanan, dan bergandengan tangan membangun rumah Tuhan.",
+    time: schedule.time,
+    date: dateId,
     about: [
-      "Symphony of Faith merupakan konser rohani yang diselenggarakan sebagai bentuk pelayanan dan ungkapan syukur kepada Tuhan, sekaligus menjadi sarana penggalangan dana untuk mendukung pembangunan Gereja Masehi Advent Hari Ketujuh Jemaat Firdaus Sumbul.",
-      "Melalui alunan musik, pujian, dan lagu-lagu rohani, acara ini mengajak setiap orang untuk memuliakan Tuhan serta mengambil bagian dalam mewujudkan pembangunan rumah ibadah yang lebih baik.",
-      "Mari menjadi bagian dari Symphony of Faith dan dukung pembangunan Gereja Firdaus Sumbul!",
+      "Symphony of Faith adalah konser rohani untuk menggalang dana pembangunan gereja GMAHK Jemaat Firdaus Sumbul.",
     ],
     seoTitle: "Symphony of Faith | Konser Rohani Medan 2027",
-    seoDescription:
-      "Konser rohani oleh Gereja Advent Firdaus Tanah Karo untuk mendukung pembangunan GMAHK Jemaat Firdaus Sumbul. 7 Februari 2027 di Tiara Convention Hall, Medan.",
+    seoDescription: `Konser rohani oleh Gereja Advent Firdaus Tanah Karo untuk mendukung pembangunan GMAHK Jemaat Firdaus Sumbul. ${dateId} di Tiara Convention Hall, Medan.`,
     contributionDescription:
-      "Dukung pembangunan Gereja Firdaus Sumbul melalui kontribusi yang terpisah dari pembelian tiket.",
+      "Dukung pembangunan gereja. Kontribusi ini tidak termasuk tiket.",
   },
   en: {
     organizer: eventOrganizer,
-    headline:
-      "Together in praise, united in service, and joining hands to build the house of God.",
+    time: schedule.time,
+    date: schedule.date.en,
     about: [
-      "Symphony of Faith is a sacred music concert held as an act of service and thanksgiving to God, while raising funds to support the construction of the Firdaus Sumbul congregation's Seventh-day Adventist church.",
-      "Through music, praise, and sacred songs, the concert invites everyone to glorify God and take part in building a better place of worship.",
-      "Be part of Symphony of Faith and support the construction of Firdaus Sumbul Church!",
+      "Symphony of Faith is a sacred music concert raising funds to build a church for the Firdaus Sumbul Seventh-day Adventist congregation.",
     ],
     seoTitle: "Symphony of Faith | Sacred Music Concert Medan 2027",
-    seoDescription:
-      "A sacred music concert by Gereja Advent Firdaus Tanah Karo supporting the construction of Firdaus Sumbul Seventh-day Adventist Church. February 7, 2027, Medan.",
+    seoDescription: `A sacred music concert by Gereja Advent Firdaus Tanah Karo supporting the construction of Firdaus Sumbul Seventh-day Adventist Church. ${schedule.date.en}, Medan.`,
     contributionDescription:
-      "Support the construction of Firdaus Sumbul Church through a contribution separate from ticket purchases.",
+      "Help build the church. Contributions do not include tickets.",
   },
 } as const;

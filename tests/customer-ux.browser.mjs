@@ -22,6 +22,7 @@ for (const [id, pkg, file] of [
   );
 for (const [id, file] of [
   ["@/lib/giving", "lib/giving.ts"],
+  ["./schedule.ts", "lib/schedule.ts"],
   ["@/lib/secondary-messages", "lib/secondary-messages.ts"],
   ["@/components/donation-form", "components/donation-form.tsx"],
   ["checkout", "components/checkout-cart.tsx"],
@@ -50,7 +51,7 @@ sources["@/lib/cart"] =
   `exports.useCart = () => [{'11111111-1111-4111-8111-111111111111':1}, () => {}];`;
 sources["@/lib/locale-format"] =
   `exports.formatRupiah = n => 'Rp'+n.toLocaleString('id-ID');`;
-sources["@/app/actions"] =
+sources["@/lib/buyer-checkout"] =
   `exports.reserveWithFeedback = exports.submitDonationWithFeedback = async (_, form) => {
   window.submissions.push(Object.fromEntries(form)); return 'INVALID_INPUT';
 };`;
@@ -91,25 +92,23 @@ try {
   await page.locator('#root button[type="submit"]').click();
   await page.getByRole("alert").waitFor();
   const first = await page.evaluate(() => submissions[0]);
-  await page.reload();
-  await name.waitFor();
-  await page.waitForFunction(
-    () =>
-      document.querySelector('input[name="name"]').value === "Maria Example",
-  );
-  assert.equal(
-    await page.locator('input[name="recoveryToken"]').inputValue(),
-    first.recoveryToken,
-  );
   await page.evaluate(() => renderForm("id"));
   await page.getByText("Nama donatur", { exact: true }).waitFor();
   assert.equal(await name.inputValue(), "Maria Example");
   await page.locator('#root button[type="submit"]').click();
-  await page.waitForFunction(() => submissions.length === 1);
-  const retry = await page.evaluate(() => submissions[0]);
+  await page.waitForFunction(() => submissions.length === 2);
+  const retry = await page.evaluate(() => submissions[1]);
   assert.equal(retry.idempotencyKey, first.idempotencyKey);
   assert.equal(retry.recoveryToken, first.recoveryToken);
+  await page.reload();
+  await name.waitFor();
+  assert.equal(await name.inputValue(),"");
+  assert.equal(await page.locator('input[name="phone"]').inputValue(),"");
+  assert.equal(await page.locator('input[name="email"]').inputValue(),"");
   await page.evaluate(() => renderForm("en", "Pilar Iman"));
+  await name.fill("Maria Example");
+  await page.locator('input[name="phone"]').fill("081234567892");
+  await page.locator('input[name="email"]').fill("other@example.com");
   await page.waitForFunction(
     () => document.querySelector('input[name="amount"]').readOnly,
   );
@@ -118,8 +117,8 @@ try {
     "2000000",
   );
   await page.locator('#root button[type="submit"]').click();
-  await page.waitForFunction(() => submissions.length === 2);
-  const changed = await page.evaluate(() => submissions[1]);
+  await page.waitForFunction(() => submissions.length === 1);
+  const changed = await page.evaluate(() => submissions[0]);
   assert.notEqual(changed.idempotencyKey, first.idempotencyKey);
   assert.notEqual(changed.recoveryToken, first.recoveryToken);
   await page.evaluate(() => renderForm("en", undefined, "checkout"));
@@ -128,8 +127,8 @@ try {
   await page.locator('input[name="phone"]').fill("081234567891");
   await page.locator('input[name="email"]').fill("checkout@example.com");
   await page.locator('#root button[type="submit"]').click();
-  await page.waitForFunction(() => submissions.length === 3);
-  assert.equal((await page.evaluate(() => submissions[2])).website, "");
+  await page.waitForFunction(() => submissions.length === 2);
+  assert.equal((await page.evaluate(() => submissions[1])).website, "");
   await page.evaluate(() => renderForm("id", undefined, "checkout"));
   assert.equal(await name.inputValue(), "Checkout Buyer");
   await page.evaluate(() => renderForm("id", "persembahan-sukacita"));
@@ -145,11 +144,14 @@ try {
     await amount.fill(bad);
     assert.equal(await amount.evaluate((el) => el.checkValidity()), false);
   }
+  assert.equal(await name.inputValue(),"");
+  await name.fill("New Buyer");
+  await page.locator('input[name="phone"]').fill("081234567899");
   await amount.fill("12345");
   await page.getByText("Persembahan Sukacita · Rp12.345").waitFor();
   await page.locator('#root button[type="submit"]').click();
-  await page.waitForFunction(() => submissions.length === 4);
-  const gift = await page.evaluate(() => submissions[3]);
+  await page.waitForFunction(() => submissions.length === 3);
+  const gift = await page.evaluate(() => submissions[2]);
   assert.equal(gift.amount, "12345");
   assert.equal(gift.tier, "persembahan-sukacita");
   assert.equal(gift.locale, "id");
@@ -161,7 +163,7 @@ try {
     name: "proof.png",
     mimeType: "image/png",
     buffer: Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=",
+      "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==",
       "base64",
     ),
   });

@@ -1,3 +1,4 @@
+import { schedule } from "./schedule.ts";
 import "server-only";
 import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
 import QRCode from "qrcode";
@@ -52,7 +53,7 @@ export async function createUatPdf({
   text("SYMPHONY OF FAITH", 32, 310, 24, bold);
   text(name, 32, 259, 30, bold);
   text(`Rp ${price.toLocaleString("id-ID")}`, 32, 228, 18);
-  text("7 February 2027 | 19:00-22:00 WIB", 32, 194, 12);
+  text(schedule.date.en+" | "+schedule.time.replace("–","-"), 32, 194, 12);
   text("Tiara Convention Hall, Medan", 32, 173, 12);
   text(`Synthetic UAT ID: ${id}`, 32, 121, 10);
   const qr = await pdf.embedPng(

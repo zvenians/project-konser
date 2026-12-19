@@ -6,6 +6,9 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { countdown } from "../lib/event.ts";
+import { normalizeStreamConfig, playbackAllowed } from "../lib/streaming.ts";
+import { settingValue } from "../lib/settings.ts";
 import { eventContent, eventOrganizer } from "../lib/event-content.ts";
 import {
   organizerSupport,
@@ -19,7 +22,7 @@ import {
 } from "../lib/event.ts";
 
 const require = createRequire(import.meta.url);
-function load(file, imports) {
+function load(file, imports, globals = {}) {
   const code = ts.transpileModule(
     readFileSync(new URL(`../${file}`, import.meta.url), "utf8"),
     {
@@ -30,11 +33,11 @@ function load(file, imports) {
     },
   ).outputText;
   const exports = {};
-  new Function("require", "exports", code)((name) => {
+  new Function("require", "exports", ...Object.keys(globals), code)((name) => {
     if (name === "react/jsx-runtime") return require(name);
     assert.ok(name in imports, `Unexpected import: ${name}`);
     return imports[name];
-  }, exports);
+  }, exports, ...Object.values(globals));
   return exports;
 }
 const { SocialIcon } = load("components/social-icon.tsx", {});
@@ -86,6 +89,111 @@ function nodes(node) {
   return [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)];
 }
 const TicketPicker = () => null;
+
+test("separate ticket pickers share quantities, inventory limits and one mixed cart", async () => {
+  const { tree } = await homepage({ locale: "id", streamAvailable: 2 });
+  const [venue, stream] = tree.filter(n => n.type === TicketPicker);
+  let cart = {};
+  const picker = load("components/ticket-picker.tsx", {
+    react: { useState: value => [value], useRef: () => ({}), useEffect() {} },
+    "motion/react": { AnimatePresence: "div", motion: { output: "output", div: "div" } },
+    "next/link": { default: "a" },
+    "lucide-react": { Minus: "i", Plus: "i", X: "i", ArrowRight: "i", Info: "i" },
+    "@/lib/cart": { useCart: () => [cart, update => { cart = update(cart); }] },
+    "@/lib/locale-format": { formatRupiah: String },
+  });
+  const view = section => nodes(picker.TicketPicker(section.props));
+  const button = (section, sign) => view(section).find(n =>
+    n.props?.["aria-label"] === sign + " " + section.props.options[0].name);
+  button(venue, "+").props.onClick();
+  button(stream, "+").props.onClick();
+  button(stream, "+").props.onClick();
+  assert.equal(button(stream, "+").props.disabled, true);
+  assert.equal(button(venue, "+").props.disabled, true);
+  assert.equal(view(stream).some(n => n.props?.href === "/checkout"), false);
+  const total = view(venue).find(n => n.props?.className === "cart-total");
+  assert.equal(total.props.children[1].props.children, "6000000");
+  button(stream, "−").props.onClick();
+  assert.equal(cart[stream.props.options[0].id], 1);
+});
+
+test("concert clock uses server time through sleep, offline and reconnect, then cleans up", async () => {
+  const start = Date.parse(event.startsAt);
+  const end = Date.parse(event.endsAt);
+  assert.deepEqual(countdown(start - 86400001).values, [1, 0, 0, 1]);
+  assert.deepEqual(countdown(start - 1).values, [0, 0, 0, 1]);
+  assert.equal(countdown(start, "bad").phase, "invalid");
+  const window = new EventTarget();
+  const document = new EventTarget();
+  let elapsed = 0, calls = 0, state, effect;
+  const { EventCountdown } = load("components/event-countdown.tsx", {
+    "@/lib/event": { event, countdown },
+    react: {
+      useEffect: fn => { effect = fn; },
+      useState: initial => [state ?? initial, next => {
+        state = typeof next === "function" ? next(state) : next;
+      }],
+    },
+  }, {
+    window, document, navigator: { onLine: true },
+    Date: { now: () => 0, parse: Date.parse }, performance: { now: () => elapsed },
+    fetch: async () => {
+      calls++;
+      if (calls === 2) throw new Error("offline");
+      return Response.json({ now: start - 1000 + elapsed, live: calls >= 3 });
+    },
+  });
+  const render = (locale = "id") => renderToStaticMarkup(EventCountdown({ locale, initialNow: start - 100 * 86400000 }));
+  assert.match(render(), /100/);
+  assert.match(render("en"), /Seconds/);
+  const cleanup = effect();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    await flush();
+    assert.equal(state.now, start - 1000);
+    elapsed = 1000;
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    assert.match(render(), /Konser dijadwalkan mulai/);
+    assert.match(render(), /belum tersinkron/);
+    window.dispatchEvent(new Event("online"));
+    await flush();
+    assert.match(render(), /Konser sedang berlangsung/);
+    assert.doesNotMatch(render(), /Detik/);
+    elapsed += end - start;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    assert.match(render("en"), /concert has ended/);
+  } finally {
+    cleanup();
+  }
+  window.dispatchEvent(new Event("focus"));
+  assert.equal(calls, 4);
+});
+
+test("event-time returns only DB time and readiness-gated public live status", async () => {
+  const instant = new Date(event.startsAt);
+  const setting = { provider: "youtube", state: "LIVE", viewerAccess: true, videoId: "abcdefghijk" };
+  let ready = false;
+  const { GET } = load("app/api/event-time/route.ts", {
+    "@/lib/db": { db: () => async () => [{ instant, setting }] },
+    "@/lib/event": { event },
+    "@/lib/demo-config": { demoModeEnabled: () => false },
+    "@/lib/production-readiness": { productionReadiness: async (mode, purpose) => {
+      assert.deepEqual([mode, purpose], ["LIVESTREAM", "playback"]);
+      return { ready };
+    } },
+    "@/lib/settings": { settingValue },
+    "@/lib/streaming": { normalizeStreamConfig, playbackAllowed },
+  });
+  for (const [enabled, provider, expected] of [[false,"youtube",false], [true,"youtube",true], [true,"simulation",false]]) {
+    ready = enabled;
+    setting.provider = provider;
+    const response = await GET();
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { now: +instant, live: expected });
+  }
+});
 async function homepage({
   locale,
   venueReady = true,
@@ -136,6 +244,7 @@ async function homepage({
       Clock3: "i",
       ArrowUpRight: "i",
     },
+    "@/components/event-countdown": { EventCountdown: "countdown" },
     "@/components/ticket-picker": { TicketPicker },
     "@/components/share-button": { ShareButton: "span" },
     "@/components/event-motion": { EventMotion: "span" },
@@ -169,7 +278,7 @@ async function homepage({
               ? venueReady
               : mode === "DONATION"
                 ? donationReady
-                : true,
+                : streamingReady,
         };
       },
     },
@@ -189,19 +298,21 @@ test("homepage venue CTA follows readiness, sale switch and stock while livestre
       const cta = nodes(actions).find(
         (n) => n.props?.className === "event-cta",
       );
-      assert.equal(cta.type, "button");
-      assert.equal(cta.props.disabled, true);
-      assert.equal(cta.props.href, undefined);
-      assert.match(
-        cta.props.children,
-        state.available === 0
-          ? /habis|sold out/
-          : /belum tersedia|not available yet/,
-      );
+      assert.equal(cta.props.href, "#livestream");
+      assert.equal(cta.props.children, locale === "id" ? "Beli akses livestream" : "Buy livestream access");
+      for (const closed of [{ streamingReady: false }, { streamSaleEnabled: false }, { streamAvailable: 0 }]) {
+        const both = await homepage({ locale, ...state, ...closed });
+        const button = both.tree.find(n => n.props?.className === "event-cta");
+        assert.equal(button.props.disabled, true);
+        assert.equal(button.props.href, undefined);
+        assert.ok(both.tree.some(n => n.props?.href?.startsWith("/donate?tier=")));
+      }
       const pickers = tree.filter((n) => n.type === TicketPicker);
       assert.ok(pickers[0].props.options.every((o) => !o.active));
       assert.ok(pickers[1].props.options.every((o) => o.active));
     }
+    const venueOnly = await homepage({ locale, streamingReady: false });
+    assert.equal(venueOnly.tree.find(n => n.props?.className === "event-cta").props.href, "#tickets");
     const { tree } = await homepage({ locale });
     const actions = tree.find((n) => n.props?.className === "event-actions");
     assert.ok(
@@ -236,7 +347,7 @@ test("closed donations have no purchase links; ready and demo donations retain l
         ...contributionTiers.map(t => "/donate?tier=" + encodeURIComponent(t.name)),
         "/donate?tier=persembahan-sukacita",
       ]);
-      assert.ok(JSON.stringify(links.at(-1)).includes(locale === "en" ? "Any amount" : "Nominal seikhlasnya"));
+      assert.ok(JSON.stringify(links.at(-1)).includes(locale === "en" ? "Enter your own amount." : "Isi nominal sendiri."));
       if (state.demo) assert.deepEqual(open.checks, []);
     }
   }
@@ -252,7 +363,7 @@ test("homepage livestream availability is bounded by shared PDF stock and option
       [{ streamAvailable: 3, streamLimit: 2 }, 2, true],
       [{ streamAvailable: 3, streamLimit: 2, streamReserved: 2 }, 0, false],
       [{ streamAvailable: 3, streamLimit: 2, streamReserved: 5 }, 0, false],
-      [{ streamAvailable: 3, streamingReady: false }, 3, true],
+      [{ streamAvailable: 3, streamingReady: false }, 3, false],
       [{ streamAvailable: 3, streamSaleEnabled: false }, 3, false],
     ]) {
       const { tree } = await homepage({ locale, ...state });
@@ -295,16 +406,7 @@ test("home and checkout include shared support; accessibility remains a separate
   assert.match(checkout, /<OrganizerSupport locale=\{locale\}/);
 });
 
-test("homepage renders the official narrative in exactly three paragraphs and preserves official channel URLs", async () => {
-  assert.deepEqual(eventContent.id.about, [
-    "Symphony of Faith merupakan konser rohani yang diselenggarakan sebagai bentuk pelayanan dan ungkapan syukur kepada Tuhan, sekaligus menjadi sarana penggalangan dana untuk mendukung pembangunan Gereja Masehi Advent Hari Ketujuh Jemaat Firdaus Sumbul.",
-    "Melalui alunan musik, pujian, dan lagu-lagu rohani, acara ini mengajak setiap orang untuk memuliakan Tuhan serta mengambil bagian dalam mewujudkan pembangunan rumah ibadah yang lebih baik.",
-    "Mari menjadi bagian dari Symphony of Faith dan dukung pembangunan Gereja Firdaus Sumbul!",
-  ]);
-  assert.equal(
-    eventContent.id.headline,
-    "Bersama dalam pujian, bersatu dalam pelayanan, dan bergandengan tangan membangun rumah Tuhan.",
-  );
+test("homepage keeps one mission paragraph, date, countdown and official channels", async () => {
   assert.equal(event.organizer, eventOrganizer);
   for (const locale of ["id", "en"]) {
     const { tree } = await homepage({ locale });
@@ -317,11 +419,14 @@ test("homepage renders the official narrative in exactly three paragraphs and pr
         .map((n) => n.props.children),
       eventContent[locale].about,
     );
-    assert.equal(
-      tree.find((n) => n.props?.className === "event-manifesto").props
-        .children[0].props.children,
-      eventContent[locale].headline,
-    );
+    assert.equal(eventContent[locale].about.length, 1);
+    assert.match(eventContent[locale].about[0], /Firdaus Sumbul/);
+    assert.ok(!tree.some(n => n.props?.className === "event-manifesto"));
+    const date = tree.find(n => n.type === "time");
+    assert.equal(date.props.dateTime, event.startsAt);
+    assert.match(date.props.children, locale === "id" ? /Minggu, 7 Maret 2027/ : /Sunday, March 7, 2027/);
+    assert.ok(eventContent[locale].seoDescription.includes(date.props.children));
+    assert.equal(tree[tree.indexOf(date)+1].type, "countdown");
     for (const platform of ["instagram", "facebook", "tiktok", "whatsapp"]) {
       const icon = SocialIcon({ platform });
       const html = renderToStaticMarkup(icon);

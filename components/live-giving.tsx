@@ -13,6 +13,8 @@ import "./live-giving.css";
 
 type Gift = { id: string; name: string; amount: number };
 type Config = {
+  scope: string;
+  cursor?: string;
   live: boolean;
   uat: boolean;
   min: number;
@@ -35,13 +37,25 @@ type History = { items: Entry[]; total: number; more: boolean };
 const api = "/api/livestream/giving";
 const money = (n: number) => "Rp" + Number(n).toLocaleString("id-ID");
 
-export function LiveGiving({
-  session,
-  locale,
-}: {
-  session: string;
-  locale: "id" | "en";
-}) {
+function stored(name: string, value?: string) {
+  try {
+    if (value === undefined) return sessionStorage.getItem(name);
+    if (value) sessionStorage.setItem(name, value);
+    else sessionStorage.removeItem(name);
+  } catch {
+    /* Storage may be disabled. */
+  }
+}
+type Props = { locale: "id" | "en"; session?: string };
+export function LiveGiving(props: Props) {
+  return <Panel key={props.session} {...props} />;
+}
+function Panel({ session, locale }: Props) {
+  const standalone = !session;
+  const access = useRef("");
+  const scope = useRef("");
+  const [notice, setNotice] = useState("");
+  const [burst, setBurst] = useState(0);
   const t = (id: string, en: string) => (locale === "id" ? id : en);
   const dialog = useRef<HTMLDialogElement>(null);
   const [cfg, setCfg] = useState<Config>();
@@ -59,51 +73,95 @@ export function LiveGiving({
   const [anonymous, hide] = useState(false);
   const [consent, allow] = useState(false);
   const call = useCallback(
-    async (path: string, body?: FormData | string) => {
+    async (path: string, body?: FormData | string, signal?: AbortSignal) => {
       const res = await fetch(api + path, {
         method: body ? "POST" : "GET",
         body,
         headers: {
-          "x-viewer-session": session,
+          ...(session ? { "x-viewer-session": session } : {}),
+          ...(access.current ? { "x-gift-access": access.current } : {}),
+          ...(scope.current ? { "x-gift-scope": scope.current } : {}),
           ...(typeof body === "string"
             ? { "Content-Type": "application/json" }
             : {}),
         },
         cache: "no-store",
-        signal: AbortSignal.timeout(body ? 30000 : 12000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(12000)])
+          : AbortSignal.timeout(body ? 30000 : 12000),
       });
-      if (!res.ok)
-        throw Error((await res.json().catch(() => ({}))).error || "RETRY");
+      if (!res.ok) {
+        const problem = await res.json().catch(() => ({}));
+        if (problem.error === "CONFLICT" && problem.id)
+          return Response.json({ id: problem.id, reconciled: true });
+        throw Error(problem.error || "RETRY");
+      }
       return res;
     },
     [session],
   );
   useEffect(() => {
+    if (standalone && location.hash) {
+      access.current = location.hash.slice(1);
+      window.history.replaceState(null, "", location.pathname);
+    }
+    let controller: AbortController | undefined;
     let stop = false,
       timer: number,
-      seen: Set<string> | undefined,
+      cursor: string | undefined,
       working = false,
       delay = 10000;
     async function poll() {
-      if (stop || working || document.hidden || !navigator.onLine) return;
+      if (stop) return;
+      if (document.hidden || !navigator.onLine) {
+        cursor = undefined;
+        controller?.abort();
+        setQueue([]);
+        setBurst(0);
+        return;
+      }
+      if (working) return;
       working = true;
+      controller = new AbortController();
       try {
-        const next: Config = await (await call("")).json();
-        if (stop) return;
-        const ids = new Set(next.recent.map((g) => g.id));
-        const extra = seen
-          ? next.recent.filter((g) => !seen!.has(g.id)).reverse()
+        const next: Config = await (
+          await call(standalone ? "?access" : "", undefined, controller.signal)
+        ).json();
+        if (stop || controller.signal.aborted) return;
+        scope.current = next.scope;
+        const ids = new Set(next.recent?.map((g) => g.id));
+        const previous = cursor;
+        const extra = previous
+          ? next.recent.filter((g) => BigInt(g.id) > BigInt(previous)).reverse()
           : [];
-        seen = ids;
+        if (
+          !next.cursor ||
+          !previous ||
+          BigInt(next.cursor) >= BigInt(previous)
+        )
+          cursor = next.cursor;
         setCfg(next);
-        setQueue((old) => old.filter((g) => ids.has(g.id)).concat(extra));
-        delay = next.live ? 10000 : 60000;
+        setQueue((old) =>
+          old
+            .filter((g) => ids.has(g.id))
+            .concat(extra)
+            .slice(0, 3),
+        );
+        setBurst(extra.length > 3 ? extra.length : 0);
+        delay = standalone ? 60000 : 10000;
         setOffline(false);
       } catch (e) {
         if (!stop) {
+          cursor = undefined;
+          setQueue([]);
+          setBurst(0);
+          setCfg((old) => (old ? { ...old, leaders: [], recent: [] } : old));
           setOffline(true);
           delay = Math.min(60000, delay * 2);
           if (e instanceof Error && e.message === "ACCESS") {
+            stored("sof_gift_" + scope.current + "_current", "");
+            stored("sof_gift_" + scope.current + "_key", "");
+            key.current = "";
             setCfg(undefined);
             dialog.current?.close();
             setHistory(undefined);
@@ -120,13 +178,16 @@ export function LiveGiving({
     void poll();
     document.addEventListener("visibilitychange", poll);
     window.addEventListener("online", poll);
+    window.addEventListener("offline", poll);
     return () => {
       stop = true;
+      controller?.abort();
+      window.removeEventListener("offline", poll);
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", poll);
       window.removeEventListener("online", poll);
     };
-  }, [call]);
+  }, [call, standalone]);
   const head = queue[0]?.id;
   useEffect(() => {
     if (head) {
@@ -146,13 +207,27 @@ export function LiveGiving({
       if (stopped || running || document.hidden) return;
       running = true;
       try {
-        const data: History = await (await call("?page=" + page)).json();
+        const data: History = await (
+          await call(view === "mine" ? "?page=" + page : "?detail=" + view)
+        ).json();
         if (!stopped) {
           setHistory(data);
           setError((e) => (e === "RETRY" ? "" : e));
         }
-      } catch {
-        if (!stopped) setError("RETRY");
+      } catch (e) {
+        if (!stopped) {
+          const code = e instanceof Error ? e.message : "RETRY";
+          if (code === "MISSING" || code === "ACCESS") {
+            setHistory(undefined);
+            stored("sof_gift_" + scope.current + "_current", "");
+            if (code === "ACCESS") {
+              setCfg(undefined);
+              dialog.current?.close();
+            }
+            setError(code);
+            stopped = true;
+          } else setError("RETRY");
+        }
       } finally {
         running = false;
         if (!stopped) {
@@ -172,16 +247,55 @@ export function LiveGiving({
   const ready = Boolean(cfg);
   useEffect(() => {
     if (!ready) return;
-    const saved = sessionStorage.getItem("sof_gift_current");
-    if (saved && /^[a-f0-9-]{36}$/.test(saved)) {
+    const saved = stored("sof_gift_" + scope.current + "_current");
+    const target =
+      saved && /^[a-f0-9-]{36}$/.test(saved) ? saved : standalone ? "mine" : "";
+    if (target) {
       const frame = requestAnimationFrame(() => {
-        setView(saved);
+        setView(target);
         dialog.current?.showModal();
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [ready]);
-  if (!cfg) return null;
+  }, [ready, standalone]);
+  if (!cfg)
+    return standalone ? (
+      <section className="lgift">
+        <p>
+          {t(
+            "Gunakan email donasi untuk meminta tautan pribadi. Tautan berlaku 7 hari.",
+            "Request a private link using your donation email. It expires in 7 days.",
+          )}
+        </p>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const email = new FormData(e.currentTarget).get("email");
+            setBusy(true);
+            try {
+              await call("?reissue", JSON.stringify({ email }));
+              setNotice(
+                t(
+                  "Jika ada donasi, cek email dan folder spam.",
+                  "If donations match, check your inbox and spam folder.",
+                ),
+              );
+            } catch {
+              setNotice(t("Coba lagi nanti.", "Please try again later."));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <label>
+            Email
+            <input type="email" name="email" required maxLength={254} />
+          </label>
+          <button disabled={busy}>{t("Kirim tautan", "Send link")}</button>
+        </form>
+        <p role="status">{notice}</p>
+      </section>
+    ) : null;
   const statuses: Record<string, string> = {
     VERIFIED: t("Sudah dikonfirmasi", "Confirmed"),
     PENDING: t("Menunggu pembayaran", "Awaiting payment"),
@@ -191,6 +305,14 @@ export function LiveGiving({
     EXCLUDED: t("Hubungi panitia", "Contact the organizer"),
   };
   const errors: Record<string, string> = {
+    MISSING: t(
+      "Donasi tidak ditemukan. Lihat Donasi saya.",
+      "Donation unavailable. Open My donations.",
+    ),
+    RATE: t(
+      "Tunggu beberapa menit sebelum mencoba lagi.",
+      "Please wait a few minutes before retrying.",
+    ),
     REVIEW_REQUIRED: t(
       "Bukti ditolak tiga kali. Hubungi panitia di 0823-7921-9493.",
       "Three proofs were declined. Contact the organizer at +62 823 7921 9493.",
@@ -214,8 +336,8 @@ export function LiveGiving({
       "Check your viewing session.",
     ),
     LIMIT: t(
-      "Cek Donasi saya sebelum mencoba lagi nanti.",
-      "Check My donations before trying again later.",
+      "Maksimal tiga donasi belum dibayar. Unggah bukti di Donasi saya.",
+      "Up to three unpaid donations. Upload proof in My donations.",
     ),
     STALE: t(
       "Cek status terbaru di Donasi saya.",
@@ -229,10 +351,10 @@ export function LiveGiving({
   const d = history?.items.find((item) => item.id === view);
   function open(next: string, p = 0) {
     if (lock.current) return;
-    if (p !== page) setHistory(undefined);
+    setHistory(undefined);
     if (next === "mine" || next === "new")
-      sessionStorage.removeItem("sof_gift_current");
-    else sessionStorage.setItem("sof_gift_current", next);
+      stored("sof_gift_" + scope.current + "_current", "");
+    else stored("sof_gift_" + scope.current + "_current", next);
     setView(next);
     setPage(p);
     setError("");
@@ -248,7 +370,7 @@ export function LiveGiving({
       await task();
     } catch (e) {
       if (e instanceof Error && e.message === "CONFLICT") {
-        sessionStorage.removeItem("sof_gift_key");
+        stored("sof_gift_" + scope.current + "_key", "");
         key.current = "";
       }
       setError(e instanceof Error ? e.message : "RETRY");
@@ -264,8 +386,8 @@ export function LiveGiving({
       if (view === "new") {
         if (!validAmount(amount, cfg!.min, cfg!.max)) throw Error("AMOUNT");
         key.current ||=
-          sessionStorage.getItem("sof_gift_key") || crypto.randomUUID();
-        sessionStorage.setItem("sof_gift_key", key.current);
+          stored("sof_gift_" + scope.current + "_key") || crypto.randomUUID();
+        stored("sof_gift_" + scope.current + "_key", key.current);
         const result = await (
           await call(
             "",
@@ -280,14 +402,15 @@ export function LiveGiving({
             }),
           )
         ).json();
-        sessionStorage.removeItem("sof_gift_key");
+        stored("sof_gift_" + scope.current + "_key", "");
         key.current = "";
         setAmount("");
         hide(false);
         allow(false);
         setHistory(undefined);
-        sessionStorage.setItem("sof_gift_current", result.id);
+        stored("sof_gift_" + scope.current + "_current", result.id);
         setView(result.id);
+        if (result.reconciled) setError("CONFLICT");
       } else {
         data.set("id", view);
         await call("", data);
@@ -321,6 +444,20 @@ export function LiveGiving({
         </div>
       )}
       <button onClick={() => open("mine")}>{mine}</button>
+      {!standalone && (
+        <a href="/livestream/giving">
+          {t("Akses riwayat tanpa siaran", "Access history without playback")}
+        </a>
+      )}
+      {burst > 0 && (
+        <p role="status">
+          {burst === 100 ? "100+" : burst}{" "}
+          {t(
+            "donasi baru dibagikan. Lihat Donasi terbaru.",
+            "new shared gifts. See Latest donations.",
+          )}
+        </p>
+      )}
       {offline && (
         <p role="status">{t("Mencoba menyambung kembali…", "Reconnecting…")}</p>
       )}
@@ -328,8 +465,7 @@ export function LiveGiving({
         <p role="status" key={head} className="thanks">
           {t("Terima kasih, ", "Thank you, ")}
           {queue[0].name}
-          {t(", atas donasinya sebesar ", ", for your gift of ")}
-          {money(queue[0].amount)}!
+          {t(", atas donasimu!", ", for your gift!")}
         </p>
       )}
       {cfg.leaderboard && (
@@ -376,14 +512,18 @@ export function LiveGiving({
         ref={dialog}
         data-lenis-prevent=""
         aria-labelledby="gift-title"
+        onCancel={(e) => {
+          if (lock.current) e.preventDefault();
+        }}
         onClose={() => {
-          sessionStorage.removeItem("sof_gift_current");
+          stored("sof_gift_" + scope.current + "_current", "");
           setView("");
         }}
       >
         <header>
           <h2 id="gift-title">{view === "new" ? donate : mine}</h2>
           <button
+            disabled={busy}
             aria-label={t("Tutup", "Close")}
             onClick={() => dialog.current?.close()}
           >
@@ -495,7 +635,11 @@ export function LiveGiving({
                   {money(history.total)}
                 </p>
                 {!history.items.length && (
-                  <p>{t("Belum ada donasi.", "No donations yet.")}</p>
+                  <p>
+                    {page
+                      ? t("Halaman kosong.", "Empty page.")
+                      : t("Belum ada donasi.", "No donations yet.")}
+                  </p>
                 )}
                 {history.items.map((item) => (
                   <button

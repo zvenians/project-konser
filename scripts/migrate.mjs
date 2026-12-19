@@ -24,6 +24,12 @@ try {
       // transaction so schema changes and the ledger always commit together.
       const body = (await fs.readFile(path.join(directory, name), "utf8")).trim()
         .replace(/^BEGIN;\s*/i, "").replace(/\s*COMMIT;$/i, "");
+      if (name === "052-reschedule.sql") {
+        const event = process.env.SOF_EVENT_ID;
+        if (!event && (target === "production" || !["localhost","127.0.0.1","[::1]"].includes(new URL(url).hostname)))
+          throw Error("Konfirmasi SOF_EVENT_ID setelah memeriksa jadwal.");
+        if (event) await tx`SELECT set_config('sof.event_id',${event},true)`;
+      }
       await tx.unsafe(body);
       await tx`INSERT INTO schema_migrations(name) VALUES (${name})`;
       return true;

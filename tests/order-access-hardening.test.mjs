@@ -278,8 +278,8 @@ test("buyer pages gate the first data query before rendering or fetching details
   ]) {
     const page = await source(path);
     const gate = page.slice(
-      page.indexOf("const [order] =") >= 0
-        ? page.indexOf("const [order] =")
+      page.indexOf("const snapshot =") >= 0
+        ? page.indexOf("const snapshot =")
         : page.indexOf("const [donation] ="),
       page.indexOf("if (!order)") >= 0
         ? page.indexOf("if (!order)")

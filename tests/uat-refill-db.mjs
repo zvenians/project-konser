@@ -102,6 +102,7 @@ try {
     }
   }
   const { createUatPdf } = isolatedModule("../lib/uat-ticket-pdf.ts", {
+    "./schedule.ts":await import("../lib/schedule.ts"),
     "server-only": {},
     "pdf-lib": pdf,
     qrcode: { default: QRCode },

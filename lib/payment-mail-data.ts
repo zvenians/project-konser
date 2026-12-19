@@ -13,8 +13,10 @@ export async function preparePaymentMail(jobId: string, origin: string) {
    WHEN rejection_reason ~* '(buram|tidak terbaca|blurry|unreadable)' THEN 'BLUR'
    WHEN rejection_reason ~* '(nominal|amount)' THEN 'AMOUNT'
    WHEN rejection_reason ~* '(duplikat|duplicate|sudah digunakan)' THEN 'DUPLICATE'
- END FROM payment_submissions WHERE source_type='DONATION' AND source_id=d.id AND status='REJECTED' AND id=(j.payload->>'proof')::uuid) AS "reasonCode",
- (SELECT count(*)::int FROM payment_submissions WHERE source_type='DONATION' AND source_id=d.id AND status='REJECTED') AS "rejectionCount",
+ END FROM payment_submissions WHERE source_type=CASE WHEN o.id IS NULL THEN 'DONATION' ELSE 'ORDER' END
+   AND source_id=coalesce(o.id,d.id) AND status='REJECTED' AND id=(j.payload->>'proof')::uuid) AS "reasonCode",
+ (SELECT count(*)::int FROM payment_submissions WHERE source_type=CASE WHEN o.id IS NULL THEN 'DONATION' ELSE 'ORDER' END
+   AND source_id=coalesce(o.id,d.id) AND status='REJECTED') AS "rejectionCount",
  (SELECT min(hours)::text FROM payment_reminder_hours)=j.payload->>'hours' AS "lastReminder",
  items.names AS items,items.quantity
  FROM delivery_jobs j LEFT JOIN orders o ON o.id=j.order_id LEFT JOIN donations d ON d.id=j.donation_id
@@ -27,6 +29,7 @@ export async function preparePaymentMail(jobId: string, origin: string) {
     "REMINDER",
     "RESTORED",
     "ORDER_EXPIRED",
+    "ORDER_REJECTED",
     "DONATION_CREATED",
     "DONATION_REJECTED",
   ].includes(row.topic)

@@ -1,3 +1,4 @@
+import { expireReservations } from "@/lib/orders";
 import { NextResponse } from "next/server";
 import {
   processDeliveryJobs,
@@ -15,7 +16,7 @@ async function run(request: Request) {
   if (
     !matchesWebhookSecret(
       secret,
-      request.headers.get("authorization")?.replace(/^Bearer /, "") || null,
+      request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1] ?? null,
     )
   )
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -38,12 +39,13 @@ async function run(request: Request) {
       );
     return runEmailDiagnostic(parsed.data);
   }
+  const expired = await expireReservations(null, "delivery").catch(() => null);
   const remindersQueued = await schedulePaymentMail().catch(() => null);
   const result = await processDeliveryJobs(60);
   await reconcileUatDeliveries();
   return NextResponse.json(
-    { ...result, remindersQueued },
-    { status: remindersQueued === null ? 503 : 200 },
+    { ...result, expired, remindersQueued },
+    { status: expired === null || remindersQueued === null ? 503 : 200 },
   );
 }
 

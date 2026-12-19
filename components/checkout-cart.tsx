@@ -4,7 +4,7 @@ import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { useFormStatus } from "react-dom";
 import { useActionState } from "react";
-import { reserveWithFeedback } from "@/app/actions";
+import { reserveWithFeedback } from "@/lib/buyer-checkout";
 import { useBuyerDraft } from "@/components/donation-form";
 import { customerFeedback } from "@/lib/secondary-messages";
 import { useCart } from "@/lib/cart";
@@ -45,13 +45,22 @@ export function CheckoutCart({
   idempotencyKey: string;
 }) {
   const [cart, setCart] = useCart();
-  const { draft, update, prepare } = useBuyerDraft("checkout", idempotencyKey);
+  const { draft, update, prepare, reset } = useBuyerDraft(
+    "checkout",
+    idempotencyKey,
+  );
   const [state, action, pending] = useActionState(
     async (previous: string, form: FormData) => {
       prepare(form);
       try {
         return await reserveWithFeedback(previous, form);
       } catch (error) {
+        if (
+          error instanceof Error &&
+          "digest" in error &&
+          String(error.digest).startsWith("NEXT_REDIRECT;")
+        )
+          reset();
         unstable_rethrow(error);
         return "REQUEST_FAILED";
       }
@@ -162,8 +171,8 @@ export function CheckoutCart({
         </div>
         <p>
           {locale === "id"
-            ? "Bayar dengan QRIS sesuai total pesanan, lalu unggah bukti pembayaran untuk diperiksa panitia."
-            : "Pay with QRIS using the exact order total, then upload your payment proof for the organizer to review."}
+            ? "Transfer sesuai total lewat QRIS, lalu unggah bukti pembayaran."
+            : "Pay the exact total via QRIS, then upload your receipt."}
         </p>
         {stale && (
           <p className="checkout-warning">
@@ -185,7 +194,7 @@ export function CheckoutCart({
                 name="name"
                 value={draft.name}
                 onChange={(e) => update({ name: e.target.value })}
-                autoComplete="name"
+                autoComplete="off"
                 minLength={2}
                 maxLength={100}
                 required
@@ -200,7 +209,7 @@ export function CheckoutCart({
                 maxLength={30}
                 type="tel"
                 inputMode="tel"
-                autoComplete="tel"
+                autoComplete="off"
                 placeholder="0812 3456 7890"
                 required
               />
@@ -217,7 +226,7 @@ export function CheckoutCart({
                 onChange={(e) => update({ email: e.target.value })}
                 maxLength={254}
                 type="email"
-                autoComplete="email"
+                autoComplete="off"
                 required={selected.some((item) => item.mode === "LIVESTREAM")}
               />
             </label>

@@ -16,6 +16,7 @@ const safe = Object.fromEntries(
 const env = {
   ...safe,
   SOF_SHOTS: process.env.SOF_SHOTS ?? "",
+  ...(process.env.SOF_TEST_PG_BIN ? { SOF_TEST_PG_BIN: process.env.SOF_TEST_PG_BIN } : {}),
   ...(process.env.RECOVERY_TEST_MODULE
     ? { RECOVERY_TEST_MODULE: process.env.RECOVERY_TEST_MODULE }
     : {}),
@@ -71,6 +72,9 @@ try {
       "lib",
       "components/stream-viewing-room.tsx",
       "components/live-giving.tsx",
+      "components/event-countdown.tsx",
+      "components/checkout-cart.tsx",
+      "components/ticket-picker.tsx",
       "components/payment-help.tsx",
       "components/donation-form.tsx",
       "components/reservation-countdown.tsx",
@@ -92,6 +96,7 @@ try {
     "uat-relay",
     "uat-refill",
     "access-history",
+    "reschedule",
     "stream-login",
   ])
     await run(["tests/" + test + "-db.mjs"]);

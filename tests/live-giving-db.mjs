@@ -14,6 +14,10 @@ import * as streaming from "../lib/streaming.ts";
 import * as proof from "../lib/payment-proof.ts";
 import * as cleanup from "../lib/payment-proof-cleanup.ts";
 
+process.env.STREAM_ACCESS_CODE_SECRET = "test-only".repeat(5);
+process.env.NEXT_PUBLIC_APP_URL = "https://example.test";
+const tasks = [],
+  mail = [];
 const uuid = crypto.randomUUID;
 const target = "postgres://postgres@127.0.0.1:58431/sof_operations_test";
 const schema = "live_giving_" + uuid().replaceAll("-", "");
@@ -36,7 +40,10 @@ async function setup() {
     // Actions publishes the service on loopback, while PostgreSQL sees its Docker bridge.
     assert.equal(new URL(target).hostname, "127.0.0.1");
     if (process.env.CI === "true")
-      assert.match(check.host, /^(?:127\.0\.0\.1|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/);
+      assert.match(
+        check.host,
+        /^(?:127\.0\.0\.1|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/,
+      );
     else assert.equal(check.host, "127.0.0.1");
     assert.equal(check.port, 58431);
     await tx`create schema ${tx(schema)}`;
@@ -113,7 +120,13 @@ let afterStore;
 const route = isolatedModule("../app/api/livestream/giving/route.ts", {
   ...deps,
   zod: { z },
-  "next/server": { after: () => {} },
+  "next/server": { after: (fn) => tasks.push(fn) },
+  "@/lib/settings": settings,
+  "@/lib/streaming": streaming,
+  "@/lib/demo-config": { demoModeEnabled: () => false },
+  "@/lib/providers": {
+    productionProviders: { email: { send: async (msg) => mail.push(msg) } },
+  },
   "@/lib/delivery-worker": { processDeliveryJobs: async () => {} },
   "@/lib/guest": guest,
   "@/lib/live-giving": live,
@@ -168,6 +181,7 @@ async function call(
   origin = "https://example.test",
 ) {
   const headers = { origin, "x-viewer-session": user.token };
+  if (user.link) headers["x-gift-access"] = user.link;
   const form = body instanceof FormData;
   if (body && !form) headers["content-type"] = "application/json";
   const method = body ? "POST" : "GET";
@@ -210,7 +224,7 @@ function upload(id, valid = true) {
       [
         valid
           ? Buffer.from(
-              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+              "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==",
               "base64",
             )
           : "invalid",
@@ -247,6 +261,13 @@ test("live giving on isolated loopback PostgreSQL", async (t) => {
   for (const eid of [event, other])
     await sql`insert into events(id,title,starts_at,ends_at,venue,instagram,timezone,checkin_opens_at,checkin_closes_at) values (${eid},'Live',now(),now()+interval '1 hour','Venue','test','Asia/Jakarta',now()-interval '1 hour',now()+interval '30 minutes')`;
   await sql`insert into donation_campaigns(event_id,title) values (${event},'One'),(${other},'Two')`;
+  const stream = {
+    state: "LIVE",
+    viewerAccess: true,
+    scheduledStart: new Date(Date.now() - 60000).toISOString(),
+    scheduledEnd: new Date(Date.now() + 3600000).toISOString(),
+  };
+  await sql`insert into site_settings(key,value) values('stream',${sql.json(stream)})`;
   const [a, b] = await buyer(event, "maya@example.test", 2);
   const [c] = await buyer(event, "other@example.test");
   const [outside] = await buyer(other, a.email);
@@ -260,7 +281,9 @@ test("live giving on isolated loopback PostgreSQL", async (t) => {
       { email: "" },
       { email: "invalid" },
       { email: a.email },
-      { amount: "-1" },
+      ...["", "0", "1e3", "NaN", "1.000", "01", "99999999999999", "-1"].map(
+        (amount) => ({ amount }),
+      ),
       { amount: "10000001" },
       { amount: "1.2" },
     ])
@@ -498,6 +521,82 @@ test("live giving on isolated loopback PostgreSQL", async (t) => {
       );
     },
   );
+  await t.test(
+    "35 and 100 approvals, stable cursor, old details and empty total",
+    async () => {
+      const [u] = await buyer(event, "burst@example.test");
+      let prev = (await get(u)).cursor;
+      let old;
+      for (const n of [35, 100]) {
+        const rows =
+          await sql`insert into donations(campaign_id,event_id,donor_digest,source,donor_name,donor_email,amount,publish,anonymous,price_mode,program_slug,contribution_tier)
+ select c.id,c.event_id,${guest.tokenDigest(u.email)},'LIVE','Burst',${u.email},101,true,false,'CUSTOM_AMOUNT','live','Donasi Livestream' from donation_campaigns c cross join generate_series(1,${n}::int) where c.event_id=${event} returning id`;
+        old ??= rows[0].id;
+        await sql`update donations set status='VERIFIED',verified_at=now(),bank_reference=id::text where id=ANY(${rows.map((x) => x.id)}::uuid[])`;
+        live.invalidateGiving();
+        const snap = await get(u);
+        assert.equal(
+          new Set(
+            snap.recent
+              .filter((x) => BigInt(x.id) > BigInt(prev))
+              .map((x) => x.id),
+          ).size,
+          n,
+        );
+        assert.equal((await get(u)).cursor, snap.cursor);
+        prev = snap.cursor;
+      }
+      assert.equal((await get(u, "?detail=" + old)).items[0].id, old);
+      await get(c, "?detail=" + old, 404);
+      const empty = await get(u, "?page=80");
+      assert.equal(empty.items.length, 0);
+      assert.equal(Number(empty.total), 135 * 101);
+    },
+  );
+  await t.test(
+    "no slot required, signed recovery, closed creation and proof",
+    async () => {
+      const [u] = await buyer(event, "recover@example.test");
+      const gift = await call(u, input(u));
+      for (const patch of [
+        { state: "WAITING" },
+        { state: "ENDED" },
+        { viewerAccess: false },
+        { scheduledStart: new Date(Date.now() + 30000).toISOString() },
+        { scheduledEnd: new Date(Date.now() - 1000).toISOString() },
+      ]) {
+        await sql`update site_settings set value=${sql.json({ ...stream, ...patch })} where key='stream'`;
+        assert.equal((await call(u, input(u), "", 409)).error, "CLOSED");
+      }
+      await sql`update stream_viewer_sessions set active=false,ended_at=now() where entitlement_id=${u.ent}`;
+      await get(u, "?page=0");
+      const stranger = { cookie: "", token: "" };
+      for (const email of ["absent@example.test", u.email])
+        assert.deepEqual(await call(stranger, { email }, "?reissue"), {
+          ok: true,
+        });
+      for (const task of tasks) await task();
+      assert.equal(mail.length, 1);
+      const link = mail[0].text.split("#")[1],
+        auth = { ...stranger, link };
+      await get({ ...auth, link: link + "x" }, "?page=0", 403);
+      await get(auth, "", 403);
+      await call(auth, input(u), "", 403);
+      assert.equal(
+        (await get(auth, "?detail=" + gift.id)).items[0].status,
+        "PENDING",
+      );
+      await call(auth, upload(gift.id));
+      const now = Date.now;
+      try {
+        Date.now = () => now() + 8 * 86400000;
+        await get(auth, "?page=0", 403);
+      } finally {
+        Date.now = now;
+      }
+      await sql`update site_settings set value=${sql.json(stream)} where key='stream'`;
+    },
+  );
   if (process.env.SOF_GIVING_LOAD === "1") {
     const viewers = [];
     for (let i = 0; i < 1000; i++)
@@ -518,10 +617,39 @@ test("live giving on isolated loopback PostgreSQL", async (t) => {
       console.log({
         count,
         errors,
+        p50: Math.round(timings[Math.ceil(0.5 * timings.length) - 1]),
+        p99: Math.round(timings[Math.ceil(0.99 * timings.length) - 1]),
         p95: Math.round(timings[Math.ceil(0.95 * timings.length) - 1]),
         pool: 8,
       });
       assert.equal(errors, 0);
     }
+  }
+});
+
+test("route bounds actual bytes with absent, malformed and lying lengths", async () => {
+  for (const [length, size, status] of [
+    ["-1", 1, 400],
+    ["NaN", 1, 400],
+    ["1e2", 1, 400],
+    ["0", 1, 400],
+    ["12", 1, 400],
+    ["4100001", 1, 413],
+    ["1", 4100001, 413],
+    [null, 4100001, 413],
+  ]) {
+    const headers = {
+      origin: "https://example.test",
+      "content-type": "multipart/form-data; boundary=x",
+    };
+    if (length !== null) headers["content-length"] = length;
+    const res = await route.POST(
+      new Request("https://example.test/api/livestream/giving", {
+        method: "POST",
+        headers,
+        body: new Uint8Array(size),
+      }),
+    );
+    assert.equal(res.status, status);
   }
 });

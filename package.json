@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "lint": "eslint app components/batch-import.tsx components/stream-viewing-room.tsx components/cart-clearer.tsx components/checkout-cart.tsx components/demo-check-in.tsx components/demo-reset.tsx components/event-motion.tsx components/public-navigation.tsx components/reservation-countdown.tsx components/share-button.tsx components/ticket-picker.tsx lib",
+    "lint": "eslint app components/batch-import.tsx components/stream-viewing-room.tsx components/cart-clearer.tsx components/checkout-cart.tsx components/demo-check-in.tsx components/demo-reset.tsx components/event-motion.tsx components/public-navigation.tsx components/reservation-countdown.tsx components/share-button.tsx components/ticket-picker.tsx components/event-countdown.tsx components/live-giving.tsx components/donation-form.tsx components/payment-help.tsx lib",
     "format": "prettier --write app components/cart-clearer.tsx components/checkout-cart.tsx components/event-motion.tsx components/public-navigation.tsx components/share-button.tsx components/ticket-picker.tsx lib scripts tests",
     "start": "next start",
     "db:migrate": "node scripts/migrate.mjs",
@@ -16,6 +16,7 @@
     "admin:create": "node scripts/create-admin.mjs"
   },
   "dependencies": {
+    "sharp": "0.35.5",
     "@aws-sdk/client-s3": "3.1186.0",
     "@base-ui/react": "^1.9.0",
     "@fontsource-variable/figtree": "^5.3.0",

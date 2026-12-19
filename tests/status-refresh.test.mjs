@@ -1,3 +1,4 @@
+import * as scheduleData from "../lib/schedule.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -22,11 +23,12 @@ async function render(
   submission,
   expired = false,
   locale = "en",
+  overrides = {},
 ) {
   const queries = [];
   let expiryCalls = 0;
   const imports = {
-    "@/lib/orders": { expireReservations: async () => { expiryCalls++; return 0; } },
+    "@/lib/orders": { expireReservations: async (target) => { assert.equal(target,id); expiryCalls++; return 0; } },
     "@/lib/production-readiness": { productionReadiness: async () => ({ ready: true }) },
     "@/lib/ticket-availability": { ticketAvailability: () => ({ active: true, available: 1 }) },
     "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -54,6 +56,7 @@ async function render(
     "@/lib/i18n": { getLocale: async () => locale },
     "@/lib/demo-config": { demoModeEnabled: () => false },
     "@/lib/uat-policy": { isUatMode: () => false },
+    "@/lib/schedule": scheduleData,
     "@/lib/locale-format": { formatRupiah: String },
     "@/lib/delivery-labels": { deliveryStatus: String },
     "@/lib/db": {
@@ -68,6 +71,8 @@ async function render(
               total: 100,
               amount: 100,
               expired,
+              verified_at: new Date(),
+              ...(typeof overrides==="function"?overrides(expiryCalls):overrides),
               server_now: new Date(),
               rejections: 0,
               expires_at: new Date(),
@@ -227,16 +232,22 @@ test("missing venue tickets keep fulfillment polling active even when delivery i
   );
   assert.ok(f.tree.some((n) => n.type === PaymentSuccess));
 });
-test("order organizer support appears before the private-link reminder", async () => {
+test("order organizer support stays available without advertising a bearer link", async () => {
   const f = await render("orders", "CONFIRMED");
-  const support = f.tree.findIndex((n) => n.type === OrganizerSupport);
-  const reminder = f.tree.findIndex(
-    (n) =>
-      n.type === "p" &&
-      String(n.props.children).includes("Save this private order link"),
-  );
-  assert.ok(support >= 0 && support < reminder);
-  assert.equal(f.tree[support].props.locale, "en");
+  assert.equal(f.tree.find(n=>n.type===OrganizerSupport).props.locale,"en");
+  assert.ok(!JSON.stringify(f.tree).includes("?access="));
+});
+test("order re-reads after scoped expiry when approval wins",async()=>{
+ const f=await render("orders","PENDING",[],[],undefined,true,"en",calls=>calls?{status:"CONFIRMED"}:{});
+ assert.equal(f.expiryCalls,1);
+ assert.ok(f.tree.some(n=>n.type===PaymentSuccess));
+ assert.ok(!f.tree.some(n=>n.type==="form"));
+});
+test("only verified eligible donations offer the receipt, including moderated names",async()=>{
+ for(const [overrides,eligible] of [[{excluded_at:new Date()},false],[{verified_at:null},false],[{moderated:true,excluded_at:null},true]]){
+ const f=await render("donations","VERIFIED",[],[],undefined,false,"en",overrides);
+ assert.equal(f.tree.some(n=>n.type==="a"&&n.props.href.includes("/receipt")),eligible);
+ }
 });
 test("donation delivery query selects latest job per channel and verification overrides stale submission", async () => {
   const f = await render("donations", "VERIFIED", [], [], {

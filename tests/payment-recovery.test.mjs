@@ -16,7 +16,7 @@ function load(file, deps = {}) {
   return exports;
 }
 const qris = load("lib/qris-review.ts");
-const proof = load("lib/payment-proof.ts");
+const proof = await import("../lib/payment-proof.ts");
 const buyer = load("lib/buyer-order.ts", {
   "node:crypto": await import("node:crypto"),
 });
@@ -64,8 +64,8 @@ test("help requires a valid private file, buyer authorization and matching purch
     note: "late",
     buyer: "Example",
     contact: "wrong@example.org",
-    proof: new File([new Uint8Array([255, 216, 255])], "sample.jpg", {
-      type: "image/jpeg",
+    proof: new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64")], "sample.png", {
+      type: "image/png",
     }),
   });
   assert.equal(await requestPaymentHelp("", f), "invalid");
@@ -211,8 +211,8 @@ test(
       buyer: "Buyer",
       contact: "buyer@example.org",
       note: "late",
-      proof: new File([new Uint8Array([255, 216, 255])], "sample.jpg", {
-        type: "image/jpeg",
+      proof: new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64")], "sample.png", {
+        type: "image/png",
       }),
     });
     assert.equal(await requestPaymentHelp("", help), "invalid");
@@ -292,7 +292,7 @@ test(
     help.set("orderId", capped.id);
     help.set("qrisReference", "CAP-3456");
     const reject =
-      "insert into payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size,status,rejection_reason,reviewed_at) values('ORDER',$1,gen_random_uuid()::text,'sample','image/jpeg',100,'REJECTED','fixture',now())";
+      "insert into payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size,status,rejection_reason,reviewed_at) values('ORDER',$1,gen_random_uuid()::text,'sample','image/png',100,'REJECTED','fixture',now())";
     await query(reject, [capped.id]);
     await query(reject, [capped.id]);
     assert.equal(await requestPaymentHelp("", help), "invalid");
@@ -354,3 +354,55 @@ test(
     assert.equal(await status(), "REFUNDED");
   },
 );
+
+test("existing payment help distinguishes open from resolved without a new exception",async()=>{
+ for(const status of ["OPEN","RESOLVED"]){
+ const sql=[];
+ const tx=async strings=>{
+   sql.push(strings.join("?"));
+   return sql.length===1?[{buyer_name:"Maria",buyer_email:"m@example.org",reservation_version:1}]:[{status,case_id:crypto.randomUUID()}];
+ };
+ const {requestPaymentHelp}=load("lib/payment-help.ts",{
+ zod,"next/headers":{headers:async()=>new Headers()},"next/cache":{revalidatePath(){}},
+ "@/lib/security-rate-limit":{consumeRateLimit:async()=>true},
+ "@/lib/auth":{currentUser:async()=>({id:crypto.randomUUID()})},
+ "@/lib/db":{db:()=>({begin:fn=>fn(tx)})},
+ "@/lib/guest":{guestOrderTokenHash:async()=>null},
+ "@/lib/buyer-order":buyer,"@/lib/qris-review":qris,
+ "@/lib/payment-proof":{validatePaymentProof:async()=>new Blob(["proof"])},
+ "@/lib/demo-config":{demoModeEnabled:()=>false}
+ });
+ assert.equal(await requestPaymentHelp("",form({...details,orderId:crypto.randomUUID(),buyer:"Maria",contact:"m@example.org",note:"late"})),status==="OPEN"?"received":"resolved");
+ assert.equal(sql.length,2);
+ assert.match(sql[0],/FOR UPDATE/);
+ assert.match(sql[1],/reservation_version/);
+ }
+});
+
+test("receipt checks exclusion before and after rendering for delivery, guest and owner", async()=>{
+ const id=crypto.randomUUID();
+ for(const channel of ["delivery","guest","owner"]){
+ for(const exclude of ["before","during","never"]){
+ let reads=0,renders=0;
+ const {GET}=load("app/api/donations/[id]/receipt/route.ts",{
+ zod,"@/lib/demo-config":{demoModeEnabled:()=>false},
+ "@/lib/auth":{currentUser:async()=>channel==="owner"?{id}:null},
+ "@/lib/guest":{guestDonationTokenHash:async()=>channel==="guest"?"cookie":null,tokenDigest:()=>"hash"},
+ "@/lib/buyer-order":buyer,
+ "@/lib/donation-receipts":{renderDonationReceipt:async()=>{renders++;return [1]}},
+ "@/lib/db":{db:()=>async(strings,...values)=>{
+ const sql=strings.join("?");
+ assert.match(sql,/d.status='VERIFIED' AND d.excluded_at IS NULL AND d.verified_at IS NOT NULL AND d.is_demo=false/);
+ assert.doesNotMatch(sql,/moderated/);
+ assert.ok(values.includes(channel==="delivery"?"hash":channel==="guest"?"cookie":id));
+ reads++;
+ return exclude==="before"||(exclude==="during"&&reads===2)?[]:[{id}];
+ }}
+ });
+ const response=await GET(new Request("https://example.test/"+(channel==="delivery"?"?token="+"x".repeat(43):"")),{params:Promise.resolve({id})});
+ assert.equal(response.status,exclude==="never"?200:404);
+ assert.equal(renders,exclude==="before"?0:1);
+ assert.equal(response.headers.get("cache-control"),"private, no-store");
+ }
+ }
+});

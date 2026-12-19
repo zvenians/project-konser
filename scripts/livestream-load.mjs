@@ -183,6 +183,7 @@ export async function main() {
       path.join(work, "app/api/livestream/access/route.ts"),
     );
     await cp(path.join(root, "lib"), path.join(work, "lib"), {
+      filter: (file) => !file.endsWith("buyer-checkout.ts"),
       recursive: true,
     });
     for (const name of ["package.json", "tsconfig.json", "next.config.ts"])

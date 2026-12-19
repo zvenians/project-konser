@@ -6,14 +6,9 @@ import {
   validAmount,
   type GivingSettings,
 } from "@/lib/giving";
-import {
-  useState,
-  useActionState,
-  useEffect,
-  useSyncExternalStore,
-} from "react";
+import { useState, useActionState, useEffect, useRef, useCallback } from "react";
 import { unstable_rethrow } from "next/navigation";
-import { submitDonationWithFeedback } from "@/app/actions";
+import { submitDonationWithFeedback } from "@/lib/buyer-checkout";
 import { contributionTiers } from "@/lib/event";
 import { secondaryMessages, customerFeedback } from "@/lib/secondary-messages";
 import type { Locale } from "@/lib/locale-format";
@@ -28,47 +23,16 @@ type BuyerDraft = {
   recoveryToken: string;
   signature: string;
 };
-const memory = new Map<string, string>();
-const draftEvent = "sof:buyer-draft";
-function readDraft(key: string) {
-  try {
-    return memory.get(key) || sessionStorage.getItem(key) || "";
-  } catch {
-    return memory.get(key) || "";
-  }
-}
-function saveDraft(key: string, draft: BuyerDraft) {
-  const raw = JSON.stringify(draft);
-  memory.set(key, raw);
-  try {
-    sessionStorage.setItem(key, raw);
-  } catch {
-    /* Keep the form usable when storage is blocked. */
-  }
-  window.dispatchEvent(new Event(draftEvent));
-}
-function parseDraft(raw: string, initialKey: string): BuyerDraft {
-  let saved: Partial<BuyerDraft> = {};
-  try {
-    saved = JSON.parse(raw) || {};
-  } catch {
-    /* An invalid draft starts empty. */
-  }
-  const text = (field: keyof BuyerDraft) =>
-    typeof saved[field] === "string" ? (saved[field] as string) : "";
+function emptyDraft(idempotencyKey: string): BuyerDraft {
   return {
-    name: text("name"),
-    phone: text("phone"),
-    email: text("email"),
-    amount: text("amount"),
-    anonymous: saved.anonymous === true,
-    idempotencyKey: /^[0-9a-f-]{36}$/i.test(text("idempotencyKey"))
-      ? text("idempotencyKey")
-      : initialKey,
-    recoveryToken: /^[A-Za-z0-9_-]{43}$/.test(text("recoveryToken"))
-      ? text("recoveryToken")
-      : "",
-    signature: text("signature"),
+    name: "",
+    phone: "",
+    email: "",
+    amount: "",
+    anonymous: false,
+    idempotencyKey,
+    recoveryToken: "",
+    signature: "",
   };
 }
 function newRecoveryToken() {
@@ -78,8 +42,7 @@ function newRecoveryToken() {
     .replace(/\//g, "_")
     .replace(/=+$/, "");
 }
-function prepareSubmission(key: string, initialKey: string, form: FormData) {
-  const draft = parseDraft(readDraft(key), initialKey);
+function prepareSubmission(draft: BuyerDraft, form: FormData) {
   // Language changes do not create a new payment attempt.
   const signature = JSON.stringify(
     [...form.entries()]
@@ -96,40 +59,51 @@ function prepareSubmission(key: string, initialKey: string, form: FormData) {
   if (changed) draft.idempotencyKey = crypto.randomUUID();
   if (changed || !draft.recoveryToken) draft.recoveryToken = newRecoveryToken();
   draft.signature = signature;
-  saveDraft(key, draft);
+
   form.set("idempotencyKey", draft.idempotencyKey);
   form.set("recoveryToken", draft.recoveryToken);
 }
-function subscribe(notify: () => void) {
-  window.addEventListener(draftEvent, notify);
-  return () => window.removeEventListener(draftEvent, notify);
-}
-const serverSnapshot = () => "";
-
-// Shared here to keep the two customer forms on the same recovery contract.
+// Retry only the same mounted form. Never hydrate contacts or credentials from another buyer.
 export function useBuyerDraft(
   scope: "checkout" | "donation",
   initialKey: string,
 ) {
-  const key = `sof_${scope}_draft_v1`;
-  const raw = useSyncExternalStore(
-    subscribe,
-    () => readDraft(key),
-    serverSnapshot,
-  );
-  const draft = parseDraft(raw, initialKey);
+  const [draft, setDraft] = useState(() => emptyDraft(initialKey));
+  const current = useRef(draft);
+  const update = useCallback((fields: Partial<BuyerDraft>) => {
+    current.current = { ...current.current, ...fields };
+    setDraft(current.current);
+  }, []);
+  const reset = useCallback(() => {
+    update({
+      ...emptyDraft(crypto.randomUUID()),
+      recoveryToken: newRecoveryToken(),
+    });
+  }, [update]);
   useEffect(() => {
-    const current = parseDraft(readDraft(key), initialKey);
-    if (!current.recoveryToken)
-      saveDraft(key, { ...current, recoveryToken: newRecoveryToken() });
-  }, [key, initialKey]);
-  function update(fields: Partial<BuyerDraft>) {
-    saveDraft(key, { ...parseDraft(readDraft(key), initialKey), ...fields });
-  }
+    try {
+      for (const kind of ["checkout", "donation"])
+        sessionStorage.removeItem("sof_" + kind + "_draft_v1");
+    } catch {
+      /* Storage may be disabled. */
+    }
+    const start = () => reset();
+    const timer = window.setTimeout(start, 0);
+    window.addEventListener("pagehide", start);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", start);
+    };
+  }, [scope, reset]);
   return {
     draft,
     update,
-    prepare: (form: FormData) => prepareSubmission(key, initialKey, form),
+    reset,
+    prepare(form: FormData) {
+      const attempt = { ...current.current };
+      prepareSubmission(attempt, form);
+      update(attempt);
+    },
   };
 }
 
@@ -228,7 +202,10 @@ export function DonationForm({
   idempotencyKey: string;
 }) {
   const t = secondaryMessages(locale).donate;
-  const { draft, update, prepare } = useBuyerDraft("donation", idempotencyKey);
+  const { draft, update, prepare, reset } = useBuyerDraft(
+    "donation",
+    idempotencyKey,
+  );
   const selectedTier = contributionTiers.find((item) => item.name === tier);
   const custom = tier === CUSTOM_SLUG ? giving : undefined;
   const invalidAmount =
@@ -248,12 +225,7 @@ export function DonationForm({
           String(error.digest).startsWith("NEXT_REDIRECT;") &&
           String(error.digest).includes(";/donations/")
         ) {
-          update({
-            idempotencyKey: crypto.randomUUID(),
-            recoveryToken: newRecoveryToken(),
-            signature: "",
-            amount: "",
-          });
+          reset();
         }
         unstable_rethrow(error);
         return "REQUEST_FAILED";
@@ -289,7 +261,7 @@ export function DonationForm({
         {t.donorName}
         <input
           name="name"
-          autoComplete="name"
+          autoComplete="off"
           minLength={2}
           maxLength={100}
           required
@@ -324,7 +296,7 @@ export function DonationForm({
           name="phone"
           type="tel"
           inputMode="tel"
-          autoComplete="tel"
+          autoComplete="off"
           maxLength={30}
           required
           value={draft.phone}
@@ -336,7 +308,7 @@ export function DonationForm({
         <input
           name="email"
           type="email"
-          autoComplete="email"
+          autoComplete="off"
           maxLength={254}
           value={draft.email}
           onChange={(e) => update({ email: e.target.value })}

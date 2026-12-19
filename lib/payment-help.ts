@@ -60,20 +60,23 @@ export async function requestPaymentHelp(_: string, form: FormData) {
       )
         return false;
       const [prior] =
-        await tx`SELECT id FROM payment_help_requests WHERE order_id=${orderId} AND reservation_version=${order.reservation_version}`;
-      if (prior) return true;
+        await tx`SELECT p.id,p.status,h.case_id FROM payment_exceptions p LEFT JOIN payment_help_requests h ON h.case_id=p.id
+ WHERE p.source_type='ORDER' AND p.source_id=${orderId}
+ AND (p.status='OPEN' OR h.reservation_version=${order.reservation_version})
+ ORDER BY (p.status='OPEN') DESC,p.created_at DESC LIMIT 1 FOR UPDATE OF p`;
+      if (prior && (prior.case_id || prior.status !== "OPEN")) return prior.status === "OPEN" ? "received" : "resolved";
       const diff = payment.receivedAmount - Number(order.total);
-      const [record] =
+      const [record] = prior ? [prior] :
         await tx`INSERT INTO payment_exceptions(source_type,source_id,kind,expected_amount,received_amount,reason)
  VALUES('ORDER',${orderId},${diff === 0 ? "LATE" : diff < 0 ? "UNDERPAID" : "OVERPAID"},${order.total},${payment.receivedAmount},${note}) RETURNING id`;
       await tx`INSERT INTO payment_help_requests(order_id,case_id,reservation_version,merchant_paid_at,reference,proof,mime)
  VALUES(${orderId},${record.id},${order.reservation_version},${payment.paidAt},${payment.bankReference},${bytes},${proof.type})`;
-      return true;
+      return "received";
     });
     if (!accepted) return "invalid";
+    revalidatePath("/orders/" + orderId);
+    return accepted;
   } catch {
     return "invalid";
   }
-  revalidatePath("/orders/" + orderId);
-  return "received";
 }

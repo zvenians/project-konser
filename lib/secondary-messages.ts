@@ -1,3 +1,4 @@
+import { schedule } from "./schedule.ts";
 import type { Locale } from "./locale-format";
 
 const id = {
@@ -45,7 +46,7 @@ const id = {
       "Reservasi berakhir. Silakan pesan kembali jika stok tersedia.",
     yourTicketPDFWillAppearAfter:
       "PDF tiket asli muncul setelah pembayaran diverifikasi.",
-    eventDate: "7 Februari 2027",
+    eventDate: schedule.date.id,
     downloadOriginalPDF: "Unduh PDF asli",
     ticketsLabel: "TIKET",
     lookingForTickets: "Cari tiket?",
@@ -175,7 +176,7 @@ const id = {
     streamEnded: "Siaran telah berakhir",
     streamNotStarted: "Siaran belum dimulai",
     watchLiveFromAnywhere: "Ikuti konser dari mana saja.",
-    eventDate: "7 Februari 2027",
+    eventDate: schedule.date.id,
     accessNotActive: "Akses belum aktif",
     thisStreamIsAvailableToAccounts:
       "Halaman ini hanya tersedia untuk akun dengan tiket livestream yang pembayarannya sudah diverifikasi.",
@@ -256,7 +257,7 @@ const en = {
       "Booking expired. Book again if tickets are available.",
     yourTicketPDFWillAppearAfter:
       "Your ticket PDF will appear after payment is verified.",
-    eventDate: "7 February 2027",
+    eventDate: schedule.date.en,
     downloadOriginalPDF: "Download original PDF",
     ticketsLabel: "TICKETS",
     lookingForTickets: "Looking for tickets?",
@@ -385,7 +386,7 @@ const en = {
     streamEnded: "Stream ended",
     streamNotStarted: "Stream not started",
     watchLiveFromAnywhere: "Watch live from anywhere.",
-    eventDate: "7 February 2027",
+    eventDate: schedule.date.en,
     accessNotActive: "Access not active",
     thisStreamIsAvailableToAccounts:
       "This stream is available to accounts with a verified livestream ticket.",

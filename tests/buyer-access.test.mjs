@@ -37,7 +37,7 @@ function pageFixture(kind, supplied = wrong, active = true) {
   const row = { id, status: "PENDING", total: 100000, amount: 100000, is_demo: false,
     expires_at: new Date(Date.now() + 3600000), guest_token_hash: buyer.orderAccessHash(token), guest_access_active: active };
   const page = load(`app/${kind}/[id]/page.tsx`, {
-    "next/navigation": { notFound() { throw new Error("NOT_FOUND"); } },
+    "next/navigation": { RedirectType: {replace:"replace"}, redirect(path){throw new Error("CLEAN:"+path)}, notFound() { throw new Error("NOT_FOUND"); } },
     "@/lib/db": { db: () => async () => { if (first) { first = false; return [row]; } return []; } },
     "@/lib/auth": { currentUser: async () => null },
     "@/lib/guest": { guestOrderTokenHash: async () => buyer.orderAccessHash(token), guestDonationTokenHash: async () => buyer.orderAccessHash(token) },
@@ -50,11 +50,9 @@ function pageFixture(kind, supplied = wrong, active = true) {
 }
 
 for (const kind of ["orders", "donations"]) {
-  test(`${kind} forwards only the matching active URL credential into native proof forms`, async () => {
-    for (const [supplied, active, expected] of [[wrong, true, undefined], [token, false, undefined], [token, true, token]]) {
-      const fixture = pageFixture(kind, supplied, active);
-      const inputs = nodes(await fixture.render()).filter((node) => node.type === "input" && node.props.name === "accessToken");
-      assert.equal(inputs[0]?.props.value, expected);
+  test(`${kind} removes URL credentials before rendering proof forms`,async()=>{
+    for(const [supplied,active] of [[wrong,true],[token,false],[token,true]]) {
+      await assert.rejects(pageFixture(kind,supplied,active).render(),{message:"CLEAN:/"+kind+"/"+id});
     }
   });
   test(`${kind} keeps native POST origins same-site without cross-site referrer leakage`, () => {

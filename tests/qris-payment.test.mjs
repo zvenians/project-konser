@@ -90,9 +90,7 @@ test("Dikontak adapter is configuration driven and never fabricates success", as
 test("payment proof validates actual image signatures", async () => {
   const png = new File(
     [
-      Uint8Array.from([
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
-      ]),
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64"),
     ],
     "proof.png",
     { type: "image/png" },
@@ -105,4 +103,15 @@ test("payment proof validates actual image signatures", async () => {
     validatePaymentProof(disguised),
     /tidak sesuai format gambar/,
   );
+});
+
+test("Proof size uses decimal MB and rejects corrupt files even with matching signatures", async () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64");
+  for (const n of [0, 12, 3999999, 4000000, 4000001]) {
+    const bytes = Buffer.alloc(n);
+    png.copy(bytes);
+    const file = new File([bytes], "x".repeat(250)+".png", { type: "image/png" });
+    if (n >= png.length && n <= 4000000) assert.equal(await validatePaymentProof(file), file);
+    else await assert.rejects(validatePaymentProof(file));
+  }
 });

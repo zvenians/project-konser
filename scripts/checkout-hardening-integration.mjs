@@ -44,7 +44,7 @@ try{
   const donation=new FormData();for(const[k,v]of Object.entries({name:'Isolated Donation',phone,email:'',amount:'100000',idempotencyKey:randomUUID(),recoveryToken:randomBytes(32).toString('base64url')}))donation.set(k,v);
   donation.set("amount","12345");
   donation.set("tier","Pilar Iman");
-  await assert.rejects(submitDonation(donation), /Paket kontribusi/);
+  await assert.rejects(submitDonation(donation), /INVALID_INPUT/);
   donation.set("tier","persembahan-sukacita");
   for (const invalid of ["0","-2","1.5","1e6","10000001","9007199254740993"]) {
     donation.set("amount",invalid);

@@ -30,7 +30,7 @@ export async function resolvePaymentLink(token: string) {
  AND j.status IN ('PROCESSING','UNKNOWN','SENT','DELIVERED','READ')
  AND ((NOT o.is_demo AND o.buyer_email=j.recipient AND o.guest_token_hash=l.guest_hash
  AND o.guest_access_revoked_at IS NULL AND o.guest_access_expires_at>now())
- OR (NOT d.is_demo AND d.donor_email=j.recipient AND d.guest_token_hash=l.guest_hash
+ OR (NOT d.is_demo AND d.excluded_at IS NULL AND d.donor_email=j.recipient AND d.guest_token_hash=l.guest_hash
  AND d.guest_access_revoked_at IS NULL AND d.guest_access_expires_at>now()))`;
   return row;
 }

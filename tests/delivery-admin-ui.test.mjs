@@ -7,7 +7,7 @@ import { dateWib, pageNumber } from "../lib/admin-view.ts";
 import { deliveryStatus } from "../lib/delivery-labels.ts";
 
 const require = createRequire(import.meta.url);
-const statuses = ["PENDING", "PROCESSING", "SENT", "DELIVERED", "READ", "FAILED", "UNKNOWN", "SIMULATED"];
+const statuses = ["PENDING", "PROCESSING", "SENT", "DELIVERED", "READ", "FAILED", "UNKNOWN", "SIMULATED", "CANCELLED"];
 const now = new Date("2026-12-09T12:00:00Z");
 const id = "11111111-1111-4111-8111-111111111111";
 const jsx = (type, props) => ({ type, props });
@@ -41,6 +41,7 @@ async function render(params = {}, rows = [], locale = "en") {
   const queries = [];
   const sql = async (strings, ...values) => {
     const query = strings.join("?"); queries.push({ query, values });
+    if(query.includes(" AS due,")) return [{minutes:0,overdue:0,due:0}];
     return query.includes("SELECT now()") ? [{ current_at: now }] : rows;
   };
   const page = load("../app/admin/deliveries/page.tsx", {
@@ -52,7 +53,7 @@ async function render(params = {}, rows = [], locale = "en") {
     "@/lib/brevo-quota": {}, "@/lib/providers": { realTransactionsEnabled: () => true },
   });
   const tree = await page.default({ searchParams: Promise.resolve(params) });
-  return { tree, all: nodes(tree), query: queries.find(({ query }) => query.includes("FROM delivery_jobs")) };
+  return { tree, all: nodes(tree), query: queries.find(({ query }) => query.includes("FROM delivery_jobs") && !query.includes(" AS due,")) };
 }
 
 test("delivery status filter accepts only actual statuses and binds the SQL value", async () => {

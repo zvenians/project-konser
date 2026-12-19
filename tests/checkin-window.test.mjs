@@ -5,7 +5,7 @@ import ts from "typescript";
 import { checkinWindowInput, parseWibInput, wibInputValue } from "../lib/checkin-window.ts";
 
 const eventId = "11111111-1111-4111-8111-111111111111";
-const valid = { eventId, opensAt: "2027-02-07T17:00", closesAt: "2027-02-07T23:00" };
+const valid = { eventId, opensAt: "2027-03-07T17:00", closesAt: "2027-03-07T23:00" };
 function load(file, imports) {
   const code = ts.transpileModule(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
@@ -21,12 +21,12 @@ function load(file, imports) {
 }
 
 test("WIB input is explicit UTC+7, preserves seconds and rejects calendar rollovers", () => {
-  assert.equal(parseWibInput("2027-02-07T17:00"), "2027-02-07T10:00:00.000Z");
+  assert.equal(parseWibInput("2027-03-07T17:00"), "2027-03-07T10:00:00.000Z");
   assert.equal(parseWibInput("2028-02-29T00:01:02"), "2028-02-28T17:01:02.000Z");
-  assert.equal(wibInputValue("2027-02-07T10:00:05Z"), "2027-02-07T17:00:05");
-  for (const input of ["", "2027-02-29T17:00", "2027-04-31T17:00", "2027-02-07T24:00", "2027-02-07T17:60", "2027-02-07T17:00Z", "2027-02-07T17:00+08:00"])
+  assert.equal(wibInputValue("2027-03-07T10:00:05Z"), "2027-03-07T17:00:05");
+  for (const input of ["", "2027-02-29T17:00", "2027-04-31T17:00", "2027-03-07T24:00", "2027-03-07T17:60", "2027-03-07T17:00Z", "2027-03-07T17:00+08:00"])
     assert.equal(parseWibInput(input), undefined, input);
-  assert.equal(checkinWindowInput.parse(valid).opensAt, "2027-02-07T10:00:00.000Z");
+  assert.equal(checkinWindowInput.parse(valid).opensAt, "2027-03-07T10:00:00.000Z");
   for (const input of [{ ...valid, eventId: "invalid" }, { ...valid, opensAt: "" }, { ...valid, closesAt: valid.opensAt }, { ...valid, closesAt: "2027-02-06T12:00" }])
     assert.equal(checkinWindowInput.safeParse(input).success, false);
 });
@@ -75,7 +75,7 @@ test("window action validates dates/order, saves only check-in fields and audits
   assert.equal(action.calls.length, 0);
   assert.deepEqual(await action.save(), { code: "saved" });
   const update = action.calls.find(({ query }) => query.startsWith("UPDATE events"));
-  assert.deepEqual(update.values, ["2027-02-07T10:00:00.000Z", "2027-02-07T16:00:00.000Z", eventId]);
+  assert.deepEqual(update.values, ["2027-03-07T10:00:00.000Z", "2027-03-07T16:00:00.000Z", eventId]);
   assert.doesNotMatch(update.query, /\b(starts_at|ends_at)\b/);
   assert.ok(action.calls.some(({ query }) => query.includes("FOR UPDATE")));
   assert.ok(action.calls.some(({ query }) => query.includes("SET_CHECKIN_WINDOW")));
@@ -93,7 +93,7 @@ test("check-in operators get read-only windows; admins get per-event forms", asy
       "next/link": { default: () => null },
       "@/lib/admin-access": { staffPage: async () => ({ role }) },
       "@/lib/db": { db: () => async (strings) => strings.join("").includes("FROM events")
-        ? [{ id: eventId, title: "Concert", checkin_opens_at: "2027-02-07T10:00:00Z", checkin_closes_at: "2027-02-07T16:00:00Z" }] : [] },
+        ? [{ id: eventId, title: "Concert", checkin_opens_at: "2027-03-07T10:00:00Z", checkin_closes_at: "2027-03-07T16:00:00Z" }] : [] },
       "@/lib/demo-config": { demoModeEnabled: () => false },
       "@/lib/i18n": { getLocale: async () => "en" },
       "@/lib/admin-view": { dateWib: (value) => value + " WIB", pageNumber: () => 1 },

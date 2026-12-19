@@ -1,55 +1,66 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useBuyerDraft } from "@/components/donation-form";
-import { useActionState, useState } from "react";
+
+import { useActionState, useState, useRef } from "react";
 import { requestPaymentHelp } from "@/lib/payment-help";
 import { readCart, saveCart, type Cart } from "@/lib/cart";
 
 export function Reorder({
   en,
   cart,
-  buyer,
+  check,
 }: {
   en: boolean;
   cart: Cart;
-  buyer: { name: string; phone?: string; email?: string };
+  check: () => Promise<boolean>;
 }) {
-  const { draft, update } = useBuyerDraft("checkout", "");
   const router = useRouter();
+  const busy = useRef(false);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
-  function restore() {
+  async function restore() {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError(false);
     try {
+      const before = JSON.stringify(readCart());
       if (
-        Object.keys(readCart()).length &&
         !confirm(
-          en ? "Replace your current cart?" : "Ganti isi keranjang saat ini?",
+          en
+            ? "Replace the cart with the tickets shown? Availability and prices may change."
+            : "Ganti isi keranjang dengan tiket di atas? Harga dan stok bisa berubah.",
         )
       )
         return;
+      if (!(await check()) || before !== JSON.stringify(readCart())) {
+        setError(true);
+        router.refresh();
+        return;
+      }
       saveCart(cart);
-      update({
-        name: buyer.name,
-        phone: buyer.phone ?? (draft.name === buyer.name ? draft.phone : ""),
-        email: buyer.email ?? (draft.name === buyer.name ? draft.email : ""),
-        idempotencyKey: crypto.randomUUID(),
-        signature: "",
-        recoveryToken: "",
-      });
       router.push("/checkout");
+      return;
     } catch {
       setError(true);
+      router.refresh();
+    } finally {
+      busy.current = false;
+      setPending(false);
     }
   }
   return (
     <>
-      <button type="button" onClick={restore}>
-        {en ? "Order tickets again" : "Pesan tiket kembali"}
+      <button type="button" disabled={pending} onClick={restore}>
+        {en
+          ? "Haven’t paid? Order tickets again"
+          : "Belum bayar? Pesan tiket lagi"}
       </button>
       {error && (
         <p role="alert">
           {en
-            ? "Unable to save the cart. Choose tickets again."
-            : "Keranjang gagal disimpan. Pilih tiket kembali."}
+            ? "Cart unchanged. Check availability and try again."
+            : "Keranjang tidak berubah. Periksa stok dan coba lagi."}
         </p>
       )}
     </>
@@ -58,35 +69,45 @@ export function Reorder({
 
 export function PaymentHelp({
   id,
-  access,
+
   en,
   received,
 }: {
   id: string;
-  access?: string;
+
   en: boolean;
   received: boolean;
 }) {
   const [state, action, pending] = useActionState(requestPaymentHelp, "");
+  if (state === "resolved")
+    return (
+      <p role="status">
+        {en
+          ? "Review complete. Contact the committee for corrections."
+          : "Pemeriksaan selesai. Hubungi panitia untuk koreksi."}
+      </p>
+    );
   if (received || state === "received")
     return (
       <p role="status">
         {en
-          ? "We received your request. The committee will check your payment and ticket availability. If you already paid, please do not pay again."
-          : "Permintaanmu sudah diterima. Panitia akan memeriksa pembayaran dan ketersediaan tiketmu. Kalau sudah membayar, jangan melakukan pembayaran ulang, ya."}
+          ? "The committee is checking your payment."
+          : "Panitia sedang memeriksa pembayaranmu."}
       </p>
     );
   return (
     <details className="proof-upload-panel">
       <summary>
-        {en ? "Request payment assistance" : "Ajukan bantuan pembayaran"}
+        {en
+          ? "Already paid? Ask the committee for help"
+          : "Sudah bayar? Minta bantuan panitia"}
       </summary>
       <form action={action}>
         <label>
           {en ? "Order" : "Pesanan"}
           <input readOnly name="orderId" value={id} />
         </label>
-        {access && <input type="hidden" name="accessToken" value={access} />}
+
         <label>
           {en ? "Buyer name" : "Nama pembeli"}
           <input required name="buyer" maxLength={200} autoComplete="name" />

@@ -8,6 +8,7 @@ import { isolatedModule } from "./helpers/isolated-module.mjs";
 
 test("interrupted UAT refill reproduces identical private PDF bytes for the persisted identity", async () => {
   const { createUatPdf } = isolatedModule("../lib/uat-ticket-pdf.ts", {
+    "./schedule.ts":await import("../lib/schedule.ts"),
     "server-only": {},
     "pdf-lib": pdf,
     qrcode: { default: QRCode },

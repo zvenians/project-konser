@@ -1,5 +1,5 @@
 import { CUSTOM_NAME, CUSTOM_SLUG } from "@/lib/giving";
-import { notFound } from "next/navigation";
+import { notFound, redirect, RedirectType } from "next/navigation";
 import { StatusRefresh } from "@/components/status-refresh";
 import Link from "next/link";
 import { z } from "zod";
@@ -11,7 +11,7 @@ import { reconcileUatDeliveries } from "@/lib/uat-delivery-reconciliation";
 import { currentUser } from "@/lib/auth";
 import { guestAccessMatches, orderAccessHash, orderAccessToken } from "@/lib/buyer-order";
 import { db } from "@/lib/db";
-import { guestDonationTokenHash } from "@/lib/guest";
+import { guestDonationTokenHash, setGuestDonationToken } from "@/lib/guest";
 import { getLocale } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { deliveryStatus } from "@/lib/delivery-labels";
@@ -26,7 +26,7 @@ export default async function DonationStatus({ params, searchParams }: { params:
   const accessToken = orderAccessToken((await searchParams).access);
   const [cookieHash, user] = await Promise.all([guestDonationTokenHash(), currentUser()]);
   const tokenHash = orderAccessHash(accessToken);
-  const [donation] = await db()`SELECT id,amount,contribution_tier,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous,guest_token_hash,
+  const [donation] = await db()`SELECT id,user_id,excluded_at,verified_at,amount,contribution_tier,status,created_at,expires_at,expires_at<=now() AS expired,is_demo,anonymous,guest_token_hash,
       (guest_access_expires_at>now() AND guest_access_revoked_at IS NULL) AS guest_access_active
       FROM donations WHERE id=${parsed.data} AND is_demo=${demo}
       AND (((guest_token_hash=${tokenHash} OR guest_token_hash=${cookieHash})
@@ -34,10 +34,27 @@ export default async function DonationStatus({ params, searchParams }: { params:
         OR user_id=${user?.id ?? null})`;
   if (!donation) notFound();
   if (isUatMode()) await reconcileUatDeliveries().catch(() => undefined);
-  const trackedToken = guestAccessMatches(donation, tokenHash) ? accessToken : undefined;
-  const [submission] = demo ? [] : await db()`SELECT status,rejection_reason,submitted_at,count(*) FILTER(WHERE status='REJECTED') OVER() AS rejections FROM payment_submissions WHERE source_type='DONATION' AND source_id=${parsed.data} ORDER BY submitted_at DESC LIMIT 1`;
   const locale = await getLocale();
   const en = locale === "en";
+  if ((await searchParams).access !== undefined) {
+    const id = parsed.data;
+    const path = "/donations/" + id;
+    if (!accessToken || !guestAccessMatches(donation, tokenHash) || cookieHash === tokenHash || user?.id === donation.user_id)
+      redirect(path, RedirectType.replace);
+    async function openPrivateDonation() {
+      "use server";
+      if (!accessToken) notFound();
+      const [valid] = await db()`SELECT id FROM donations WHERE id=${id} AND is_demo=${demoModeEnabled()} AND guest_token_hash=${orderAccessHash(accessToken)} AND guest_access_revoked_at IS NULL AND guest_access_expires_at>clock_timestamp()`;
+      if (valid) await setGuestDonationToken(accessToken);
+      redirect(path, RedirectType.replace);
+    }
+    return <main className="wrap section"><form action={openPrivateDonation}><button>{en ? "Open private donation" : "Buka donasi pribadi"}</button></form></main>;
+  }
+  if (donation.excluded_at) return <main className="wrap section">
+    <h1>{en ? "Receipt unavailable" : "Bukti kontribusi tidak tersedia"}</h1>
+    <p>{en ? "Contact the committee for details. Do not pay again." : "Hubungi panitia untuk informasi lebih lanjut. Jangan bayar lagi."}</p>
+  </main>;
+  const [submission] = demo ? [] : await db()`SELECT status,rejection_reason,submitted_at,count(*) FILTER(WHERE status='REJECTED') OVER() AS rejections FROM payment_submissions WHERE source_type='DONATION' AND source_id=${parsed.data} ORDER BY submitted_at DESC LIMIT 1`;
   const proofError = paymentProofError((await searchParams).proofError, en);
   const awaiting = donation.status !== "VERIFIED" && submission?.status === "SUBMITTED";
   const rejected = donation.status === "REJECTED" || submission?.status === "REJECTED";
@@ -78,7 +95,7 @@ export default async function DonationStatus({ params, searchParams }: { params:
       <div className="payment-status success">
         <strong>{en ? `The committee has confirmed your contribution of ${amount}.` : `Kontribusi kamu sebesar ${amount} sudah dikonfirmasi oleh panitia.`}</strong>
         {custom && <p>{en ? "Each gift brings us closer to building our church and serving our community. May it be a blessing." : "Setiap pemberian membawa kami selangkah lebih dekat dalam pembangunan dan pelayanan. Semoga menjadi berkat."}</p>}
-        <a href={`/api/donations/${donation.id}/receipt${trackedToken ? `?access=${encodeURIComponent(trackedToken)}` : ""}`}>{en ? "Download contribution receipt (PDF)" : "Unduh bukti kontribusi (PDF)"}</a>
+        {!demo && donation.verified_at && <a href={`/api/donations/${donation.id}/receipt`}>{en ? "Download contribution receipt (PDF)" : "Unduh bukti kontribusi (PDF)"}</a>}
         <p>{repeat}</p>
       </div>
     ) : awaiting ? <div className="payment-status waiting" role="status"><strong>{en ? "Awaiting committee verification" : "Menunggu Verifikasi Panitia"}</strong><p>{en ? "The proof is being matched against the merchant transaction history." : "Bukti sedang dicocokkan dengan riwayat transaksi merchant."}</p></div> : <>
@@ -88,7 +105,7 @@ export default async function DonationStatus({ params, searchParams }: { params:
         <h2>{rejected ? (en ? "Upload a new proof" : "Unggah ulang bukti") : (en ? "Submit payment proof" : "Ajukan bukti pembayaran")}</h2>
         <p>{en ? "JPG, PNG, or WebP, maximum 4 MB. The committee also checks the merchant transaction history." : "JPG, PNG, atau WebP, maksimal 4 MB. Panitia juga memeriksa riwayat transaksi merchant."}</p>
         {proofError && <p className="payment-status rejected" role="alert">{proofError}</p>}
-        <form action={submitDonationProofWithFeedback}><input type="hidden" name="locale" value={locale}/><input type="hidden" name="donationId" value={donation.id}/>{trackedToken && <input type="hidden" name="accessToken" value={trackedToken}/>}<label>{en ? "Payment proof" : "Bukti pembayaran"}<input type="file" name="proof" accept="image/jpeg,image/png,image/webp" required/></label><button type="submit">{en ? "Submit for verification" : "Ajukan verifikasi"}</button></form>
+        <form action={submitDonationProofWithFeedback}><input type="hidden" name="locale" value={locale}/><input type="hidden" name="donationId" value={donation.id}/><label>{en ? "Payment proof" : "Bukti pembayaran"}<input type="file" name="proof" accept="image/jpeg,image/png,image/webp" required/></label><button type="submit">{en ? "Submit for verification" : "Ajukan verifikasi"}</button></form>
       </section>}
     </>}
     {deliveries.length > 0 && <dl className="delivery-state">

@@ -1,3 +1,5 @@
+import { schedule } from "@/lib/schedule";
+
 type Details = {
   locale: string;
   name: string;
@@ -158,11 +160,16 @@ export function paymentMail(
             d.released_units,
         );
       lines.push(again);
-      links.push([
-        t("Pesan tiket kembali", "Order tickets again"),
-        origin + "/checkout",
-      ]);
-      link(t("Ajukan bantuan pembayaran", "Request payment help"));
+      link(
+        t("Belum bayar? Pesan tiket lagi", "Haven’t paid? Order tickets again"),
+      );
+      if (url)
+        link(
+          t(
+            "Sudah bayar? Minta bantuan panitia",
+            "Already paid? Request payment help",
+          ),
+        );
       break;
     case "ORDER_PROOF":
       subject = t(
@@ -282,11 +289,18 @@ export function paymentMail(
         );
       link(t("Lihat bukti donasi (7 hari)", "View receipt (7 days)"));
       break;
+    case "ORDER_REJECTED":
     case "DONATION_REJECTED": {
-      subject = t(
-        "Bukti " + gift + " perlu diperiksa kembali",
-        "Please check your " + gift + " proof",
-      );
+      const order = topic === "ORDER_REJECTED";
+      subject = order
+        ? t(
+            "Bukti pembayaran tiket perlu diperiksa kembali",
+            "Please check your ticket payment proof",
+          )
+        : t(
+            "Bukti " + gift + " perlu diperiksa kembali",
+            "Please check your " + gift + " proof",
+          );
       lines.push(
         t(
           "Mohon maaf, panitia belum dapat mencocokkan bukti dengan catatan pembayaran.",
@@ -307,10 +321,15 @@ export function paymentMail(
                   "Referensi pembayaran sudah digunakan.",
                   "The payment reference was already used.",
                 )
-              : t(
-                  "Bukti belum cocok dengan riwayat pembayaran. Cek rinciannya di halaman donasi.",
-                  "The proof does not match our records. See the donation page for details.",
-                );
+              : order
+                ? t(
+                    "Bukti belum cocok dengan catatan pembayaran.",
+                    "The proof does not match our payment records.",
+                  )
+                : t(
+                    "Bukti belum cocok dengan riwayat pembayaran. Cek rinciannya di halaman donasi.",
+                    "The proof does not match our records. See the donation page for details.",
+                  );
       lines.push(t("Alasan: ", "Reason: ") + reason);
       if ((d.rejectionCount ?? 0) < 3) {
         lines.push(
@@ -322,6 +341,14 @@ export function paymentMail(
           ),
         );
         link(t("Unggah ulang bukti", "Upload corrected proof"));
+      } else if (order) {
+        lines.push(
+          t(
+            "Batas unggahan tercapai. Batas waktu reservasi " + deadline + ".",
+            "Upload limit reached. Reservation deadline " + deadline + ".",
+          ),
+        );
+        link(t("Minta bantuan panitia", "Request payment help"));
       }
       break;
     }
@@ -348,6 +375,13 @@ export function paymentMail(
         "Sign in to the livestream with your purchase email, then open My donations.",
       ),
     );
+  lines.push(
+    t("Jadwal konser", "Concert schedule") +
+      ": " +
+      schedule.date[en ? "en" : "id"] +
+      " · " +
+      schedule.time,
+  );
   if (d.contribution_tier) lines.push("Program: " + clean(d.contribution_tier));
   const escape = (s: string) =>
     s

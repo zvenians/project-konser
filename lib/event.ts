@@ -1,11 +1,10 @@
+import { schedule } from "./schedule.ts";
 import { eventOrganizer } from "./event-content.ts";
 
 export const event = {
   title: "Symphony of Faith",
   organizer: eventOrganizer,
-  startsAt: "2027-02-07T19:00:00+07:00",
-  endsAt: "2027-02-07T22:00:00+07:00",
-  timezone: "Asia/Jakarta",
+  ...schedule,
   venue: "Tiara Convention Hall, Medan",
   instagram:
     "https://www.instagram.com/symphonyoffaithconcert?cnvx=MWN3ZnViYmMwZWtuYw==",
@@ -46,10 +45,11 @@ export const officialClasses = venueClasses;
 
 export function countdown(
   now: number,
-  start = event.startsAt,
-  end = event.endsAt,
+  start: string = event.startsAt,
+  end: string = event.endsAt,
 ) {
-  const seconds = Math.max(0, Math.floor((Date.parse(start) - now) / 1000));
+  if (!Number.isFinite(now) || !(Date.parse(end) > Date.parse(start))) return {phase:"invalid",values:[0,0,0,0]};
+  const seconds = Math.max(0, Math.ceil((Date.parse(start) - now) / 1000));
   return {
     phase:
       now >= Date.parse(end)

@@ -1,3 +1,4 @@
+import * as scheduleModule from "../lib/schedule.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
@@ -61,7 +62,8 @@ async function worker({ sql, reserve, clock, providers }) {
         "@/lib/brevo-quota": { reserveBrevoAttempt: reserve },
         "@/lib/delivery-events": { replayDeliveryEvents: async () => [] },
         "@/lib/stream-access-codes": { issueStreamAccessCode: async () => {}, streamCodeSecret: () => "test-secret" },
-        "@/lib/stream-access-code-crypto": { decryptStreamAccessCode: () => "123456" },
+        "@/lib/schedule": scheduleModule,
+      "@/lib/stream-access-code-crypto": { decryptStreamAccessCode: () => "123456" },
       };
       if (name in imports) return imports[name];
       throw Error(`Unexpected import ${name}`);

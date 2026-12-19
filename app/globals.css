@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "@fontsource-variable/figtree";
-@import "@fontsource-variable/jetbrains-mono";
-@import "@fontsource-variable/manrope";
+@import "@fontsource/instrument-serif/latin-400.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
@@ -30,7 +29,10 @@
   --motion-fast: 180ms;
   --motion-standard: 240ms;
   --motion-modal: 320ms;
-  --font-body: "Manrope Variable", "Figtree Variable", sans-serif;
+  --font-display: "Instrument Serif", Georgia, serif;
+  --font-body: "Figtree Variable", Arial, sans-serif;
+  --font-ui: var(--font-body);
+  --font-sans: var(--font-ui);
 }
 * {
   box-sizing: border-box;
@@ -180,15 +182,15 @@ img {
 .section h1,
 .dashboard h1 {
   font-size: clamp(2rem, 4vw, 3.5rem);
-  letter-spacing: -0.055em;
-  line-height: 1.08;
-  font-weight: 850;
+  letter-spacing: -0.025em;
+  line-height: 1.12;
+  font-weight: 650;
 }
 .section h2,
 .dashboard h2 {
   font-size: clamp(1.45rem, 2.8vw, 2rem);
-  letter-spacing: -0.035em;
-  font-weight: 800;
+  letter-spacing: -0.015em;
+  font-weight: 650;
 }
 .section h3,
 .dashboard h3 {

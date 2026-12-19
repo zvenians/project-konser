@@ -34,7 +34,7 @@ function environment() {
   globalThis.window = events;
   return values;
 }
-const messages = load("lib/secondary-messages.ts");
+const messages = load("lib/secondary-messages.ts",{"./schedule.ts":await import("../lib/schedule.ts")});
 function donationModule(react = {}, action = async () => "INVALID_INPUT") {
   return load(
     "components/donation-form.tsx",
@@ -46,13 +46,13 @@ function donationModule(react = {}, action = async () => "INVALID_INPUT") {
         },
       },
       "@/lib/giving": giving,
-      "@/app/actions": { submitDonationWithFeedback: action },
+      "@/lib/buyer-checkout": { submitDonationWithFeedback: action },
       "@/lib/event": {
         contributionTiers: [{ name: "Pilar Iman", price: 2000000 }],
       },
       "@/lib/secondary-messages": messages,
     },
-    "\nexport { readDraft, saveDraft, parseDraft, prepareSubmission };",
+    "\nexport { emptyDraft, prepareSubmission };",
   );
 }
 function form(fields = {}) {
@@ -82,7 +82,8 @@ function hooks(root = null) {
       return action;
     },
     react: {
-      useRef: () => ({ current: root }),
+      useCallback: (fn) => fn,
+      useRef: (initial) => ({ current: root ?? initial }),
       useEffect: (fn) => effects.push(fn),
       useState: (value) => {
         const i = states.length;
@@ -103,79 +104,35 @@ function hooks(root = null) {
   };
 }
 
-test("retry credentials survive refresh and rotate on changed cart/tier/details", () => {
-  const values = environment();
-  let mod = donationModule();
-  const first = form({ items: '[{"classId":"a","quantity":1}]' });
-  mod.prepareSubmission("checkout", initialKey, first);
-  const key = first.get("idempotencyKey"),
-    token = first.get("recoveryToken");
-  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
-  assert.equal(Buffer.from(token, "base64url").length, 32);
-  mod = donationModule(); // A new module instance has no in-memory fallback.
-  const retry = form({ items: '[{"classId":"a","quantity":1}]' });
-  retry.set("$ACTION_123", "react metadata");
-  mod.prepareSubmission(
-    "checkout",
-    "22222222-2222-4222-8222-222222222222",
-    retry,
-  );
-  assert.equal(retry.get("idempotencyKey"), key);
-  assert.equal(retry.get("recoveryToken"), token);
-  for (const changes of [
-    { items: '[{"classId":"a","quantity":2}]' },
-    { tier: "Pilar Iman", amount: "2000000" },
-    { name: "Changed buyer" },
-  ]) {
-    const changed = form(changes);
-    const before = JSON.parse(values.get("checkout"));
-    mod.prepareSubmission("checkout", initialKey, changed);
-    assert.notEqual(changed.get("idempotencyKey"), before.idempotencyKey);
-    assert.notEqual(changed.get("recoveryToken"), before.recoveryToken);
-  }
+test("retry credentials stay local to one attempt and rotate on changed details",()=>{
+ const mod=donationModule(),draft=mod.emptyDraft(initialKey);
+ const first=form();
+ mod.prepareSubmission(draft,first);
+ const retry=form({locale:"en"});
+ mod.prepareSubmission(draft,retry);
+ assert.match(draft.recoveryToken,/^[A-Za-z0-9_-]{43}$/);
+ for(const key of ["idempotencyKey","recoveryToken"]) assert.equal(first.get(key),retry.get(key));
+ for(const change of [{items:"cart"},{tier:"tier"},{email:"another@example.org"}]){
+ const before={...draft};
+ mod.prepareSubmission(draft,form(change));
+ assert.notEqual(before.idempotencyKey,draft.idempotencyKey);
+ assert.notEqual(before.recoveryToken,draft.recoveryToken);
+ }
 });
-
-test("buyer drafts recover across locales; corrupt/blocked storage stays usable", () => {
-  const values = environment();
-  const h = hooks(),
-    mod = donationModule(h.react);
-  let buyer = mod.useBuyerDraft("donation", initialKey);
-  h.effects[0]();
-  buyer.update({
-    name: "Maria",
-    phone: "081234567890",
-    email: "maria@example.com",
-    amount: "250000",
-    anonymous: true,
-  });
-  const saved = JSON.parse(values.get("sof_donation_draft_v1"));
-  const reloaded = donationModule(hooks().react).useBuyerDraft(
-    "donation",
-    "new-server-key",
-  );
-  assert.equal(reloaded.draft.name, "Maria");
-  assert.equal(reloaded.draft.phone, "081234567890");
-  assert.equal(reloaded.draft.email, "maria@example.com");
-  assert.equal(reloaded.draft.recoveryToken, saved.recoveryToken);
-  values.set("broken", "{oops");
-  const repaired = form();
-  mod.prepareSubmission("broken", initialKey, repaired);
-  assert.match(repaired.get("recoveryToken"), /^[A-Za-z0-9_-]{43}$/);
-  globalThis.sessionStorage = {
-    getItem() {
-      throw Error("blocked");
-    },
-    setItem() {
-      throw Error("blocked");
-    },
-  };
-  mod.prepareSubmission("blocked", initialKey, form());
-  assert.match(
-    JSON.parse(mod.readDraft("blocked")).recoveryToken,
-    /^[A-Za-z0-9_-]{43}$/,
-  );
+test("same-name buyers never inherit contacts or retry credentials in either form",()=>{
+ const values=environment();
+ for(const scope of ["checkout","donation"]){
+ const key="sof_"+scope+"_draft_v1";
+ values.set(key,JSON.stringify({name:"Maria",phone:"081234567890",email:"private@example.com",recoveryToken:"x".repeat(43)}));
+ const h=hooks(), mod=donationModule(h.react);
+ const first=mod.useBuyerDraft(scope,initialKey);
+ first.update({name:"Maria",phone:"081234567890",email:"private@example.com"});
+ first.prepare(form());
+ const second=mod.useBuyerDraft(scope,initialKey);
+ second.update({name:"Maria"});
+ for(const field of ["phone","email","recoveryToken","signature"])assert.equal(h.states.at(-1)[field],"");
+ }
 });
-
 test("donation tier is read-only and both forms send recovery fields through action-state wrappers", async () => {
   environment();
   const h = hooks();
@@ -386,4 +343,37 @@ test("verified receipts retain program, amount and language for downloads and em
       }
     }
   }
+});
+
+test("reorder confirms even an empty cart, rejects stale checks and commits once", async()=>{
+ const original=globalThis.confirm;
+ try{
+ for(const [cart,confirm,allowed,expected] of [[{},false,true,0],[{other:2},false,true,0],[{other:1},true,false,0],[{},true,true,1],[{other:1},true,true,1]]){
+ let writes=0,pushes=0;
+ globalThis.confirm=()=>confirm;
+ const {Reorder}=load("components/payment-help.tsx",{
+ react:hooks().react,
+ "next/navigation":{useRouter:()=>({refresh(){},push(path){assert.equal(path,"/checkout");pushes++}})},
+ "@/lib/payment-help":{},
+ "@/lib/cart":{readCart:()=>cart,saveCart(value){assert.deepEqual(value,{gold:1});writes++}},
+ });
+ const button=nodes(Reorder({en:true,cart:{gold:1},check:async()=>allowed})).find(n=>n.type==="button");
+ await Promise.all([button.props.onClick(),button.props.onClick()]);
+ assert.equal(writes,expected);assert.equal(pushes,expected);
+ }
+ }finally{globalThis.confirm=original;}
+});
+
+test("both checkout redirects discard the bearer before leaving the server",async()=>{
+ const navigation=await import("next/navigation.js");
+ const id=crypto.randomUUID();
+ for(const [fn,kind] of [["reserveWithFeedback","orders"],["submitDonationWithFeedback","donations"]]){
+ const mod=load("lib/buyer-checkout.ts",{
+ "next/navigation":navigation,
+ "next/dist/client/components/redirect":await import("next/dist/client/components/redirect.js"),
+ "next/dist/client/components/redirect-error":await import("next/dist/client/components/redirect-error.js"),
+ "@/app/actions":{[fn]:async()=>navigation.redirect("/"+kind+"/"+id+"?access=secret")},
+ });
+ await assert.rejects(mod[fn]("",form()),e=>e.digest==="NEXT_REDIRECT;replace;/"+kind+"/"+id+";307;");
+ }
 });

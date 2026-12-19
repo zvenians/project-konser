@@ -103,7 +103,7 @@ export async function resolvePaymentException(form: FormData) {
       }
       await tx`UPDATE payment_exceptions SET status='RESOLVED',resolution=${outcome + " · " + resolution},resolved_by=${actor.id},resolved_at=now(),
  refund_reference=${refund ? referenceKey(refund.bankReference) : null},refunded_at=${refund?.paidAt ?? null} WHERE id=${id}`;
-      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'RESOLVE_PAYMENT_EXCEPTION',${id},${tx.json({ resolution, outcome, noMoneyTransferred: true, refundReference: refund?.bankReference ?? null })})`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'RESOLVE_PAYMENT_EXCEPTION',${id},${tx.json({ resolution, outcome, before: "OPEN", after: "RESOLVED", noMoneyTransferred: !refund, refundReference: refund?.bankReference ?? null })})`;
       return "resolved";
     })
     .catch((e) => (e.code === "23505" ? "duplicate" : "stale"));
@@ -197,7 +197,7 @@ export async function reopenLatePayment(form: FormData) {
         await tx`SELECT 1 FROM qris_reference_claims WHERE reference_key=${key} UNION ALL SELECT 1 FROM payment_exceptions WHERE status='OPEN' AND recovery_reference=${key}`;
       if (claimed) return "duplicate";
       const [request] =
-        await tx`SELECT reference,merchant_paid_at FROM payment_help_requests WHERE case_id=${id}`;
+        await tx`SELECT reference,merchant_paid_at,reservation_version FROM payment_help_requests WHERE case_id=${id}`;
       if (
         request &&
         (referenceKey(request.reference) !== key ||
@@ -209,11 +209,15 @@ export async function reopenLatePayment(form: FormData) {
 
       if (p.source_type === "ORDER") {
         const [order] =
-          await tx`SELECT status FROM orders o WHERE id=${p.source_id} AND total=${p.received_amount} AND is_demo=${actor.is_demo}
+          await tx`SELECT status,reservation_version FROM orders o WHERE id=${p.source_id} AND total=${p.received_amount} AND is_demo=${actor.is_demo}
           AND created_at<=${payment.paidAt}::timestamptz+interval '1 minute'
-          AND ((status IN ('EXPIRED','PAYMENT_REVIEW') AND expires_at<=now()) OR
+          AND ((status='EXPIRED' AND expires_at<=clock_timestamp()) OR
           (status='PAYMENT_REJECTED' AND order_proof_limit_reached(o.id))) FOR UPDATE`;
-        if (!order) return "stale";
+        if (
+          !order ||
+          (request && request.reservation_version !== order.reservation_version)
+        )
+          return "stale";
         const [prior] =
           await tx`SELECT id FROM payment_exceptions WHERE source_type='ORDER' AND source_id=${p.source_id} AND (reopened_at IS NOT NULL OR refund_review_at IS NOT NULL)`;
         if (prior) return "stale";

@@ -89,6 +89,7 @@ function checkoutFeedback(error: unknown) {
   if (error instanceof z.ZodError || error instanceof SyntaxError)
     return "INVALID_INPUT";
   const code = error instanceof Error ? error.message : "";
+  if (code === "INVALID_AMOUNT") return "INVALID_INPUT";
   if (
     [
       "UAT_CONTACT_NOT_ALLOWED",
@@ -609,43 +610,42 @@ export async function submitDonationProof(form: FormData) {
   );
 }
 
+function donationSelection(form: FormData) {
+  const tiers = form.getAll("tier");
+  const amounts = form.getAll("amount");
+  const tier = tiers[0];
+  if (tiers.length !== 1 || typeof tier !== "string")
+    throw new Error("INVALID_INPUT");
+  if (amounts.length !== 1 || !validAmount(amounts[0]))
+    throw new Error("INVALID_AMOUNT");
+  const amount = Number(amounts[0]);
+  const custom = tier === CUSTOM_SLUG;
+  if (!custom && !contributionTiers.some(
+    (item) => item.name === tier && item.price === amount,
+  ))
+    throw new Error("INVALID_INPUT");
+  const program = custom ? CUSTOM_NAME : tier;
+  const slug = custom ? CUSTOM_SLUG : program.toLowerCase().replaceAll(" ", "-");
+  return { tier, amount, custom, program, slug };
+}
+
 export async function submitDemoDonation(form: FormData) {
   requireDemoMode();
   const user = await currentUser();
   if (user && !user.is_demo) throw new Error("Akun ini bukan akun demo.");
-  const raw = form.get("amount");
-  if (!validAmount(raw)) throw new Error("INVALID_AMOUNT");
-  const amount = Number(raw);
+  const { amount, custom, program, slug } = donationSelection(form);
   const name = z.string().trim().min(2).max(100).parse(form.get("name"));
   const key = z.uuid().parse(form.get("idempotencyKey"));
-  const tier = z
-    .string()
-    .trim()
-    .min(2)
-    .max(100)
-    .optional()
-    .parse(form.get("tier") || undefined);
-  const custom = tier === CUSTOM_SLUG || !tier;
-  if (
-    !custom &&
-    !contributionTiers.some(
-      (item) => item.name === tier && item.price === amount,
-    )
-  )
-    throw new Error("Paket kontribusi tidak valid.");
-  const program = custom ? CUSTOM_NAME : tier;
-  const slug = custom
-    ? CUSTOM_SLUG
-    : program.toLowerCase().replaceAll(" ", "-");
-  if (custom) await checkGivingLimits(db(), amount);
   const token = newGuestToken();
   const reference = `DEMO-DONATION-${key}`;
   const [campaign] =
     await db()`SELECT id FROM donation_campaigns ORDER BY id LIMIT 1`;
-  const [donation] =
-    await db()`INSERT INTO donations(guest_token_hash,campaign_id,user_id,donor_name,amount,contribution_tier,program_slug,price_mode,payment_reference,bank_reference,anonymous,status,verified_at,is_demo)
+  const [donation] = await db().begin(async (tx) => {
+    if (custom) await checkGivingLimits(tx, amount);
+    return tx`INSERT INTO donations(guest_token_hash,campaign_id,user_id,donor_name,amount,contribution_tier,program_slug,price_mode,payment_reference,bank_reference,anonymous,status,verified_at,is_demo)
     VALUES (${tokenDigest(token)},${campaign.id},${user?.id ?? null},${name},${amount},${program},${slug},${custom ? "CUSTOM_AMOUNT" : "FIXED_AMOUNT"},${reference},${`SIMULATED-${key}`},${form.get("anonymous") === "on"},'VERIFIED',now(),true)
     ON CONFLICT(payment_reference) DO NOTHING RETURNING id`;
+  });
   if (!donation) throw new Error("REQUEST_CONFLICT");
   await setGuestDonationToken(token);
   redirect(`/donations/${donation.id}?demo=1`);
@@ -779,12 +779,11 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
     }
     await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
   });
-  if (payment)
-    after(async () => {
-      await processDeliveryJobs(3, { orderId: id }).catch(() =>
-        console.error("Order delivery will retry from outbox"),
-      );
-    });
+  after(async () => {
+    await processDeliveryJobs(3, { orderId: id }).catch(() =>
+      console.error("Order delivery will retry from outbox"),
+    );
+  });
 }
 
 function parseReviewReason(form: FormData) {
@@ -890,20 +889,23 @@ export async function reviewQrisPayment(_previous: string, form: FormData) {
 }
 
 async function checkGivingLimits(
-  sql: import("postgres").TransactionSql | import("postgres").Sql,
+  sql: import("postgres").TransactionSql,
   amount: number,
 ) {
   const [setting] =
     await sql`SELECT value FROM site_settings WHERE key='giving' FOR SHARE`;
-  const config = parseGiving(setting?.value);
+  const value = typeof setting?.value === "string"
+    ? JSON.parse(setting.value)
+    : setting?.value;
+  if (value?.custom !== true || value.min == null || value.max == null)
+    throw new Error("INVALID_AMOUNT");
+  const config = parseGiving(value);
   if (!config.custom || !validAmount(amount, config.min, config.max))
     throw new Error("INVALID_AMOUNT");
 }
 export async function submitDonation(form: FormData) {
   if (demoModeEnabled()) throw new Error("DEMO_ONLY");
-  const raw = form.get("amount");
-  if (!validAmount(raw)) throw new Error("INVALID_AMOUNT");
-  const amount = Number(raw);
+  const { tier, amount, custom, program, slug } = donationSelection(form);
   const name = z.string().trim().min(2).max(100).parse(form.get("name"));
   const phone = normalizePhone(
     z.string().trim().min(8).max(30).parse(form.get("phone")),
@@ -915,25 +917,6 @@ export async function submitDonation(form: FormData) {
     )
     .parse(form.get("email"));
   assertUatBuyerContact(phone, email);
-  const tier = z
-    .string()
-    .trim()
-    .min(2)
-    .max(100)
-    .optional()
-    .parse(form.get("tier") || undefined);
-  const custom = tier === CUSTOM_SLUG || !tier;
-  if (
-    !custom &&
-    !contributionTiers.some(
-      (item) => item.name === tier && item.price === amount,
-    )
-  )
-    throw new Error("Paket kontribusi tidak valid.");
-  const program = custom ? CUSTOM_NAME : tier;
-  const slug = custom
-    ? CUSTOM_SLUG
-    : program.toLowerCase().replaceAll(" ", "-");
   const guestToken = form.get("recoveryToken")
     ? z
         .string()

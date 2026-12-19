@@ -22,7 +22,7 @@ test("ticket PDF opens the private adapter with the request signal and preserves
         calls.push(args);
         return available ? { size: original.length, stream: new Blob([original]).stream() } : null;
       } };
-      if (["server-only", "pdf-lib", "qrcode", "@/lib/demo-ticket"].includes(name)) return {};
+      if (["./schedule.ts","server-only", "pdf-lib", "qrcode", "@/lib/demo-ticket"].includes(name)) return {};
       throw new Error(`Unexpected ticket PDF import: ${name}`);
     },
   });

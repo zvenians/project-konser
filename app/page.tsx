@@ -1,6 +1,7 @@
 import { givingSettings } from "@/lib/giving-settings";
 import { CUSTOM_SLUG, CUSTOM_NAME } from "@/lib/giving";
 import "./contribution.css";
+import { EventCountdown } from "@/components/event-countdown";
 import Image from "next/image";
 import Link from "next/link";
 import { CalendarDays, MapPin, Clock3, ArrowUpRight } from "lucide-react";
@@ -18,7 +19,7 @@ import {
   livestreamPackages,
   venueClasses,
 } from "@/lib/event";
-import { getLocale, formatEventDate, translate } from "@/lib/i18n";
+import { getLocale, translate } from "@/lib/i18n";
 import { demoModeEnabled } from "@/lib/demo-config";
 import { expireReservations } from "@/lib/orders";
 import {
@@ -38,16 +39,14 @@ const messages = {
     date: "Tanggal",
     time: "Waktu",
     venue: "Lokasi",
-    tickets: "Lihat tiket",
-    ticketsUnavailable: "Tiket venue belum tersedia",
-    ticketsSoldOut: "Tiket venue habis",
+    tickets: "Beli tiket konser",
+    stream: "Beli akses livestream",
+    closed: "Penjualan tiket ditutup",
     donationsUnavailable: "Kontribusi belum dibuka",
-    venueTickets: "Tiket venue",
-    venueTicketsText:
-      "Pilih kategori tiket dan nikmati konsernya langsung di Tiara Convention Hall.",
-    livestreamPackages: "Paket livestream",
+    venueTickets: "Tiket konser",
+    livestreamPackages: "Livestream",
     livestreamPackagesText:
-      "Pilih paket livestream. Akses menggunakan email pembelian dan kode 6 digit, tanpa tiket PDF atau akses venue.",
+      "Nonton dari mana saja. Satu tiket untuk satu perangkat sekaligus.",
     contributionProgram: "Program kontribusi",
     share: "Bagikan",
     about: "Tentang acara",
@@ -62,8 +61,6 @@ const messages = {
     policies: "Kebijakan",
     policyText:
       "Informasi aksesibilitas masih menunggu konfirmasi resmi panitia.",
-    donate: "Donasi",
-    donateAction: "Pilih kontribusi",
     account: "Klaim tiket",
     discover: "Jelajahi acara",
   },
@@ -72,16 +69,14 @@ const messages = {
     date: "Date",
     time: "Time",
     venue: "Venue",
-    tickets: "View tickets",
-    ticketsUnavailable: "Venue tickets not available yet",
-    ticketsSoldOut: "Venue tickets sold out",
+    tickets: "Buy concert tickets",
+    stream: "Buy livestream access",
+    closed: "Ticket sales are closed",
     donationsUnavailable: "Contributions are not open yet",
-    venueTickets: "Venue tickets",
-    venueTicketsText:
-      "Choose your seat for an in-person experience at Tiara Convention Hall.",
-    livestreamPackages: "Livestream packages",
+    venueTickets: "Concert tickets",
+    livestreamPackages: "Livestream",
     livestreamPackagesText:
-      "Choose a livestream package. Access uses your purchase email and a 6-digit code, without a PDF ticket or venue entry.",
+      "Watch from anywhere. Each ticket lets one device stream at a time.",
     contributionProgram: "Contribution program",
     share: "Share",
     about: "About the event",
@@ -96,12 +91,13 @@ const messages = {
     policies: "Policies",
     policyText:
       "Accessibility information is awaiting official organizer confirmation.",
-    donate: "Donations",
-    donateAction: "View donations",
     account: "Claim Ticket",
     discover: "Explore the event",
   },
 };
+
+// Take one server timestamp for the initial HTML and hydration.
+function serverTimestamp() { return Date.now(); }
 
 export default async function EventPage() {
   const demo = demoModeEnabled();
@@ -173,20 +169,14 @@ export default async function EventPage() {
   const venueOptions = optionsFor("VENUE", venueClasses);
   const streamOptions = optionsFor("LIVESTREAM", livestreamPackages);
   const venueOpen = venueOptions.some((option) => option.active);
-  const venueClosedLabel = venueOptions.every((option) => option.soldOut)
-    ? t.ticketsSoldOut
-    : t.ticketsUnavailable;
+  const streamOpen = streamOptions.some((option) => option.active);
+  const initialNow = serverTimestamp();
   return (
     <>
       <EventMotion />
       <main className="event-page">
         <div className="event-backdrop" />
         <div className="event-container">
-          <div className="event-breadcrumb">
-            <Link href="/">Symphony of Faith</Link>
-            <span>/</span>
-            <span>Medan 2027</span>
-          </div>
           <section className="event-hero" aria-labelledby="event-title">
             <div className="event-cover">
               <picture>
@@ -204,7 +194,9 @@ export default async function EventPage() {
               </picture>
             </div>
             <div className="event-identity">
-              <span className="event-type">CHARITY CONCERT · MEDAN</span>
+              <span className="event-type">
+                {en ? "Charity concert" : "Konser amal"}
+              </span>
               <h1 id="event-title">
                 Symphony
                 <br />
@@ -222,13 +214,16 @@ export default async function EventPage() {
                 </a>
               </p>
               <div className="event-actions">
-                {venueOpen ? (
-                  <a className="event-cta" href="#tickets">
-                    {t.tickets}
+                {venueOpen || streamOpen ? (
+                  <a
+                    className="event-cta"
+                    href={venueOpen ? "#tickets" : "#livestream"}
+                  >
+                    {venueOpen ? t.tickets : t.stream}
                   </a>
                 ) : (
                   <button className="event-cta" type="button" disabled>
-                    {venueClosedLabel}
+                    {t.closed}
                   </button>
                 )}
                 <ShareButton locale={locale} />
@@ -239,37 +234,31 @@ export default async function EventPage() {
                 <CalendarDays size={19} />
                 <span>
                   <small>{t.date}</small>
-                  <strong>{formatEventDate(locale)}</strong>
+                  <strong>
+                    <time dateTime={event.startsAt}>{content.date}</time>
+                  </strong>
+                  <EventCountdown locale={locale} initialNow={initialNow} />
                 </span>
               </div>
               <div>
                 <Clock3 size={19} />
                 <span>
                   <small>{t.time}</small>
-                  <strong>19:00–22:00 WIB</strong>
+                  <strong>{content.time}</strong>
                 </span>
               </div>
               <div>
                 <MapPin size={19} />
                 <span>
                   <small>{t.venue}</small>
-                  <strong>Tiara Convention Hall, Medan</strong>
+                  <strong>{event.venue}</strong>
                 </span>
               </div>
             </aside>
           </section>
-          <section className="event-manifesto" aria-label={t.discover}>
-            <p>{content.headline}</p>
-            <a href="#tickets">
-              <span>{t.discover}</span>
-              <ArrowUpRight aria-hidden="true" size={18} />
-            </a>
-          </section>
           <section id="tickets" className="event-tickets product-section">
             <div className="product-section-intro">
-              <p className="eyebrow">01 / {t.venueTickets}</p>
               <h2>{t.venueTickets}</h2>
-              <p>{t.venueTicketsText}</p>
             </div>
             <TicketPicker
               options={venueOptions}
@@ -279,7 +268,6 @@ export default async function EventPage() {
           </section>
           <section id="livestream" className="event-tickets product-section">
             <div className="product-section-intro">
-              <p className="eyebrow">02 / LIVESTREAM</p>
               <h2>{t.livestreamPackages}</h2>
               <p>{t.livestreamPackagesText}</p>
             </div>
@@ -292,7 +280,6 @@ export default async function EventPage() {
           </section>
           <section id="contributions" className="contribution-section">
             <div className="product-section-intro">
-              <p className="eyebrow">03 / {t.donate}</p>
               <h2>{t.contributionProgram}</h2>
               <p>
                 {ready.DONATION
@@ -301,10 +288,9 @@ export default async function EventPage() {
               </p>
             </div>
             <div className="contribution-tier-grid">
-              {contributionTiers.map((tier, index) => {
+              {contributionTiers.map((tier) => {
                 const content = (
                   <>
-                    <small>{String(index + 1).padStart(2, "0")}</small>
                     <span>
                       <b>{tier.name}</b>
                       <strong>Rp{tier.price.toLocaleString("id-ID")}</strong>
@@ -338,33 +324,16 @@ export default async function EventPage() {
                   className="contribution-tier custom-gift"
                   href={`/donate?tier=${CUSTOM_SLUG}`}
                 >
-                  <small>07</small>
                   <span>
                     <b>{CUSTOM_NAME}</b>
-                    <strong>{en ? "Any amount" : "Nominal seikhlasnya"}</strong>
-                    <span>
-                      {en
-                        ? "Give what feels right for you."
-                        : "Berbagi sesuai kemampuanmu."}{" "}
-                      {en ? giving.descriptionEn : giving.description}
-                    </span>
+                    <strong>
+                      {en ? "Enter your own amount." : "Isi nominal sendiri."}
+                    </strong>
                   </span>
-                  <span className="gift-action">
-                    {en ? "Choose your amount" : "Pilih nominal sendiri"}{" "}
-                    <ArrowUpRight aria-hidden="true" size={18} />
-                  </span>
+                  <ArrowUpRight aria-hidden="true" size={18} />
                 </Link>
               )}
             </div>
-            {ready.DONATION ? (
-              <Link href="/donate" className="event-cta">
-                {t.donateAction}
-              </Link>
-            ) : (
-              <button className="event-cta" type="button" disabled>
-                {t.donationsUnavailable}
-              </button>
-            )}
           </section>
           <div className="event-lower">
             <section id="information" className="event-info">
@@ -413,17 +382,6 @@ export default async function EventPage() {
                     </a>
                   ))}
                 </div>
-              </section>
-              <section>
-                <h2>{t.donate}</h2>
-                <p>{content.contributionDescription}</p>
-                {ready.DONATION ? (
-                  <a href="/donate">
-                    {t.donateAction} <ArrowUpRight size={15} />
-                  </a>
-                ) : (
-                  <p>{t.donationsUnavailable}</p>
-                )}
               </section>
             </aside>
           </div>

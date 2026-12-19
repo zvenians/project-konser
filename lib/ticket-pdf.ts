@@ -1,3 +1,4 @@
+import { schedule } from "./schedule.ts";
 import "server-only";
 import { openPrivateObject } from "@/lib/private-storage";
 import { PDFDocument, StandardFonts, degrees, rgb } from "pdf-lib";
@@ -54,7 +55,7 @@ async function createDemoTicket(ticket: {
     font: bold,
     color: rgb(1, 1, 1),
   });
-  page.drawText("Sunday, 7 February 2027 · 19:00–22:00 WIB", {
+  page.drawText(schedule.date.en + " · " + schedule.time, {
     x: 42,
     y: 210,
     size: 13,

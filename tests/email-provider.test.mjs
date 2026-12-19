@@ -1,3 +1,4 @@
+import * as scheduleModule from "../lib/schedule.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerHooks } from "node:module";
@@ -144,6 +145,7 @@ async function ticketMessage({ objects, read, channel = "EMAIL" }) {
       "@/lib/brevo-quota": {},
       "@/lib/delivery-events": {},
       "@/lib/stream-access-codes": {},
+      "@/lib/schedule": scheduleModule,
       "@/lib/stream-access-code-crypto": {},
     },
     "\nexport { prepareMessage };",

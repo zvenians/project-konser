@@ -1,9 +1,17 @@
 import { after } from "next/server";
 import { processDeliveryJobs } from "@/lib/delivery-worker";
+import { normalizeStreamConfig, playbackAllowed } from "@/lib/streaming";
+import { settingValue } from "@/lib/settings";
+import { productionProviders } from "@/lib/providers";
+import { demoModeEnabled } from "@/lib/demo-config";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import {
   viewer,
+  donor,
+  donorScope,
+  historyToken,
+  lockDonor,
   publicGifts,
   history,
   lockBuyer,
@@ -27,11 +35,34 @@ const headers = {
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status, headers });
 const json = (data: unknown) => Response.json(data, { headers });
+function onAir(value: unknown) {
+  const raw = settingValue(value);
+  const cfg = normalizeStreamConfig(raw);
+  return (
+    raw?.scheduledStart === cfg.scheduledStart &&
+    raw.scheduledEnd === cfg.scheduledEnd &&
+    playbackAllowed(cfg)
+  );
+}
+function matches(request: Request, b: Parameters<typeof donorScope>[0]) {
+  const scope = request.headers.get("x-gift-scope");
+  return !scope || scope === donorScope(b);
+}
 export async function GET(request: Request) {
   try {
-    const b = await viewer(request);
-    if (!b) return fail("ACCESS", 403);
     const q = new URL(request.url).searchParams;
+    const personal = ["page", "detail", "receipt", "access"].some((k) =>
+      q.has(k),
+    );
+    const b = personal ? await donor(request) : await viewer(request);
+    if (!b || !matches(request, b)) return fail("ACCESS", 403);
+    if (q.has("access"))
+      return json({ scope: donorScope(b), uat: isUatMode() });
+    if (q.has("detail")) {
+      const id = z.uuid().safeParse(q.get("detail"));
+      const result = id.success ? await history(b, 0, id.data) : null;
+      return result?.items.length ? json(result) : fail("MISSING", 404);
+    }
     if (q.has("receipt")) {
       const id = z.uuid().safeParse(q.get("receipt"));
       if (!id.success) return fail("ACCESS", 404);
@@ -63,17 +94,28 @@ export async function GET(request: Request) {
         .number()
         .int()
         .min(0)
-        .max(100000)
+        .max(9999)
         .safeParse(q.get("page"));
       if (!page.success) return fail("INVALID");
       return json(await history(b, page.data));
     }
-    const { live, leaderboard, appreciation, seconds, min, max } =
-      await givingSettings();
+    const {
+      live: enabled,
+      leaderboard,
+      appreciation,
+      seconds,
+      min,
+      max,
+    } = await givingSettings();
+    const [stream] =
+      await db()`SELECT value FROM site_settings WHERE key='stream'`;
+    const live = enabled && onAir(stream?.value);
     const gifts =
       live && (leaderboard || appreciation) ? await publicGifts(b.event) : null;
     return json({
       live,
+      scope: donorScope(b),
+      cursor: appreciation ? gifts?.cursor : null,
       leaderboard,
       appreciation,
       seconds,
@@ -132,17 +174,19 @@ async function create(request: Request, b: Buyer) {
     const [prev] =
       await tx`SELECT id,request_hash FROM donations WHERE source='LIVE' AND NOT is_demo AND event_id=${b.event} AND donor_digest=${b.digest} AND idempotency_key=${input.key}`;
     if (prev) {
-      if (prev.request_hash !== hash) throw Error("CONFLICT");
+      if (prev.request_hash !== hash) return { id: prev.id, conflict: true };
       return prev;
     }
     const [settings] =
       await tx`SELECT value FROM site_settings WHERE key='giving' FOR SHARE`;
     const cfg = parseGiving(settings?.value);
-    if (!cfg.live) throw Error("CLOSED");
+    const [stream] =
+      await tx`SELECT value FROM site_settings WHERE key='stream' FOR SHARE`;
+    if (!cfg.live || !onAir(stream?.value)) throw Error("CLOSED");
     if (!validAmount(input.amount, cfg.min, cfg.max)) throw Error("AMOUNT");
     await requireSalesReady("DONATION", tx, "LIVE_DONATION");
     const [pending] =
-      await tx`SELECT count(*)::int AS n FROM donations WHERE source='LIVE' AND event_id=${b.event} AND donor_digest=${b.digest} AND NOT is_demo AND status IN ('PENDING','REJECTED') AND expires_at>now()`;
+      await tx`SELECT count(*) FILTER(WHERE NOT EXISTS(SELECT FROM payment_submissions p WHERE p.source_type='DONATION' AND p.source_id=d.id AND p.status='SUBMITTED'))::int AS n FROM donations d WHERE source='LIVE' AND event_id=${b.event} AND donor_digest=${b.digest} AND NOT is_demo AND excluded_at IS NULL AND status IN ('PENDING','REJECTED') AND excluded_at IS NULL AND expires_at>now()`;
     if (pending.n >= 3) throw Error("LIMIT");
     const [gift] =
       await tx`INSERT INTO donations(campaign_id,event_id,donor_digest,source,donor_name,donor_email,amount,idempotency_key,request_hash,anonymous,publish,price_mode,program_slug,contribution_tier,locale)
@@ -151,17 +195,22 @@ async function create(request: Request, b: Buyer) {
     if (!gift) throw Error("CLOSED");
     return gift;
   });
+  if ("conflict" in row)
+    return Response.json(
+      { error: "CONFLICT", id: row.id },
+      { status: 409, headers },
+    );
   dispatch(row.id);
   return json({ id: row.id });
 }
-async function upload(request: Request, b: Buyer) {
+async function upload(request: Request, b: Parameters<typeof lockDonor>[1]) {
   const form = await request.formData();
   const parsed = z.uuid().safeParse(form.get("id"));
   if (!parsed.success) return fail("INVALID");
   const id = parsed.data;
   const [owned] =
     await db()`SELECT id FROM donations d WHERE id=${id} AND event_id=${b.event} AND donor_digest=${b.digest}
- AND source='LIVE' AND NOT is_demo AND status IN ('PENDING','REJECTED') AND expires_at>now()
+ AND source='LIVE' AND NOT is_demo AND excluded_at IS NULL AND status IN ('PENDING','REJECTED') AND expires_at>now()
  AND NOT EXISTS(SELECT FROM payment_submissions WHERE source_type='DONATION' AND source_id=d.id AND status='SUBMITTED')`;
   if (!owned) return fail("STALE", 409);
   const file = await validatePaymentProof(form.get("proof")).catch(() => null);
@@ -180,10 +229,13 @@ async function upload(request: Request, b: Buyer) {
   );
   try {
     await db().begin(async (tx) => {
-      await lockBuyer(tx, b);
+      await lockDonor(tx, b);
       const [d] =
-        await tx`SELECT id FROM donations WHERE id=${id} AND source='LIVE' AND NOT is_demo AND event_id=${b.event} AND donor_digest=${b.digest} AND expires_at>clock_timestamp() AND status IN ('PENDING','REJECTED') FOR UPDATE`;
+        await tx`SELECT id FROM donations WHERE id=${id} AND source='LIVE' AND NOT is_demo AND event_id=${b.event} AND donor_digest=${b.digest} AND excluded_at IS NULL AND expires_at>clock_timestamp() AND status IN ('PENDING','REJECTED') FOR UPDATE`;
       if (!d) throw Error("STALE");
+      const [active] =
+        await tx`SELECT 1 FROM payment_submissions WHERE source_type='DONATION' AND source_id=${id} AND status='SUBMITTED'`;
+      if (active) throw Error("STALE");
       await tx`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES ('DONATION',${id},${blob.key},${file.name.slice(0, 180)},${file.type},${file.size})`;
       await tx`UPDATE donations SET status='PENDING' WHERE id=${id}`;
     });
@@ -209,8 +261,35 @@ export async function POST(request: Request) {
       request.headers.get("sec-fetch-site") === "cross-site"
     )
       return fail("ACCESS", 403);
-    const b = await viewer(request);
-    if (!b) return fail("ACCESS", 403);
+    const type = request.headers.get("content-type") ?? "";
+    const limit = type.startsWith("multipart/form-data") ? 4100000 : 4096;
+    const length = request.headers.get("content-length");
+    if (length !== null && !/^[0-9]+$/.test(length)) return fail("INVALID");
+    if (Number(length) > limit) return fail("FILE", 413);
+    const reader = request.body?.getReader();
+    if (!reader) return fail("INVALID");
+    let size = 0;
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        void reader.cancel();
+        return fail("FILE", 413);
+      }
+      chunks.push(new Uint8Array(value));
+    }
+    if (length !== null && Number(length) !== size) return fail("INVALID");
+    const bounded = new Request(request.url, {
+      method: "POST",
+      headers: request.headers,
+      body: new Blob(chunks),
+    });
+    if (url.searchParams.has("reissue")) return await reissue(bounded);
+    const multipart = type.startsWith("multipart/form-data");
+    const b = multipart ? await donor(request) : await viewer(request);
+    if (!b || !matches(request, b)) return fail("ACCESS", 403);
     if (
       !(await consumeRateLimit({
         scope: "live-gift",
@@ -219,15 +298,10 @@ export async function POST(request: Request) {
         windowSeconds: 300,
       }))
     )
-      return fail("LIMIT", 429);
-    const type = request.headers.get("content-type") ?? "";
-    if (
-      Number(request.headers.get("content-length")) >
-      (type.startsWith("multipart/") ? 4100000 : 4096)
-    )
-      return fail("FILE", 413);
-    if (type.startsWith("multipart/form-data")) return await upload(request, b);
-    if (type.startsWith("application/json")) return await create(request, b);
+      return fail("RATE", 429);
+    if (multipart) return await upload(bounded, b);
+    if (type.startsWith("application/json") && b.token)
+      return await create(bounded, { ...b, token: b.token });
     return fail("INVALID", 415);
   } catch (err) {
     const key = err instanceof Error ? err.message : "";
@@ -241,4 +315,69 @@ export async function POST(request: Request) {
       return fail("STALE", 409);
     return fail("RETRY", 503);
   }
+}
+
+// Do the lookup after responding so delivery and account existence are indistinguishable.
+async function reissue(request: Request) {
+  const data = z
+    .object({ email: schema.shape.email })
+    .safeParse(await request.json().catch(() => null));
+  if (!data.success) return fail("INVALID");
+  const { email } = data.data;
+  const digest = tokenDigest(email);
+  if (
+    !demoModeEnabled() &&
+    (!isUatMode() || uatRecipientAllowed("EMAIL", email)) &&
+    (await consumeRateLimit({
+      scope: "gift-link",
+      keys: [digest],
+      limit: 3,
+      windowSeconds: 900,
+    })) &&
+    (await consumeRateLimit({
+      scope: "gift-link-global",
+      keys: [],
+      limit: 100,
+      windowSeconds: 300,
+    }))
+  ) {
+    after(async () => {
+      try {
+        const rows =
+          await db()`SELECT DISTINCT ON(event_id) id,event_id FROM donations WHERE donor_digest=${digest} AND source='LIVE' AND NOT is_demo ORDER BY event_id,created_at DESC,id LIMIT 10`;
+        if (!rows.length) return;
+        const origin = new URL(
+          process.env.NEXT_PUBLIC_APP_URL || "https://symphonyoffaith.online",
+        );
+        if (origin.protocol !== "https:") return;
+        const links = rows.map(
+          (row) =>
+            origin.origin +
+            "/livestream/giving#" +
+            historyToken(row.id, { event: row.event_id, digest }),
+        );
+        const subject = "Symphony of Faith · Donasi saya / My donations";
+        const note =
+          "Tautan pribadi berlaku 7 hari. Jangan bagikan. Private links expire in 7 days. Do not share.";
+        await productionProviders.email.send({
+          recipient: email,
+          subject,
+          text: [note, ...links].join("\n"),
+          html:
+            "<p>" +
+            note +
+            "</p>" +
+            links
+              .map(
+                (url, i) =>
+                  `<p><a href="${url}">Donasi saya / My donations (${i + 1})</a></p>`,
+              )
+              .join(""),
+        });
+      } catch {
+        console.error("Live donation history email failed");
+      }
+    });
+  }
+  return json({ ok: true });
 }

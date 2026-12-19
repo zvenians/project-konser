@@ -196,8 +196,8 @@ try {
   await finance.waitForURL("**&result=reject");
   await guest.goto(tracking);
   assert.match(
-    await guest.locator(".payment-status.rejected").innerText(),
-    /cocokkan/,
+    await guest.locator('.proof-upload-panel [role="alert"]').innerText(),
+    /Nominal tidak sesuai/,
   );
   await submitProof();
   await finance
@@ -234,7 +234,7 @@ try {
     await sql`SELECT code_encrypted,expires_at FROM stream_access_codes WHERE order_id=${orderId}`;
   assert.equal(
     new Date(access.expires_at).toISOString(),
-    "2027-02-07T15:00:00.000Z",
+    "2027-03-07T15:00:00.000Z",
   );
   const accessCode = decryptStreamAccessCode(
     access.code_encrypted,

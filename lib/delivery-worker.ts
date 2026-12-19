@@ -68,7 +68,7 @@ export async function enqueueDonationDelivery(
   await tx`INSERT INTO delivery_jobs(donation_id,channel,kind,recipient,status)
     SELECT d.id, channel.name,'DONATION_FULFILLMENT',channel.address,CASE WHEN d.is_demo THEN 'SIMULATED' ELSE 'PENDING' END
     FROM donations d CROSS JOIN LATERAL (VALUES ('WHATSAPP',d.donor_phone),('EMAIL',d.donor_email)) channel(name,address)
-    WHERE d.id=${donationId} AND d.status='VERIFIED' AND (channel.name='EMAIL' OR d.source='PUBLIC') AND nullif(trim(channel.address),'') IS NOT NULL
+    WHERE d.id=${donationId} AND d.status='VERIFIED' AND d.excluded_at IS NULL AND (channel.name='EMAIL' OR d.source='PUBLIC') AND nullif(trim(channel.address),'') IS NOT NULL
     ON CONFLICT (donation_id,channel,kind,recipient) DO NOTHING`;
 }
 
@@ -310,7 +310,7 @@ async function processJob(
           AND CASE WHEN j.kind LIKE 'MAIL:%' THEN payment_mail_eligible(j) AND ${process.env.UAT_MODE !== "true"}
            AND (j.payload->>'topic'<>'REMINDER' OR ${reminderSchedulerEnabled()})
           ELSE EXISTS(SELECT FROM donations d WHERE d.id=j.donation_id AND d.status='VERIFIED'
-           AND NOT d.is_demo AND d.excluded_at IS NULL AND
+           AND NOT d.is_demo AND d.excluded_at IS NULL AND d.verified_at IS NOT NULL AND
            ((j.channel='EMAIL' AND j.recipient=d.donor_email AND payment_email_valid(j.recipient))
             OR (d.source='PUBLIC' AND j.channel='WHATSAPP' AND d.donor_phone=j.recipient))) END`;
         if (!valid) {
@@ -507,6 +507,8 @@ async function prepareMessage(
         order.id,
       );
   }
+  const { schedule } = await import("@/lib/schedule");
+  const concertDate = `<p>${schedule.date.id}, ${schedule.time}</p>`;
   const streamInstructions = streamCode
     ? `<p><a href="${escapeHtml(streamUrl)}">Buka livestream</a>. Masukkan email pembelian dan kode akses <strong>${streamCode}</strong>. Gunakan kode yang sama sampai siaran selesai. Satu tiket berlaku untuk satu perangkat pada saat yang sama.</p>`
     : "";
@@ -515,7 +517,7 @@ async function prepareMessage(
       template: "symphony_livestream",
       variables: [reference, streamUrl],
       subject: "Akses livestream Symphony of Faith",
-      html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, akses livestream Anda telah aktif.</p>${streamInstructions}`,
+      html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, akses livestream Anda telah aktif.</p>${concertDate}${streamInstructions}`,
     };
   if (!tickets.length)
     throw new Error("Order has no active entitlement or tickets");
@@ -555,7 +557,7 @@ async function prepareMessage(
     subject: resend
       ? "Klaim tiket Symphony of Faith"
       : "Pembayaran terverifikasi · Symphony of Faith",
-    html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, ${resend ? "tiket Anda siap diunduh kembali." : "pembayaran Anda telah terverifikasi."} Nomor pesanan: <strong>${reference}</strong>.</p><p><a href="${escapeHtml(ticketUrl)}">Unduh tiket PDF</a> (berlaku 24 jam).</p>${streamInstructions}`,
+    html: `<p>Halo ${escapeHtml(order.buyer_name || "")}, ${resend ? "tiket Anda siap diunduh kembali." : "pembayaran Anda telah terverifikasi."} Nomor pesanan: <strong>${reference}</strong>.</p>${concertDate}<p><a href="${escapeHtml(ticketUrl)}">Unduh tiket PDF</a> (berlaku 24 jam).</p>${streamInstructions}`,
     attachments,
   };
 }

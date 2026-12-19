@@ -1,6 +1,9 @@
 import { isolatedModule } from "./helpers/isolated-module.mjs";
 import * as crypto from "node:crypto";
-import * as mail from "../lib/payment-mail.ts";
+import * as scheduleModule from "../lib/schedule.ts";
+const mail = isolatedModule("../lib/payment-mail.ts", {
+  "@/lib/schedule": scheduleModule,
+});
 // Focused, offline PostgreSQL check. Provide @electric-sql/pglite via NODE_PATH.
 import { createRequire } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";
@@ -9,7 +12,7 @@ const { PGlite } = createRequire(import.meta.url)("@electric-sql/pglite");
 const db = new PGlite();
 const dir = new URL("../db/migrations/", import.meta.url);
 for (const file of readdirSync(dir)
-  .filter((name) => /^0(0[1-9]|[1-4]\d|5[01])-.*sql$/.test(name))
+  .filter((name) => /^0(0[1-9]|[1-4]\d|5[013])-.*sql$/.test(name))
   .sort()) {
   try {
     await db.exec(readFileSync(new URL(file, dir), "utf8"));
@@ -59,6 +62,24 @@ assert.equal(
 );
 await run(
   `UPDATE payment_submissions SET status='REJECTED',rejection_reason='fixture'`,
+);
+await run(
+  `UPDATE orders SET status='PAYMENT_REJECTED',expires_at=now()+interval '24 hours' WHERE id='${order}'`,
+);
+assert.deepEqual(await eligible(), [{ topic: "ORDER_REJECTED" }]);
+await submit("ORDER", order);
+assert.deepEqual(await eligible(), []);
+await run(`UPDATE orders SET status='PAYMENT_REVIEW' WHERE id='${order}'`);
+await run(
+  "UPDATE payment_submissions SET status='REJECTED',rejection_reason='fixture' WHERE status='SUBMITTED'",
+);
+await run(`UPDATE orders SET status='PAYMENT_REJECTED' WHERE id='${order}'`);
+assert.deepEqual(await eligible(), [{ topic: "ORDER_REJECTED" }]);
+assert.equal(
+  await scalar(
+    "SELECT count(*) FROM delivery_jobs WHERE kind LIKE 'MAIL:ORDER_REJECTED:%'",
+  ),
+  2,
 );
 await run(
   `UPDATE orders SET status='EXPIRED',expires_at=now()-interval '1 minute' WHERE id='${order}'`,
@@ -139,6 +160,8 @@ imports["@/lib/payment-mail-data"] = isolatedModule(
   imports,
 );
 const messages = [];
+let excludeDuringRender = false;
+let timeout = false;
 const worker = isolatedModule(
   "../lib/delivery-worker.ts",
   {
@@ -148,7 +171,13 @@ const worker = isolatedModule(
     "@/lib/download-tokens": {},
     "@/lib/donation-receipts": {
       createDonationReceiptToken: async () => "fixture",
-      renderDonationReceipt: async () => Buffer.from("pdf"),
+      renderDonationReceipt: async () => {
+        if (excludeDuringRender)
+          await run(
+            `UPDATE donations SET excluded_at=now() WHERE id='${donation}'`,
+          );
+        return Buffer.from("pdf");
+      },
     },
     "@/lib/providers": {
       realTransactionsEnabled: () => true,
@@ -157,6 +186,7 @@ const worker = isolatedModule(
         email: {
           send: async (msg) => {
             messages.push(msg);
+            if (timeout) throw Error("timeout");
             return { reference: crypto.randomUUID() };
           },
         },
@@ -182,6 +212,74 @@ const token = new URL(
 assert.equal(await links.paymentMailGuestHash(token, "ORDER"), "hash-value");
 assert.equal(await links.paymentMailGuestHash(token, "DONATION"), null);
 assert.equal(await links.paymentMailGuestHash(token + "x", "ORDER"), null);
+await run(
+  "UPDATE delivery_jobs SET status='PENDING' WHERE kind='DONATION_FULFILLMENT'",
+);
+excludeDuringRender = true;
+assert.equal((await worker.processDeliveryJobs(1)).processed, 0);
+assert.equal(
+  await scalar(
+    "SELECT status FROM delivery_jobs WHERE kind='DONATION_FULFILLMENT'",
+  ),
+  "CANCELLED",
+);
+assert.equal(messages.length, 2);
+await submit("ORDER", guest);
+await run(`UPDATE orders SET status='PAYMENT_REVIEW' WHERE id='${guest}'`);
+await run(
+  `UPDATE payment_submissions SET status='REJECTED',rejection_reason='buram private memo' WHERE source_id='${guest}'`,
+);
+await run(
+  `UPDATE orders SET status='PAYMENT_REJECTED',expires_at=now()+interval '25 hours' WHERE id='${guest}'`,
+);
+await run(`UPDATE delivery_jobs SET status='PROCESSING',updated_at=now()-interval '6 minutes',attempts=1
+  WHERE order_id='${guest}' AND kind LIKE 'MAIL:ORDER_REJECTED:%'`);
+assert.equal((await worker.processDeliveryJobs(5)).processed, 1);
+assert.match(messages.at(-1).text, /image is unclear/);
+assert.match(
+  messages.at(-1).text,
+  /Upload corrected proof: https:\/\/example.test\/api\/payment-mail/,
+);
+assert.doesNotMatch(
+  messages.at(-1).text + messages.at(-1).html,
+  /private memo/,
+);
+assert.equal((await worker.processDeliveryJobs(5)).processed, 0);
+const { expireReservations } = isolatedModule("../lib/orders.ts", {
+  ...imports,
+  "@/lib/demo-config": { demoModeEnabled: () => false },
+});
+await run(
+  `UPDATE orders SET expires_at=now()-interval '25 hours' WHERE id='${guest}'`,
+);
+const review = await scalar(
+  "INSERT INTO orders(idempotency_key,total,expires_at) VALUES(gen_random_uuid(),20000,now()+interval '1 minute') RETURNING id",
+);
+await submit("ORDER", review);
+await run(
+  `UPDATE orders SET status='PAYMENT_REVIEW',expires_at=now()-interval '25 hours' WHERE id='${review}'`,
+);
+assert.deepEqual(
+  await Promise.all([
+    expireReservations(guest),
+    expireReservations(null, "delivery"),
+  ]),
+  [1, 0],
+);
+assert.equal(
+  await scalar(`SELECT status FROM orders WHERE id='${review}'`),
+  "PAYMENT_REVIEW",
+);
+timeout = true;
+await worker.processDeliveryJobs(5);
+assert.equal(
+  await scalar(
+    `SELECT status FROM delivery_jobs WHERE order_id='${guest}' AND kind LIKE 'MAIL:ORDER_EXPIRED:%'`,
+  ),
+  "UNKNOWN",
+);
+assert.equal((await worker.processDeliveryJobs(5)).claimed, 0);
+assert.equal(messages.length, 4);
 await run(
   `UPDATE orders SET guest_access_revoked_at=now() WHERE id='${guest}'`,
 );

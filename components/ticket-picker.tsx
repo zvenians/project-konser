@@ -48,7 +48,6 @@ export function TicketPicker({
           venue: "Hadir langsung",
           stream: "Livestream",
           info: "Detail tiket",
-          available: "tersedia",
           unavailable: "Belum tersedia",
           sold: "Habis",
           quantity: "Jumlah",
@@ -58,7 +57,7 @@ export function TicketPicker({
           fee: "Biaya tambahan",
           noFee: "Tidak ada",
           checkout: "Lanjut ke checkout",
-          access: "Akses masuk ke venue pada 7 Februari 2027.",
+          access: "Berlaku untuk masuk ke Tiara Convention Hall.",
           streamAccess:
             "Satu tiket untuk satu perangkat. Setelah pembayaran disetujui, kami kirim kode 6 digit ke email pembelian. Gunakan email dan kode yang sama di setiap perangkat. Tiket ini hanya untuk menonton online.",
           limit: "Maksimum 10 tiket per jenis dalam satu pesanan.",
@@ -70,7 +69,6 @@ export function TicketPicker({
           venue: "In person",
           stream: "Livestream",
           info: "Ticket details",
-          available: "available",
           unavailable: "Not available yet",
           sold: "Sold out",
           quantity: "Quantity",
@@ -80,7 +78,7 @@ export function TicketPicker({
           fee: "Additional fees",
           noFee: "None",
           checkout: "Continue to checkout",
-          access: "Venue entry on February 7, 2027.",
+          access: "Admission to Tiara Convention Hall.",
           streamAccess:
             "One ticket lets one device watch at a time. After payment approval, we email a 6-digit code. Use the same email and code on each device. Online viewing only.",
           limit: "Maximum 10 tickets per type in one order.",
@@ -110,12 +108,6 @@ export function TicketPicker({
   return (
     <div className="picker-layout">
       <div className="picker-main">
-        <div className="picker-heading">
-          <h2>{t.title}</h2>
-          <span>
-            {options.length} {locale === "id" ? "pilihan" : "options"}
-          </span>
-        </div>
         {new Set(options.map((option) => option.mode)).size > 1 && (
           <div className="picker-tabs" role="tablist" aria-label={t.title}>
             <button
@@ -156,15 +148,9 @@ export function TicketPicker({
                       <Info size={16} />
                     </button>
                   </div>
-                  <p>
-                    {option.mode === "VENUE" ? t.venue : t.stream}
-                    {!option.active && " · "}
-                    {option.active
-                      ? ""
-                      : option.soldOut
-                        ? t.sold
-                        : t.unavailable}
-                  </p>
+                  {option.active && (
+                    <p>{locale === "id" ? "Tersedia" : "Available"}</p>
+                  )}
                 </div>
                 <div className="picker-row-action">
                   <strong>{formatRupiah(option.price)}</strong>
@@ -208,7 +194,7 @@ export function TicketPicker({
             );
           })}
         </div>
-        <p className="picker-disclaimer">{t.note}</p>
+        {showCart && <p className="picker-disclaimer">{t.note}</p>}
       </div>
       {showCart && count > 0 && (
         <aside className="cart-panel" aria-live="polite">

@@ -1,3 +1,4 @@
+import { schedule } from "./schedule.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type { StreamingProviderName } from "@/lib/providers";
 
@@ -30,8 +31,8 @@ export const defaultStreamConfig: StreamConfig = {
   provider: "simulation",
   state: "NOT_STARTED",
   viewerAccess: false,
-  scheduledStart: "2027-02-07T19:00:00+07:00",
-  scheduledEnd: "2027-02-07T22:00:00+07:00",
+  scheduledStart: schedule.startsAt,
+  scheduledEnd: schedule.endsAt,
   maintenanceMessage: "",
   targetsPendingConfirmation: true,
 };

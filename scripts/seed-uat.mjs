@@ -11,6 +11,7 @@ import { hash, compare } from "bcryptjs";
 import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
 import QRCode from "qrcode";
 import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import {schedule} from "../lib/schedule.ts";
 import { venueClasses } from "../lib/event.ts";
 import { isUatMode } from "../lib/uat-policy.ts";
 
@@ -66,7 +67,7 @@ export async function createUatPdf({ id, barcode, name, price }) {
   text("SYMPHONY OF FAITH", 32, 310, 24, bold);
   text(name, 32, 259, 30, bold);
   text(`Rp ${price.toLocaleString("id-ID")}`, 32, 228, 18);
-  text("7 February 2027 | 19:00-22:00 WIB", 32, 194, 12);
+  text(schedule.date.en+" | "+schedule.time.replace("–","-"), 32, 194, 12);
   text("Tiara Convention Hall, Medan", 32, 173, 12);
   text(`Synthetic UAT ID: ${id}`, 32, 121, 10);
   const qr = await pdf.embedPng(await QRCode.toBuffer(barcode, { type: "png", width: 360, margin: 2, errorCorrectionLevel: "M" }));

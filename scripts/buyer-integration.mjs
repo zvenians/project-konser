@@ -112,6 +112,8 @@ try {
   }
   const trackingUrl = app.origin + "/orders/" + orderId + "?access=" + track;
   await guest.goto(trackingUrl);
+  await guest.getByRole("button", {name:"Buka pesanan pribadi"}).click();
+  await guest.waitForURL(url => url.pathname === "/orders/" + orderId && !url.search);
   const dialog = guest.getByRole("dialog");
   await dialog.getByRole("heading", { name: "Pembayaran berhasil" }).waitFor();
   await dialog.getByText("Diterima penyedia", { exact: true }).waitFor();

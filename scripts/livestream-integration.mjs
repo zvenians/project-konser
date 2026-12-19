@@ -21,6 +21,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const orderIds = [];
 const staffIds = [];
 const buyerContexts = [];
+const [originalStream] = await sql`SELECT value FROM site_settings WHERE key='stream'`;
 const [giving] = await sql`SELECT value FROM site_settings WHERE key='giving'`;
 let eventId;
 let classId;
@@ -85,6 +86,7 @@ try {
   classId = ticketClass.id;
   eventId = ticketClass.event_id;
   await sql`UPDATE site_settings SET value=value||'{"live":true,"leaderboard":true,"appreciation":true}' WHERE key='giving'`;
+  await sql`UPDATE site_settings SET value=${sql.json({state:"LIVE",viewerAccess:true,provider:"simulation",scheduledStart:new Date(Date.now()-3600000).toISOString(),scheduledEnd:new Date(Date.now()+8*3600000).toISOString()})} WHERE key='stream'`;
   const main = await order("Guest " + tag, mainEmail);
   const duplicate = await order("Repeat " + tag, mainEmail);
   const other = await order("Other " + tag, otherEmail);
@@ -208,9 +210,12 @@ try {
     (await access(anonymous, { session: moved.body.session })).status,
     409,
   );
-  await sql`UPDATE order_items SET quantity=4 WHERE order_id=${duplicate.orderId}`;
+  await sql.begin(async tx => {
+    await tx`UPDATE order_items SET quantity=2 WHERE order_id=${main.orderId}`;
+    await tx`UPDATE order_items SET quantity=3 WHERE order_id=${duplicate.orderId}`;
+  });
   const guests = await Promise.all(
-    Array.from({ length: 18 }, async () => {
+    Array.from({ length: 50 }, async () => {
       const c = await guest();
       await claim(c, mainEmail);
       return c;
@@ -220,7 +225,7 @@ try {
   assert.equal(load.filter((r) => r.status === 200).length, 3);
   assert.equal(
     load.filter((r) => r.body.error === "SESSION_LIMIT_REACHED").length,
-    15,
+    47,
   );
   const full = load.findIndex((r) => r.status === 409);
   const first = load[full].body.devices[0];
@@ -234,7 +239,7 @@ try {
     "SESSION_ENDED",
   );
   console.log(
-    "20 clients, five slots, 15 denied. Explicit logout and reuse passed.",
+    "52 clients, five slots, 47 denied. Explicit logout and reuse passed.",
   );
   const additional = await order("Additional " + tag, mainEmail.toUpperCase());
   await sql`UPDATE order_items SET quantity=2 WHERE order_id=${additional.orderId}`;
@@ -323,7 +328,7 @@ try {
   await operator.goto(
     base.origin + "/admin/livestream?query=" + tag + "#buyers",
   );
-  await row.locator("[name=units]").fill("1");
+  await row.locator("[name=units]").fill("2");
   await row.locator("[name=reason]").fill("Full withdrawal test");
   await row.locator("[name=confirm]").check();
   await row.locator("button").click();
@@ -336,7 +341,7 @@ try {
   assert.ok(revoked.revoked_at);
   assert.equal(
     (await access(second, { session: moved.body.session })).body.limit,
-    3,
+    2,
   );
   await operator.goto(base.origin+"/admin/livestream?query="+tag+"#buyers");
   const restore = row.locator("form").filter({has:operator.locator("[name=units]")});
@@ -345,7 +350,7 @@ try {
   await restore.locator("[name=confirm]").check();
   await restore.locator("button").click();
   await operator.waitForURL("**saved=restored#buyers");
-  assert.equal((await access(second)).body.limit,4);
+  assert.equal((await access(second)).body.limit,3);
   const [stillValid] =
     await sql`SELECT active FROM stream_entitlements WHERE id=${duplicate.entitlementId}`;
   assert.equal(stillValid.active, true);
@@ -368,7 +373,8 @@ try {
 } finally {
   await browser.close();
   await sql.begin(async (tx) => {
-    await tx`UPDATE site_settings SET value=${giving.value} WHERE key='giving'`;
+    await tx`UPDATE site_settings SET value=${tx.json(originalStream.value)} WHERE key='stream'`;
+    await tx`UPDATE site_settings SET value=${tx.json(giving.value)} WHERE key='giving'`;
     await tx`DELETE FROM delivery_jobs WHERE donation_id IN (SELECT id FROM donations WHERE donor_digest=${hash(mainEmail)})`;
     await tx`DELETE FROM donations WHERE donor_digest=${hash(mainEmail)}`;
     await tx`DELETE FROM delivery_jobs WHERE order_id=ANY(${orderIds}::uuid[])`;
