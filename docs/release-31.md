@@ -41,3 +41,21 @@ Tidak ada pengiriman massal di migrasi. Setelah operator menyetujui, gunakan daf
 |P2-17|FIXED|Hierarki, app/globals.css dan app/concert.css:2433|R17|
 
 Daftar tiket menampilkan jenis, harga dan ketersediaan. Rincian akses tetap di dialog. Kontribusi menjelaskan sekali bahwa pemberian tidak termasuk tiket. Pesanan kedaluwarsa memisahkan “Pesan tiket lagi” dan “Minta bantuan panitia” agar pembeli yang sudah transfer tidak membayar ulang. Judul memakai Instrument Serif (--font-display), teks dan kontrol memakai Figtree (--font-body, --font-ui). Gunakan scripts/visual31.mjs before pada build asal dan after pada build baru. Simpan screenshot lokal di artifacts/screenshots/v31 tanpa data pembeli.
+
+## Pengukuran pada 19 Desember 2026
+
+PostgreSQL 17 lokal dan Next production build, dua koneksi aplikasi untuk uji sesi. Tidak ada media yang diputar di uji beban ini. Identitas, pembayaran dan pengiriman berupa data uji. Tidak ada uji beban di Neon atau Vercel.
+
+|Permintaan masuk bersamaan|p50 ms|p95 ms|p99 ms|Permintaan/detik|Melewati 10 detik|
+|---|---:|---:|---:|---:|---:|
+|100|588|784|800|121,8|0|
+|250|835|1232|1263|194,6|0|
+|500|1423|2179|2243|219,9|0|
+|750|1496|2438|2526|292,5|0|
+|1000|1955|3110|3202|308|0|
+
+Sebelum pemisahan pencarian email dan akun lama, 17 dari 1.000 akses awal melebihi 10 detik pada pengujian ulang dengan pool yang sama. Setelah perubahan, p95 heartbeat 5.209 ms dan reconnect 5.398 ms saat 1.000 perangkat serentak. Selama 60 detik terdapat 2.849 permintaan tanpa error dan 1.000 sesi berbeda. Ini tidak menjamin kualitas jaringan, audio atau video.
+
+Reservasi lokal dengan 8 koneksi, 77 PDF uji, 100/250/500/1.000 permintaan. Setiap gelombang melepas 77 tiket lalu mengulang pemesanan tanpa alokasi ganda. Pada 1.000 permintaan, 923 ditolak karena stok, p95 reservasi 315 ms dan pemesanan ulang 312 ms. Uji API donasi dengan 8 koneksi mencatat nol error pada empat tingkat beban itu. P95 masing-masing 71, 109, 4.678 dan 568 ms. Hasil dipengaruhi beban laptop.
+
+Lihat tests/event-cta.test.mjs untuk saat venue habis atau kedua penjualan ditutup. Lihat scripts/countdown-browser.mjs untuk sepuluh lebar layar, dua bahasa, jam Los Angeles, mode offline dan batas awal/akhir konser. Pengujian pembesaran memakai ukuran font 200%, tanpa klaim kesetaraan dengan semua fitur zoom perangkat.

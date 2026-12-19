@@ -112,12 +112,21 @@ async function access(request: NextRequest) {
       const [setting] = await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stream:${demo}:${claimDigest ?? demoUserId}`},0)),
         (SELECT value FROM site_settings WHERE key='stream') AS value`;
       const config = normalizeStreamConfig(settingValue(setting?.value));
-      const rights = await tx`SELECT b.id,b.event_id,b.slots FROM orders o
+      // Keep the indexed digest lookup separate from legacy account-only orders.
+      // Otherwise PostgreSQL can hash the entire order history for each join.
+      const rights = await tx`WITH candidates AS MATERIALIZED (
+        SELECT o.id,o.created_at FROM orders o
+        WHERE o.status='CONFIRMED' AND o.is_demo=${demo} AND ${demoUserId}::uuid IS NULL
+          AND stream_email_digest(buyer_email)=${claimDigest}
+        UNION ALL
+        SELECT o.id,o.created_at FROM orders o
+        WHERE o.status='CONFIRMED' AND o.is_demo=${demo}
+          AND (buyer_email IS NULL OR ${demoUserId}::uuid IS NOT NULL)
+      )
+      SELECT b.id,b.event_id,b.slots FROM candidates o
       JOIN stream_entitlements e ON o.id=e.order_id
       JOIN LATERAL (SELECT * FROM stream_slots WHERE order_id=o.id AND id=e.id OFFSET 0) b ON true
-      WHERE b.is_demo=${demo} AND b.event_id=coalesce(${claim?.stream_event ?? null}::uuid,(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)) AND e.active=true AND e.revoked_at IS NULL AND o.status='CONFIRMED'
-      AND o.is_demo=${demo}
-      AND (stream_email_digest(o.buyer_email)=${claimDigest} OR o.buyer_email IS NULL OR ${demoUserId}::uuid IS NOT NULL)
+      WHERE b.is_demo=${demo} AND b.event_id=coalesce(${claim?.stream_event ?? null}::uuid,(SELECT id FROM events ORDER BY starts_at,id LIMIT 1)) AND e.active=true AND e.revoked_at IS NULL
       AND (b.digest=${claimDigest} OR b.user_id=${demoUserId} OR (${demo} AND b.email=${user?.email ?? null}))
       ORDER BY o.created_at,e.id FOR SHARE OF e`;
       if (!rights.length)
