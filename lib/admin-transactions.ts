@@ -16,6 +16,7 @@ export type TransactionRow = {
   phone: string | null;
   category: string | null;
   created_at: Date;
+  expires_at: Date;
   proof_id: string | null;
   proof_name: string | null;
   submitted_at: Date | null;
@@ -42,7 +43,7 @@ function transactionRows(demo: boolean, id?: string) {
         ELSE 'CLOSED'
       END AS status, o.total, coalesce(o.buyer_name,u.name) AS name,
       coalesce(o.buyer_email,u.email) AS email, o.buyer_phone AS phone,
-      lines.categories AS category, o.created_at, p.id AS proof_id, p.receipt_name AS proof_name,
+      lines.categories AS category, o.created_at,o.expires_at, p.id AS proof_id, p.receipt_name AS proof_name,
       p.submitted_at, p.reviewed_at, p.rejection_reason,
       coalesce(br.bank_reference,o.payment_reference) AS reference,
       br.merchant_paid_at, br.amount AS merchant_amount
@@ -70,7 +71,7 @@ function transactionRows(demo: boolean, id?: string) {
         WHEN d.status='PENDING' THEN 'PENDING'
         ELSE 'CLOSED'
       END, d.amount, d.donor_name, d.donor_email, d.donor_phone, d.contribution_tier,
-      d.created_at, p.id, p.receipt_name, p.submitted_at, p.reviewed_at, p.rejection_reason,
+      d.created_at,d.expires_at, p.id, p.receipt_name, p.submitted_at, p.reviewed_at, p.rejection_reason,
       coalesce(br.bank_reference,d.bank_reference), br.merchant_paid_at, br.amount
     FROM donations d
     LEFT JOIN bank_receipts br ON br.source_type='DONATION' AND br.source_id=d.id
@@ -93,8 +94,8 @@ function matchingTransactions(demo: boolean, filters: TransactionFilters) {
     WHERE (${filters.q}='' OR name ILIKE ${q} OR email ILIKE ${q} OR phone ILIKE ${q} OR id::text ILIKE ${q} OR reference ILIKE ${q})
       AND (${filters.kind}='ALL' OR (${filters.kind}='VENUE' AND venue)
         OR (${filters.kind}='LIVESTREAM' AND livestream) OR ${filters.kind}=source_type)
-      AND (${filters.from}='' OR (coalesce(submitted_at,created_at) AT TIME ZONE 'Asia/Jakarta')::date >= nullif(${filters.from},'')::date)
-      AND (${filters.to}='' OR (coalesce(submitted_at,created_at) AT TIME ZONE 'Asia/Jakarta')::date <= nullif(${filters.to},'')::date)
+      ${filters.from ? sql`AND coalesce(submitted_at,created_at) >= ${new Date(filters.from + "T00:00:00+07:00")}` : sql``}
+      ${filters.to ? sql`AND coalesce(submitted_at,created_at) < ${new Date(Date.parse(filters.to + "T00:00:00+07:00") + 86400000)}` : sql``}
   `;
 }
 

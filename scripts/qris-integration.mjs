@@ -211,6 +211,7 @@ try {
   await finance
     .locator("[name=merchantPaidAt]")
     .fill(new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 16));
+  if(await finance.locator("[name=boundaryConfirmed]").count())await finance.locator("[name=boundaryConfirmed]").check();
   await finance.locator("[name=merchantConfirmed]").check();
   await finance
     .getByRole("button", { name: "Setujui pembayaran", exact: true })
@@ -342,6 +343,7 @@ try {
   await finance
     .locator("[name=merchantPaidAt]")
     .fill(new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 16));
+  if(await finance.locator("[name=boundaryConfirmed]").count())await finance.locator("[name=boundaryConfirmed]").check();
   await finance.locator("[name=merchantConfirmed]").check();
   await finance
     .getByRole("button", { name: "Setujui pembayaran", exact: true })

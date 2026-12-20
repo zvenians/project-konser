@@ -14,6 +14,7 @@ test("Cron requires bearer auth and drains jobs even when expiry fails", async (
     "../app/api/cron/delivery/route.ts",
     {
       "next/server": { NextResponse: Response },
+      "@/lib/delivery-monitor": { recordCronRun: async () => {} },
       "@/lib/delivery-events": isolatedModule("../lib/delivery-events.ts", {
         "server-only": {},
         "node:crypto": crypto,

@@ -16,7 +16,9 @@ const safe = Object.fromEntries(
 const env = {
   ...safe,
   SOF_SHOTS: process.env.SOF_SHOTS ?? "",
-  ...(process.env.SOF_TEST_PG_BIN ? { SOF_TEST_PG_BIN: process.env.SOF_TEST_PG_BIN } : {}),
+  ...(process.env.SOF_TEST_PG_BIN
+    ? { SOF_TEST_PG_BIN: process.env.SOF_TEST_PG_BIN }
+    : {}),
   ...(process.env.RECOVERY_TEST_MODULE
     ? { RECOVERY_TEST_MODULE: process.env.RECOVERY_TEST_MODULE }
     : {}),
@@ -76,6 +78,11 @@ try {
       "components/checkout-cart.tsx",
       "components/ticket-picker.tsx",
       "components/payment-help.tsx",
+      "components/payment-review-actions.tsx",
+      "components/payment-time.tsx",
+      "components/donation-payment.tsx",
+      "components/receipt-comparison.tsx",
+      "components/public-navigation.tsx",
       "components/donation-form.tsx",
       "components/reservation-countdown.tsx",
       "components/stream-sign-in.tsx",
@@ -147,6 +154,8 @@ try {
     "checkout-hardening",
   ])
     await run(["scripts/" + test + "-integration.mjs"]);
+  await run(["--test", "tests/payment-review-ui.mjs"]);
+  if (env.SOF_SHOTS) await run(["scripts/visual32.mjs"]);
   console.log("Release checks passed");
 } finally {
   server?.kill();

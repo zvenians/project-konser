@@ -17,7 +17,10 @@ test("public payment flow uses static QRIS and private proof submission", async 
     read("../components/qris-payment.tsx"),
   ]);
   assert.match(actions, /submitPaymentProof/);
-  assert.match(actions, /import \{[^}]*putPrivateObject[^}]*\} from "@\/lib\/private-storage"/);
+  assert.match(
+    actions,
+    /import \{[^}]*putPrivateObject[^}]*\} from "@\/lib\/private-storage"/,
+  );
   assert.match(actions, /putPrivateObject\(\s*`payment-proofs\//);
   assert.match(actions, /deletePrivateObject\(blob\.key\)/);
   assert.doesNotMatch(actions, /from ["']@vercel\/blob["']/);
@@ -90,7 +93,10 @@ test("Dikontak adapter is configuration driven and never fabricates success", as
 test("payment proof validates actual image signatures", async () => {
   const png = new File(
     [
-      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64"),
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==",
+        "base64",
+      ),
     ],
     "proof.png",
     { type: "image/png" },
@@ -106,12 +112,41 @@ test("payment proof validates actual image signatures", async () => {
 });
 
 test("Proof size uses decimal MB and rejects corrupt files even with matching signatures", async () => {
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==",
+    "base64",
+  );
   for (const n of [0, 12, 3999999, 4000000, 4000001]) {
     const bytes = Buffer.alloc(n);
     png.copy(bytes);
-    const file = new File([bytes], "x".repeat(250)+".png", { type: "image/png" });
-    if (n >= png.length && n <= 4000000) assert.equal(await validatePaymentProof(file), file);
+    const file = new File([bytes], "x".repeat(250) + ".png", {
+      type: "image/png",
+    });
+    if (n >= png.length && n <= 4000000)
+      assert.equal(await validatePaymentProof(file), file);
     else await assert.rejects(validatePaymentProof(file));
   }
+});
+
+test("EXIF and decimal byte limits preserve original JPEG, WebP and PNG bytes", async () => {
+  const sharp = (await import("sharp")).default;
+  for (const format of ["jpeg", "webp", "png"]) {
+    const original = await sharp({
+      create: { width: 5, height: 10, channels: 3, background: "white" },
+    })
+      .withMetadata({ orientation: 6 })
+      .toFormat(format)
+      .toBuffer();
+    for (const n of [0, 15, 3999999, 4000000, 4000001]) {
+      const buf = Buffer.alloc(n);
+      original.copy(buf);
+      const file = new File([buf], "proof", { type: "image/" + format });
+      if (n === 3999999 || n === 4000000)
+        assert.equal(await validatePaymentProof(file), file);
+      else await assert.rejects(validatePaymentProof(file));
+    }
+  }
+  await assert.rejects(
+    validatePaymentProof(new File(["x"], "x.heic", { type: "image/heic" })),
+  );
 });

@@ -68,7 +68,7 @@ export default async function OrderPage({
     () => db()`SELECT id,user_id,status,total,reservation_version,expires_at,clock_timestamp() AS server_now,
  (SELECT json_build_object('id',p.id,'status',p.status,'stock_failed_at',p.stock_failed_at,'refund_review_at',p.refund_review_at,'reopened_at',p.reopened_at)
  FROM payment_exceptions p LEFT JOIN payment_help_requests h ON h.case_id=p.id
- WHERE p.source_type='ORDER' AND p.source_id=orders.id AND (p.status='OPEN' OR h.reservation_version=orders.reservation_version)
+ WHERE p.source_type='ORDER' AND p.source_id=orders.id AND (p.status='OPEN' AND (p.reopened_at IS NOT NULL OR p.refund_review_at IS NOT NULL OR p.stock_failed_at IS NOT NULL) OR h.reservation_version=orders.reservation_version)
  ORDER BY (p.status='OPEN') DESC,p.created_at DESC LIMIT 1) AS help,
  order_proof_limit_reached(orders.id) AS at_limit,
  EXISTS(SELECT FROM payment_exceptions WHERE source_type='ORDER' AND source_id=orders.id AND reopened_at IS NOT NULL) AS restored,
@@ -400,8 +400,11 @@ export default async function OrderPage({
       {confirmed ? (
         <>
           <p>
-            <strong>{schedule.date[locale]}, {schedule.time}.</strong>{" "}
-            {en ? "The concert has been rescheduled. If your ticket shows the earlier date, keep it and use the same QR code."
+            <strong>
+              {schedule.date[locale]}, {schedule.time}.
+            </strong>{" "}
+            {en
+              ? "The concert has been rescheduled. If your ticket shows the earlier date, keep it and use the same QR code."
               : "Jadwal konser berubah. Jika tiket masih mencantumkan tanggal lama, simpan tiket dan gunakan kode QR yang sama."}
           </p>
           <PaymentSuccess

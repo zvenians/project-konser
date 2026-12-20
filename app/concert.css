@@ -3694,6 +3694,24 @@ form[data-submitting="true"] button[type="submit"]::before {
   padding-left: 24px;
   line-height: 1.55;
 }
+.proof-upload-panel {
+  color-scheme: light;
+  overflow-wrap: anywhere;
+}
+.proof-upload-panel summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.proof-upload-panel[open] > summary,
+.proof-upload-panel details > summary {
+  padding-block: 8px 14px;
+}
+.proof-upload-panel a {
+  display: inline-block;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  margin-top: 12px;
+}
 .proof-upload-panel form {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3709,13 +3727,73 @@ form[data-submitting="true"] button[type="submit"]::before {
   gap: 8px;
   font-weight: 700;
 }
+.proof-upload-panel form > label,
+.proof-upload-panel form > div { min-width: 0; }
+.proof-upload-panel form :is(input:not([type="file"], [type="checkbox"], [type="hidden"]), textarea, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #77776b;
+  border-radius: 8px;
+  background: white;
+  color: var(--brand-charcoal);
+  font: inherit;
+  font-weight: 400;
+}
+.proof-upload-panel form textarea { min-height: 90px; resize: vertical; }
+.proof-upload-panel label:has(> input[type="checkbox"]) {
+  grid-template-columns: 20px 1fr;
+  align-items: start;
+  font-weight: 500;
+}
+.proof-upload-panel input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-top: 3px;
+  accent-color: var(--brand-red);
+}
+.proof-upload-panel :focus-visible {
+  outline: 2px solid var(--brand-red);
+  outline-offset: 2px;
+}
+.proof-upload-panel details form > button,
+details.proof-upload-panel form > button {
+  min-height: 46px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  color: var(--brand-cream);
+  background: var(--brand-red);
+  font-weight: 700;
+  cursor: pointer;
+}
+.proof-upload-panel form > button:disabled {
+  cursor: not-allowed;
+  opacity: .7;
+}
+.proof-upload-panel :is([role="alert"], [aria-invalid="true"]) {
+  color: var(--brand-red);
+}
 .proof-upload-panel input[type="file"] {
   padding: 14px;
   background: #fff;
   border: 1px dashed color-mix(in srgb, var(--brand-charcoal) 40%, transparent);
   border-radius: 10px;
 }
+.order-confirmation.event-container {
+  padding-top: clamp(24px, 4vw, 52px);
+}
+.order-confirmation.event-container > h1 {
+  margin-bottom: 24px;
+  line-height: 1.12;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.order-confirmation .payment-status,
 .payment-status {
+  color: var(--brand-charcoal);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
   width: min(100%, 760px);
   margin: 24px 0;
   padding: 18px 20px;

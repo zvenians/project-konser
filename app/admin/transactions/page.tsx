@@ -33,9 +33,14 @@ export default async function TransactionsPage({
   const locale = await getLocale();
   const en = locale === "en";
   const labels = transactionLabels[locale];
-  const filters = parseTransactionFilters(await searchParams);
-  const reversed=!!(filters.from&&filters.to&&filters.from>filters.to);
-  if(reversed)[filters.from,filters.to]=[filters.to,filters.from];
+  const raw = await searchParams;
+  const filters = parseTransactionFilters(raw);
+  const invalid =
+    Array.isArray(raw.from) ||
+    Array.isArray(raw.to) ||
+    !!((raw.from && !filters.from) || (raw.to && !filters.to));
+  const reversed = !!(filters.from && filters.to && filters.from > filters.to);
+  if (reversed) [filters.from, filters.to] = [filters.to, filters.from];
   const [results, counts] = await Promise.all([
     listTransactions(demoModeEnabled(), filters),
     countTransactions(demoModeEnabled(), filters),
@@ -58,7 +63,20 @@ export default async function TransactionsPage({
 
   return (
     <main className="dashboard-section qris-admin-transactions">
-      {reversed&&<p role="alert">{en?"Dates were reversed. Showing the earlier date first.":"Tanggal awal dan akhir tertukar. Kami sudah mengurutkannya."}</p>}
+      {invalid && (
+        <p role="alert">
+          {en
+            ? "Check invalid or repeated date filters. Invalid dates were ignored."
+            : "Periksa tanggal yang tidak valid atau ganda. Tanggal yang salah diabaikan."}
+        </p>
+      )}
+      {reversed && (
+        <p role="alert">
+          {en
+            ? "Dates were reversed. Showing the earlier date first."
+            : "Tanggal awal dan akhir tertukar. Kami sudah mengurutkannya."}
+        </p>
+      )}
       <div className="ops-page-heading">
         <div>
           <h1>{en ? "Transactions" : "Transaksi"}</h1>
@@ -126,7 +144,9 @@ export default async function TransactionsPage({
           </select>
         </label>
         <label>
-          {en ? "From (WIB)" : "Dari (WIB)"}
+          {en
+            ? "Proof received or created from (WIB)"
+            : "Bukti diterima atau dibuat mulai (WIB)"}
           <input type="date" name="from" defaultValue={filters.from} />
         </label>
         <label>
@@ -218,7 +238,14 @@ export default async function TransactionsPage({
                     </span>
                   </td>
                   <td>
-                    {formatDate.format(row.submitted_at ?? row.created_at)}
+                    {row.submitted_at
+                      ? en
+                        ? "Proof received"
+                        : "Bukti diterima"
+                      : en
+                        ? "Created"
+                        : "Dibuat"}{" "}
+                    {formatDate.format(row.submitted_at ?? row.created_at)} WIB
                   </td>
                 </tr>
               ))}

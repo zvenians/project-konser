@@ -1,4 +1,5 @@
 "use client";
+import { PaymentTime } from "./payment-time";
 import { useRouter } from "next/navigation";
 
 import { useActionState, useState, useRef } from "react";
@@ -78,7 +79,46 @@ export function PaymentHelp({
   en: boolean;
   received: boolean;
 }) {
-  const [state, action, pending] = useActionState(requestPaymentHelp, "");
+  const [state, action, pending] = useActionState(
+    async (previous: string, data: FormData) => {
+      try {
+        return await requestPaymentHelp(previous, data);
+      } catch {
+        return "uncertain";
+      }
+    },
+    "",
+  );
+  const errors: Record<string, string[]> = {
+    INVALID_TIME: [
+      "Cek tanggal, jam, dan zona waktu struk.",
+      "Check the receipt date, time and time zone.",
+    ],
+    INVALID_REFERENCE: [
+      "Salin nomor transaksi pada struk, termasuk angkanya.",
+      "Enter the transaction number on your receipt, including the digits.",
+    ],
+    INVALID_AMOUNT: [
+      "Masukkan jumlah rupiah tanpa pemisah.",
+      "Enter the amount in whole rupiah.",
+    ],
+    proof: [
+      "Gunakan JPG, PNG atau WebP yang bisa dibuka, maksimal 4 MB. Ubah HEIC ke JPG dulu.",
+      "Choose a readable JPG, PNG or WebP up to 4 MB. Convert HEIC to JPG first.",
+    ],
+    conflict: [
+      "Laporan sebelumnya masih tersimpan. Untuk koreksi, hubungi panitia.",
+      "Your previous report is on file. Contact the committee to correct it.",
+    ],
+    retry: [
+      "Layanan sedang sibuk. Coba lagi.",
+      "The service is busy. Try again.",
+    ],
+    uncertain: [
+      "Hasil belum diketahui. Muat ulang dan cek laporan sebelum mencoba lagi.",
+      "Result unknown. Reload and check the report before retrying.",
+    ],
+  };
   if (state === "resolved")
     return (
       <p role="status">
@@ -102,11 +142,8 @@ export function PaymentHelp({
           ? "Already paid? Ask the committee for help"
           : "Sudah bayar? Minta bantuan panitia"}
       </summary>
-      <form action={action}>
-        <label>
-          {en ? "Order" : "Pesanan"}
-          <input readOnly name="orderId" value={id} />
-        </label>
+      <form onReset={(e) => e.preventDefault()} action={action}>
+        <input type="hidden" name="orderId" value={id} />
 
         <label>
           {en ? "Buyer name" : "Nama pembeli"}
@@ -128,10 +165,11 @@ export function PaymentHelp({
             max={999999999999}
           />
         </label>
-        <label>
-          {en ? "Merchant payment time (WIB)" : "Waktu bayar merchant (WIB)"}
-          <input required name="merchantPaidAt" type="datetime-local" />
-        </label>
+        <PaymentTime
+          context="buyer"
+          locale={en ? "en" : "id"}
+          name="merchantPaidAt"
+        />
         <label>
           {en ? "QRIS reference" : "Referensi QRIS"}
           <input required name="qrisReference" maxLength={100} />
@@ -157,16 +195,22 @@ export function PaymentHelp({
         </label>
         {state && (
           <p role="alert">
-            {state === "limit"
-              ? en
-                ? "Try again in 15 minutes."
-                : "Coba lagi dalam 15 menit."
-              : en
-                ? "Request unsuccessful. Check buyer details, reference, time and image, or contact the committee."
-                : "Permintaan gagal. Periksa data pembeli, referensi, waktu dan gambar, atau hubungi panitia."}
+            {errors[state]?.[en ? 1 : 0] ??
+              (state === "limit"
+                ? en
+                  ? "Try again in 15 minutes."
+                  : "Coba lagi dalam 15 menit."
+                : en
+                  ? "Request unsuccessful. Check buyer details, reference, time and image, or contact the committee."
+                  : "Permintaan gagal. Periksa data pembeli, referensi, waktu dan gambar, atau hubungi panitia.")}{" "}
+            {en
+              ? "Check the file before resubmitting."
+              : "Pastikan file masih dipilih sebelum mengirim lagi."}
           </p>
         )}
-        <button disabled={pending}>
+        <button
+          disabled={pending || state === "uncertain" || state === "conflict"}
+        >
           {pending ? "…" : en ? "Send request" : "Kirim permintaan"}
         </button>
       </form>

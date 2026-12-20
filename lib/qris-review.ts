@@ -66,6 +66,7 @@ export function transactionFilterQuery(
 type ReviewErrorCode =
   | "INVALID_AMOUNT"
   | "INVALID_REFERENCE"
+  | "BOUNDARY_REVIEW"
   | "INVALID_TIME"
   | "UNCONFIRMED"
   | "INVALID_REASON"
@@ -95,7 +96,48 @@ export function validReference(value: string) {
   );
 }
 
-export function parseMerchantPayment(form: FormData, now = Date.now()) {
+// A statement minute represents [start, start + 60s). Payment endpoints
+// are inclusive. A crossing needs a human check, never an invented second.
+export function assertPaymentWindow(
+  paidAt: Date,
+  start: Date,
+  end: Date | null,
+  now: Date,
+  confirmed: boolean,
+) {
+  const t = paidAt.getTime();
+  if (
+    ![t, +start, +now, ...(end ? [+end] : [])].every(Number.isFinite) ||
+    t > +now ||
+    t + 60000 <= +start
+  )
+    throw new QrisReviewError("INVALID_TIME");
+  if (end && t > +end) throw new QrisReviewError("LATE_PAYMENT");
+  if (!confirmed && (t < +start || (end && t + 60000 > +end)))
+    throw new QrisReviewError("BOUNDARY_REVIEW");
+}
+export function parsePaymentMinute(time: string, zone: string) {
+  if (
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ||
+    !validDate(time.slice(0, 10))
+  )
+    throw new QrisReviewError("INVALID_TIME");
+  const offset =
+    zone === "WIB"
+      ? "07"
+      : zone === "WITA"
+        ? "08"
+        : zone === "WIT"
+          ? "09"
+          : null;
+  if (!offset) throw new QrisReviewError("INVALID_TIME");
+  return new Date(time + ":00+" + offset + ":00");
+}
+export function parseMerchantPayment(
+  form: FormData,
+  now = Date.now(),
+  buyer = false,
+) {
   const amount = String(form.get("receivedAmount") ?? "").trim();
   const reference = String(form.get("qrisReference") ?? "").trim();
   const time = String(form.get("merchantPaidAt") ?? "");
@@ -103,13 +145,10 @@ export function parseMerchantPayment(form: FormData, now = Date.now()) {
     throw new QrisReviewError("INVALID_AMOUNT");
   if (!validReference(reference))
     throw new QrisReviewError("INVALID_REFERENCE");
-  if (
-    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ||
-    !validDate(time.slice(0, 10))
-  )
-    throw new QrisReviewError("INVALID_TIME");
-  const paidAt = new Date(time + ":00+07:00");
-  if (paidAt.valueOf() >= now + 60_000)
+  const zone = String(form.get("paymentZone") ?? "WIB");
+  if (!buyer && zone !== "WIB") throw new QrisReviewError("INVALID_TIME");
+  const paidAt = parsePaymentMinute(time, zone);
+  if (!Number.isFinite(now) || paidAt.valueOf() > now)
     throw new QrisReviewError("INVALID_TIME");
   if (form.get("merchantConfirmed") !== "on")
     throw new QrisReviewError("UNCONFIRMED");

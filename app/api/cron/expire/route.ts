@@ -1,3 +1,4 @@
+import { recordCronRun } from "@/lib/delivery-monitor";
 import { NextResponse } from "next/server";
 import { matchesWebhookSecret } from "@/lib/delivery-events";
 import { expireReservations } from "@/lib/orders";
@@ -11,7 +12,27 @@ export async function GET(request: Request) {
     )
   )
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const expired = await expireReservations(null, "daily");
-  const notifications = await processNotifications();
-  return NextResponse.json({ ok: true, expired, notifications });
+  const started = Date.now();
+  const disabled = false;
+  let response: Response;
+  try {
+    const expired = await expireReservations(null, "daily");
+    const notifications = await processNotifications();
+    response = NextResponse.json({ ok: true, expired, notifications });
+  } catch {
+    response = NextResponse.json(
+      { error: "Recovery unavailable" },
+      { status: 503 },
+    );
+  }
+  try {
+    await recordCronRun("expire", {
+      status: response.status,
+      disabled,
+      durationMs: Math.max(0, Date.now() - started),
+    });
+  } catch {
+    console.error("recovery.monitor_unavailable");
+  }
+  return response;
 }

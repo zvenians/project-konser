@@ -161,6 +161,7 @@ export async function processDeliveryJobs(
       ORDER BY j.updated_at,j.id LIMIT ${boundedLimit} FOR UPDATE OF j SKIP LOCKED
     ) UPDATE delivery_jobs j SET status=CASE WHEN submission_started_at IS NULL AND attempts<5 THEN 'PENDING'
         WHEN submission_started_at IS NULL THEN 'FAILED' ELSE 'UNKNOWN' END,
+      payload=CASE WHEN submission_started_at IS NOT NULL AND right(j.kind,4)='_OTP' THEN '{}'::jsonb ELSE payload END,
       failure_class=CASE WHEN submission_started_at IS NOT NULL THEN 'UNKNOWN'
         WHEN attempts>=5 THEN 'PERMANENT' ELSE NULL END,
       next_attempt_at=now(),last_error=CASE WHEN submission_started_at IS NULL THEN 'Job expired before sending'
@@ -387,6 +388,7 @@ async function processJob(
           : "Persiapan pengiriman gagal.";
     await db()`UPDATE delivery_jobs SET status=${uncertain ? "UNKNOWN" : "FAILED"},failure_class=${failureClass},last_error=${safeError},
       provider_reference=coalesce(provider_reference,${acceptedReference}),
+      payload=CASE WHEN ${uncertain && isOtp} THEN '{}'::jsonb ELSE payload END,
       next_attempt_at=now()+(least(attempts,5)*interval '5 minutes'),attempt_lease=NULL,updated_at=now()
       WHERE id=${job.id} AND status='PROCESSING' AND attempt_lease=${job.attempt_lease}`;
     return false;

@@ -110,11 +110,17 @@ export async function GET(request: Request) {
     const [stream] =
       await db()`SELECT value FROM site_settings WHERE key='stream'`;
     const live = enabled && onAir(stream?.value);
+    const after = q.get("after");
+    if (after !== null && !/^\d{1,19}$/.test(after)) return fail("INVALID");
     const gifts =
-      live && (leaderboard || appreciation) ? await publicGifts(b.event) : null;
+      live && (leaderboard || appreciation)
+        ? await publicGifts(b.event, after ?? undefined)
+        : null;
     return json({
       live,
       scope: donorScope(b),
+      newCount: appreciation ? gifts?.newCount : 0,
+      revision: gifts?.revision,
       cursor: appreciation ? gifts?.cursor : null,
       leaderboard,
       appreciation,

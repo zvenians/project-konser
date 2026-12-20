@@ -38,7 +38,7 @@ async function cluster(t) {
   const [a,b] = clients;
   assert.notEqual((await a`SELECT pg_backend_pid() AS pid`)[0].pid,(await b`SELECT pg_backend_pid() AS pid`)[0].pid);
   const dir = new URL("../db/migrations/",import.meta.url);
-  for (const file of readdirSync(dir).sort().filter(f=>/^0(0[1-9]|[1-4]\d|5[0123])-.*\.sql$/.test(f))) {
+  for (const file of readdirSync(dir).sort().filter(f=>/^0(0[1-9]|[1-4]\d|5[01234])-.*\.sql$/.test(f))) {
     await a.unsafe(readFileSync(new URL(file,dir),"utf8")).simple();
   }
   return clients;
@@ -113,4 +113,69 @@ test("Independent workers skip held reservations and share one reminder lease",{
   assert.equal(rows.length,1);
   assert.equal(rows[0].status,"SENT");
   assert.equal(rows[0].attempts,1);
+});
+
+test("a crash after email acceptance cannot cause a second dispatch after lease expiry",{skip:!bin},async t=>{
+  const [a,b]=await cluster(t);
+  const [order]=await a`INSERT INTO orders(idempotency_key,total,expires_at,buyer_email)
+    VALUES(gen_random_uuid(),20000,now()+interval '50 minutes','crash@example.test') RETURNING id`;
+  const [job]=await a`SELECT id,dispatch_key FROM delivery_jobs WHERE order_id=${order.id} AND kind LIKE 'MAIL:CHECKOUT:%'`;
+  const accepted=[];
+  const send=async message=>{
+    accepted.push(message.reference);
+    return {reference:"synthetic-receipt"};
+  };
+  // Lose both the acknowledgement and the catch-path write. The lease is durable.
+  const offline=(...args)=>{
+    if(accepted.length) throw Error("simulated worker loss");
+    return a(...args);
+  };
+  offline.begin=fn=>a.begin(fn);
+  const scope={jobId:job.id};
+  await assert.rejects(worker(offline,send).processDeliveryJobs(1,scope),/worker loss/);
+  const [inFlight]=await b`SELECT status,submission_started_at FROM delivery_jobs WHERE id=${job.id}`;
+  assert.equal(inFlight.status,"PROCESSING");
+  assert.ok(inFlight.submission_started_at);
+  await b`UPDATE delivery_jobs SET updated_at=now()-interval '6 minutes' WHERE id=${job.id}`;
+  const recovery=worker(b,send);
+  for(let i=0;i<2;i++) assert.equal((await recovery.processDeliveryJobs(1,scope)).claimed,0);
+  const [held]=await a`SELECT status,attempts,attempt_lease FROM delivery_jobs WHERE id=${job.id}`;
+  assert.deepEqual({...held},{status:"UNKNOWN",attempts:1,attempt_lease:null});
+  assert.deepEqual(accepted,[job.dispatch_key]);
+});
+
+test("post-lock proof deadline and source-first concurrent recovery",{skip:!bin},async t=>{
+ const [a,b]=await cluster(t);
+ const [order]=await a`INSERT INTO orders(idempotency_key,total,expires_at) VALUES(gen_random_uuid(),50000,now()+interval '2 hours') RETURNING id`;
+ let blocked;
+ await a.begin(async tx=>{
+   await tx`UPDATE orders SET expires_at=clock_timestamp()+interval '300 milliseconds' WHERE id=${order.id}`;
+   blocked=b`INSERT INTO payment_submissions(source_type,source_id,receipt_file_key,receipt_name,receipt_mime,receipt_size) VALUES('ORDER',${order.id},'proof','proof','image/png',12)`.then(()=>null,e=>e);
+   await tx`select pg_sleep(0.45)`;
+ });
+ assert.match((await blocked).message,/PAYMENT_UNAVAILABLE/);
+ const [p]=await a`INSERT INTO payment_exceptions(source_type,source_id,kind,expected_amount,received_amount,reason) VALUES('ORDER',${order.id},'LATE',50000,50000,'fixture') RETURNING id`;
+ const [actor]=await a`insert into users(name,email,password_hash,role) values('Operator','operator@example.test','fixture','ADMIN') returning id,is_demo`;
+ await a`UPDATE orders SET status='EXPIRED' WHERE id=${order.id}`;
+ const [backend]=await b`select pg_backend_pid() pid`;
+ const actions=isolatedModule("../lib/payment-exception-actions.ts",{
+   zod:await import("zod"),"next/navigation":{redirect:path=>{throw Error(path)}},
+   "@/lib/orders":{},"@/lib/auth":{requireFinance:async()=>actor},"@/lib/db":{db:()=>b},
+   "@/lib/demo-config":{},"@/lib/qris-review":{},"@/lib/shared-inventory":{}
+ });
+ const f=new FormData();f.set("id",p.id);f.set("reason","Request refund review");
+ let review;
+ await a.begin(async tx=>{
+   await tx`SELECT id FROM orders WHERE id=${order.id} FOR UPDATE`;
+   review=actions.reviewRefund(f).catch(e=>e);
+   for(let n=0;n<60;n++){
+    const [state]=await tx`SELECT cardinality(pg_blocking_pids(${backend.pid})) AS waits`;
+    if(state.waits)break;
+    assert.ok(n<59,"second worker must be blocked on the order");
+    await tx`select pg_sleep(0.01)`;
+   }
+   await tx`SELECT id FROM payment_exceptions WHERE id=${p.id} FOR UPDATE NOWAIT`;
+ });
+ assert.match((await review).message,/reconciliation/);
+ assert.equal((await a`select id from payment_exceptions where refund_review_at is not null`).length,1);
 });

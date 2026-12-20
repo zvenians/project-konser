@@ -97,6 +97,7 @@ async function fillApproval(page, reference, amount = "150000") {
   await page.locator("input[name=receivedAmount]").fill(amount);
   await page.locator("input[name=qrisReference]").fill(reference);
   await page.locator("input[name=merchantPaidAt]").fill(merchantTime);
+  if(await page.locator("[name=boundaryConfirmed]").count())await page.locator("[name=boundaryConfirmed]").check();
   await page.locator("input[name=merchantConfirmed]").check();
   return merchantTime;
 }
@@ -178,8 +179,9 @@ try {
     "",
   );
   await fillApproval(finance, baseRef, "149000");
-  await approve(finance);
-  await outcome(finance, "Nominal diterima tidak sama dengan tagihan.");
+  await finance.getByRole("button",{name:"Setujui pembayaran",exact:true}).click();
+  assert.equal(await finance.getByRole("dialog").count(),0);
+  await outcome(finance, /Nominal diterima tidak sama dengan tagihan/);
   assert.equal(
     (await sql`SELECT status FROM orders WHERE id=${order.id}`)[0].status,
     "PAYMENT_REVIEW",

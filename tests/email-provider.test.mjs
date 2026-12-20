@@ -356,6 +356,7 @@ test("private fallback page rejects missing, expired, used and other-order token
       "@/lib/db": { db: () => sql },
       "@/lib/demo-config": { demoModeEnabled: () => false },
       "@/lib/download-tokens": tokens,
+      "@/lib/schedule": await import("../lib/schedule.ts"),
       "@/lib/i18n": { getLocale: async () => "en" },
     });
     const render = () =>

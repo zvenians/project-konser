@@ -7,7 +7,13 @@ import {
   type FormEvent,
 } from "react";
 import { X } from "lucide-react";
-import { validAmount } from "@/lib/giving";
+import { DonationPayment } from "./donation-payment";
+import {
+  giftUpdates,
+  givingTime,
+  normalizeGiftInput,
+  validAmount,
+} from "@/lib/giving";
 import { QrisPayment } from "./qris-payment";
 import "./live-giving.css";
 
@@ -15,6 +21,8 @@ type Gift = { id: string; name: string; amount: number };
 type Config = {
   scope: string;
   cursor?: string;
+  revision?: string;
+  newCount?: number;
   live: boolean;
   uat: boolean;
   min: number;
@@ -32,8 +40,18 @@ type Entry = {
   created_at: string;
   status: string;
   reason?: string;
+  expires_at: string;
+  rejections: number;
+  help_ref?: string;
+  help_status?: string;
+  has_receipt: boolean;
 };
-type History = { items: Entry[]; total: number; more: boolean };
+type History = {
+  serverNow: string;
+  items: Entry[];
+  total: number;
+  more: boolean;
+};
 const api = "/api/livestream/giving";
 const money = (n: number) => "Rp" + Number(n).toLocaleString("id-ID");
 
@@ -61,6 +79,8 @@ function Panel({ session, locale }: Props) {
   const [cfg, setCfg] = useState<Config>();
   const [view, setView] = useState("");
   const [amount, setAmount] = useState("");
+  const focusHistoryPage = useRef(false);
+  const historyPosition = useRef<HTMLParagraphElement>(null);
   const [page, setPage] = useState(0);
   const [history, setHistory] = useState<History>();
   const [error, setError] = useState("");
@@ -111,6 +131,7 @@ function Panel({ session, locale }: Props) {
       cursor: string | undefined,
       working = false,
       delay = 10000;
+    let revision = "0";
     async function poll() {
       if (stop) return;
       if (document.hidden || !navigator.onLine) {
@@ -125,21 +146,20 @@ function Panel({ session, locale }: Props) {
       controller = new AbortController();
       try {
         const next: Config = await (
-          await call(standalone ? "?access" : "", undefined, controller.signal)
+          await call(
+            standalone ? "?access" : cursor ? "?after=" + cursor : "",
+            undefined,
+            controller.signal,
+          )
         ).json();
         if (stop || controller.signal.aborted) return;
         scope.current = next.scope;
         const ids = new Set(next.recent?.map((g) => g.id));
         const previous = cursor;
-        const extra = previous
-          ? next.recent.filter((g) => BigInt(g.id) > BigInt(previous)).reverse()
-          : [];
-        if (
-          !next.cursor ||
-          !previous ||
-          BigInt(next.cursor) >= BigInt(previous)
-        )
-          cursor = next.cursor;
+        if (next.revision && BigInt(next.revision) < BigInt(revision)) return;
+        revision = next.revision ?? "0";
+        const { queue: extra, count } = giftUpdates(next, previous, false);
+        cursor = next.cursor;
         setCfg(next);
         setQueue((old) =>
           old
@@ -147,7 +167,7 @@ function Panel({ session, locale }: Props) {
             .concat(extra)
             .slice(0, 3),
         );
-        setBurst(extra.length > 3 ? extra.length : 0);
+        setBurst(count > 3 ? count : 0);
         delay = standalone ? 60000 : 10000;
         setOffline(false);
       } catch (e) {
@@ -258,6 +278,12 @@ function Panel({ session, locale }: Props) {
       return () => cancelAnimationFrame(frame);
     }
   }, [ready, standalone]);
+  useEffect(() => {
+    if (history && view === "mine" && focusHistoryPage.current) {
+      historyPosition.current?.focus();
+      focusHistoryPage.current = false;
+    }
+  }, [history, view]);
   if (!cfg)
     return standalone ? (
       <section className="lgift">
@@ -356,6 +382,7 @@ function Panel({ session, locale }: Props) {
       stored("sof_gift_" + scope.current + "_current", "");
     else stored("sof_gift_" + scope.current + "_current", next);
     setView(next);
+    focusHistoryPage.current = next === "mine" && p !== page;
     setPage(p);
     setError("");
     dialog.current?.showModal();
@@ -578,7 +605,7 @@ function Panel({ session, locale }: Props) {
               pattern="[1-9][0-9]*"
               required
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => setAmount(normalizeGiftInput(e.target.value))}
             />
           </label>
           <p>
@@ -641,6 +668,9 @@ function Panel({ session, locale }: Props) {
                       : t("Belum ada donasi.", "No donations yet.")}
                   </p>
                 )}
+                <p ref={historyPosition} tabIndex={-1} aria-live="polite">
+                  {t("Halaman", "Page")} {page + 1}
+                </p>
                 {history.items.map((item) => (
                   <button
                     className="past"
@@ -649,14 +679,24 @@ function Panel({ session, locale }: Props) {
                   >
                     {money(item.amount)} · {statuses[item.status]}
                     <br />
-                    {new Date(item.created_at).toLocaleString(locale)}
+                    {givingTime(item.created_at, locale)}
                   </button>
                 ))}
                 {page > 0 && (
-                  <button onClick={() => open("mine", page - 1)}>←</button>
+                  <button
+                    aria-label={t("Halaman sebelumnya", "Previous page")}
+                    onClick={() => open("mine", page - 1)}
+                  >
+                    ←
+                  </button>
                 )}
                 {history.more && (
-                  <button onClick={() => open("mine", page + 1)}>→</button>
+                  <button
+                    aria-label={t("Halaman berikutnya", "Next page")}
+                    onClick={() => open("mine", page + 1)}
+                  >
+                    →
+                  </button>
                 )}
               </>
             )}
@@ -667,37 +707,62 @@ function Panel({ session, locale }: Props) {
                 </h3>
                 <p role="status">{statuses[d.status]}</p>
                 {d.reason && <p>{d.reason}</p>}
-                {["PENDING", "REJECTED"].includes(d.status) && (
-                  <form onSubmit={submit}>
-                    <p>
-                      {t(
-                        "Bayar sesuai nominal yang kamu pilih.",
-                        "Pay the exact amount you chose.",
+                {["PENDING", "REJECTED", "EXPIRED"].includes(d.status) && (
+                  <DonationPayment
+                    key={d.id}
+                    id={d.id}
+                    deadline={d.expires_at}
+                    now={history!.serverNow}
+                    en={locale === "en"}
+                    closed={
+                      d.status === "EXPIRED" ||
+                      (d.status === "REJECTED" && d.rejections >= 3)
+                    }
+                    help={d.help_status}
+                    number={d.help_ref}
+                    headers={() => ({
+                      "x-gift-scope": scope.current,
+                      ...(access.current
+                        ? { "x-gift-access": access.current }
+                        : {}),
+                    })}
+                  >
+                    <form onSubmit={submit}>
+                      {d.status === "PENDING" && !d.help_status ? (
+                        <QrisPayment
+                          locale={locale}
+                          amount={Number(d.amount)}
+                          testMode={cfg.uat}
+                        />
+                      ) : (
+                        <p>
+                          {t(
+                            "Jangan transfer lagi. Unggah bukti yang benar.",
+                            "Do not pay again. Upload the correct proof.",
+                          )}
+                        </p>
                       )}
-                    </p>
-                    <QrisPayment
-                      locale={locale}
-                      amount={Number(d.amount)}
-                      testMode={cfg.uat}
-                    />
-                    <label>
-                      {t(
-                        "Kalau sudah bayar, unggah bukti pembayarannya di sini, ya.",
-                        "Upload proof of payment here once you’ve paid.",
-                      )}
-                      <input
-                        name="proof"
-                        type="file"
-                        required
-                        accept="image/png,image/jpeg,image/webp"
-                      />
-                    </label>
-                    <button disabled={busy} className="give">
-                      {busy ? "…" : t("Ajukan verifikasi", "Submit for review")}
-                    </button>
-                  </form>
+                      <label>
+                        {t(
+                          "Kalau sudah bayar, unggah bukti pembayarannya di sini, ya.",
+                          "Upload proof of payment here once you’ve paid.",
+                        )}
+                        <input
+                          name="proof"
+                          type="file"
+                          required
+                          accept="image/png,image/jpeg,image/webp"
+                        />
+                      </label>
+                      <button disabled={busy} className="give">
+                        {busy
+                          ? "…"
+                          : t("Ajukan verifikasi", "Submit for review")}
+                      </button>
+                    </form>
+                  </DonationPayment>
                 )}
-                {d.status === "VERIFIED" && (
+                {d.status === "VERIFIED" && d.has_receipt && (
                   <button
                     disabled={busy}
                     onClick={() =>

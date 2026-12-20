@@ -1,3 +1,4 @@
+import { recordCronRun } from "@/lib/delivery-monitor";
 import { expireReservations } from "@/lib/orders";
 import { NextResponse } from "next/server";
 import {
@@ -39,14 +40,37 @@ async function run(request: Request) {
       );
     return runEmailDiagnostic(parsed.data);
   }
-  const expired = await expireReservations(null, "delivery").catch(() => null);
-  const remindersQueued = await schedulePaymentMail().catch(() => null);
-  const result = await processDeliveryJobs(60);
-  await reconcileUatDeliveries();
-  return NextResponse.json(
-    { ...result, expired, remindersQueued },
-    { status: expired === null || remindersQueued === null ? 503 : 200 },
-  );
+  const started = Date.now();
+  let disabled = false;
+  let response: Response;
+  try {
+    const expired = await expireReservations(null, "delivery").catch(
+      () => null,
+    );
+    const remindersQueued = await schedulePaymentMail().catch(() => null);
+    const result = await processDeliveryJobs(60);
+    await reconcileUatDeliveries();
+    disabled = "disabled" in result && result.disabled === true;
+    response = NextResponse.json(
+      { ...result, expired, remindersQueued },
+      { status: expired === null || remindersQueued === null ? 503 : 200 },
+    );
+  } catch {
+    response = NextResponse.json(
+      { error: "Recovery unavailable" },
+      { status: 503 },
+    );
+  }
+  try {
+    await recordCronRun("delivery", {
+      status: response.status,
+      disabled,
+      durationMs: Math.max(0, Date.now() - started),
+    });
+  } catch {
+    console.error("recovery.monitor_unavailable");
+  }
+  return response;
 }
 
 export const GET = run;

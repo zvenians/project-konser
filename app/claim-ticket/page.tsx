@@ -1,3 +1,4 @@
+import { schedule } from "@/lib/schedule";
 import { requestClaim, verifyClaim } from "@/lib/claim-actions";
 import { currentClaim } from "@/lib/guest";
 import { db } from "@/lib/db";
@@ -13,7 +14,9 @@ export default async function ClaimTicketPage({
   searchParams: Promise<Record<string, string | undefined>>;
 }) {
   const query = await searchParams;
-  const t = translate(await getLocale(), claimCopy);
+  const locale = await getLocale();
+  const en = locale === "en";
+  const t = translate(locale, claimCopy);
   const otp = query.otp === "1";
   const claim = await currentClaim("TICKET");
   const tickets = claim
@@ -23,26 +26,22 @@ export default async function ClaimTicketPage({
     <main className="claim-page event-container">
       <p className="eyebrow">{t.eyebrow}</p>
       <h1>{t.title}</h1>
-      <p>
-        {t.introduction}
-      </p>
-      {query.sent && (
-        <p className="claim-notice">
-          {t.sent}
-        </p>
-      )}
+      <p>{t.introduction}</p>
+      {query.sent && <p className="claim-notice">{t.sent}</p>}
       {query.invalid === "1" && (
         <p role="alert" className="checkout-warning">
           {t.invalid}
         </p>
       )}
-      {query.cooldown && (
-        <p className="checkout-warning">
-          {t.cooldown}
-        </p>
-      )}
+      {query.cooldown && <p className="checkout-warning">{t.cooldown}</p>}
       {claim ? (
         <section className="claimed-tickets">
+          <p>
+            {schedule.date[en ? "en" : "id"]} · {schedule.time}.{" "}
+            {en
+              ? "Show your original QR at check-in, even if the PDF shows the old date."
+              : "Tunjukkan QR asli saat masuk, meski PDF masih mencantumkan tanggal lama."}
+          </p>
           <h2>{t.verified}</h2>
           {tickets.length ? (
             tickets.map((ticket) => (

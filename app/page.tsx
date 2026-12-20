@@ -1,3 +1,4 @@
+import { PublicNavigation } from "@/components/public-navigation";
 import { givingSettings } from "@/lib/giving-settings";
 import { CUSTOM_SLUG, CUSTOM_NAME } from "@/lib/giving";
 import "./contribution.css";
@@ -97,7 +98,9 @@ const messages = {
 };
 
 // Take one server timestamp for the initial HTML and hydration.
-function serverTimestamp() { return Date.now(); }
+function serverTimestamp() {
+  return Date.now();
+}
 
 export default async function EventPage() {
   const demo = demoModeEnabled();
@@ -173,6 +176,10 @@ export default async function EventPage() {
   const initialNow = serverTimestamp();
   return (
     <>
+      <PublicNavigation
+        locale={locale}
+        target={venueOpen ? "/#tickets" : streamOpen ? "/#livestream" : null}
+      />
       <EventMotion />
       <main className="event-page">
         <div className="event-backdrop" />
@@ -345,7 +352,7 @@ export default async function EventPage() {
               </div>
               <h3>{t.details}</h3>
               <p>{t.ticketInfo}</p>
-              <h3>{t.policies}</h3>
+
               <OrganizerSupport locale={locale} />
               <p>{t.policyText}</p>
             </section>

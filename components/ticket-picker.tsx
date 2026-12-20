@@ -254,6 +254,7 @@ export function TicketPicker({
       </AnimatePresence>
       <dialog
         ref={dialog}
+        aria-label={detail?.name}
         className="ticket-dialog"
         onClose={() => setDetail(null)}
       >
@@ -272,16 +273,33 @@ export function TicketPicker({
             <p className="dialog-price">{formatRupiah(detail.price)}</p>
             <p>{detail.mode === "VENUE" ? t.venue : t.stream}</p>
             <p>{detail.mode === "VENUE" ? t.access : t.streamAccess}</p>
-            {detail.mode === "VENUE" && detail.pdfUnits && (
+            {!!detail.pdfUnits && (
               <p>
-                {locale === "id" ? "PDF per pembelian" : "PDFs per purchase"}:{" "}
-                {detail.pdfUnits}
+                {detail.pdfUnits} PDF
+                {locale === "en" && detail.pdfUnits > 1 ? "s" : ""} per{" "}
+                {locale === "id" ? "tiket" : "ticket"}
+                {!!cart[detail.id] && (
+                  <>
+                    <br />
+                    {cart[detail.id]}{" "}
+                    {locale === "id"
+                      ? "tiket"
+                      : cart[detail.id] === 1
+                        ? "ticket"
+                        : "tickets"}{" "}
+                    · {cart[detail.id] * detail.pdfUnits} PDF
+                    {locale === "en" && cart[detail.id] * detail.pdfUnits > 1
+                      ? "s"
+                      : ""}
+                  </>
+                )}
               </p>
             )}
             {detail.mode === "VENUE" && detail.capacity && (
               <p>
                 {locale === "id" ? "Kapasitas resmi" : "Official capacity"}:{" "}
-                {detail.capacity}
+                {detail.capacity} · {detail.available}{" "}
+                {locale === "id" ? "tersedia" : "available"}
               </p>
             )}
             <p>{t.limit}</p>

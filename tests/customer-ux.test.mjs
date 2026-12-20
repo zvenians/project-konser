@@ -354,7 +354,7 @@ test("reorder confirms even an empty cart, rejects stale checks and commits once
  const {Reorder}=load("components/payment-help.tsx",{
  react:hooks().react,
  "next/navigation":{useRouter:()=>({refresh(){},push(path){assert.equal(path,"/checkout");pushes++}})},
- "@/lib/payment-help":{},
+ "./payment-time":{}, "@/lib/payment-help":{},
  "@/lib/cart":{readCart:()=>cart,saveCart(value){assert.deepEqual(value,{gold:1});writes++}},
  });
  const button=nodes(Reorder({en:true,cart:{gold:1},check:async()=>allowed})).find(n=>n.type==="button");

@@ -95,6 +95,7 @@ test("separate ticket pickers share quantities, inventory limits and one mixed c
   const [venue, stream] = tree.filter(n => n.type === TicketPicker);
   let cart = {};
   const picker = load("components/ticket-picker.tsx", {
+    "./ticket-dialog.module.css": {default:{}},
     react: { useState: value => [value], useRef: () => ({}), useEffect() {} },
     "motion/react": { AnimatePresence: "div", motion: { output: "output", div: "div" } },
     "next/link": { default: "a" },
@@ -245,6 +246,7 @@ async function homepage({
       ArrowUpRight: "i",
     },
     "@/components/event-countdown": { EventCountdown: "countdown" },
+    "@/components/public-navigation": { PublicNavigation: "public-nav" },
     "@/components/ticket-picker": { TicketPicker },
     "@/components/share-button": { ShareButton: "span" },
     "@/components/event-motion": { EventMotion: "span" },
@@ -285,6 +287,46 @@ async function homepage({
   });
   return { tree: nodes(await page.default()), checks };
 }
+
+test("desktop and mobile navigation follow the hero, with one policy heading", async () => {
+  const {PublicNavigation} = load("components/public-navigation.tsx", {
+    "next/navigation": {usePathname:()=>"/"}, "next/link":{default:"a"}, "next/image":{default:"img"},
+    react:{useState:()=>[true]}, "motion/react":{AnimatePresence:"div",motion:{nav:"nav"}},
+  });
+  for (const locale of ["id","en"]) {
+    for(const [available,streamAvailable,target] of [[0,3,"/#livestream"],[1,1,"/#tickets"],[0,0,null]]) {
+      const {tree}=await homepage({locale,available,streamAvailable});
+      const nav=tree.find(n=>n.type==="public-nav");
+      const links=nodes(PublicNavigation(nav?.props ?? {locale}));
+      if(target) assert.equal(links.filter(n=>n.props?.href===target).length,3);
+      else assert.ok(!links.some(n=>n.props?.className==="nav-buy" && n.props.href));
+      assert.equal(tree.some(n=>n.type==="h3" && /^(Kebijakan|Policies)$/.test(n.props.children)),false);
+      assert.ok(tree.some(n=>n.type===OrganizerSupport));
+    }
+  }
+});
+
+test("ticket dialog counts actual PDFs for selected tickets, keeps email access separate", () => {
+  for (const locale of ["id","en"]) for(const [mode,pdfUnits] of [["VENUE",1],["LIVESTREAM",2],["LIVESTREAM",undefined]]) {
+    const option={id:"sample",name:"Sample",mode,price:100000,capacity:77,available:5,active:true,pdfUnits};
+    const picker=load("components/ticket-picker.tsx",{
+      react:{useState:v=>[v===null?option:v],useEffect(){},useRef:()=>({})},
+      "motion/react":{AnimatePresence:"div",motion:{output:"output",div:"div"}},
+      "next/link":{default:"a"}, "lucide-react":{Minus:"i",Plus:"i",X:"i",ArrowRight:"i",Info:"i"},
+      "@/lib/cart":{useCart:()=>[{sample:3}]}, "@/lib/locale-format":{formatRupiah:String},
+      "./ticket-dialog.module.css": {default:{}},
+    });
+    const dialog=nodes(picker.TicketPicker({options:[option],locale})).find(n=>n.type==="dialog");
+    const text=renderToStaticMarkup(dialog).replace(/<[^>]+>/g," ");
+    assert.ok(dialog.props["aria-label"] || dialog.props["aria-labelledby"]);
+    if(pdfUnits) {
+      assert.match(text,new RegExp(pdfUnits+" PDFs? per (tiket|ticket)"));
+      assert.match(text,new RegExp("3 (tiket|tickets).*"+(pdfUnits*3)+" PDFs?"));
+    } else assert.doesNotMatch(text,/PDF/);
+    if(mode==="VENUE") assert.match(text,/77.*5/);
+    else assert.match(text,/kode yang sama|same email and code/);
+  }
+});
 
 test("homepage venue CTA follows readiness, sale switch and stock while livestream stays independent", async () => {
   for (const locale of ["id", "en"]) {

@@ -114,8 +114,10 @@ async function snapshot(event: string) {
  ), recent AS (
  SELECT seq,seq::text AS id,donor_name AS name,amount,verified_at AS at FROM gifts ORDER BY seq DESC LIMIT 100
  ) SELECT (SELECT json_agg(json_build_object('name',name,'amount',amount,'gifts',gifts) ORDER BY amount DESC,reached,donor_digest) FROM leaders l) AS leaders,(SELECT json_agg(to_jsonb(r)-'seq' ORDER BY seq DESC) FROM recent r) AS recent,
- (SELECT coalesce(max(seq),0)::text FROM appreciation_events WHERE event_id=${event}) AS cursor`;
+ (SELECT coalesce(max(seq),0)::text FROM appreciation_events WHERE event_id=${event}) AS cursor,
+ (extract(epoch from statement_timestamp())*1000000)::bigint::text AS revision`;
   return {
+    revision: String(rows[0].revision),
     cursor: rows[0].cursor,
     leaders: rows[0].leaders ?? [],
     recent: rows[0].recent ?? [],
@@ -128,7 +130,7 @@ const shared = new Map<
 export function invalidateGiving() {
   shared.clear();
 }
-export function publicGifts(event: string) {
+function cachedSnapshot(event: string) {
   const hit = shared.get(event);
   if (hit && hit.until > Date.now()) return hit.value;
   const value = snapshot(event).catch((error) => {
@@ -139,21 +141,46 @@ export function publicGifts(event: string) {
   shared.set(event, { until: Date.now() + 4000, value });
   return value;
 }
+export async function publicGifts(event: string, after?: string) {
+  const feed = await cachedSnapshot(event);
+  if (!after || BigInt(after) >= BigInt(feed.cursor))
+    return { ...feed, newCount: 0 };
+  const fresh = feed.recent.filter(
+    (gift: { id: string }) => BigInt(gift.id) > BigInt(after),
+  );
+  if (fresh.length < 100 || BigInt(fresh[99].id) === BigInt(after) + BigInt(1))
+    return { ...feed, newCount: fresh.length };
+  // The history window is bounded. Count eligible approvals up to this exact
+  // cursor, never infer a count from gaps in the global sequence.
+  const [summary] =
+    await db()`SELECT count(*)::int AS n FROM appreciation_events a
+    JOIN donations d ON d.id=a.donation_id AND d.event_id=a.event_id
+    WHERE a.event_id=${event} AND a.seq>${after}::bigint AND a.seq<=${feed.cursor}::bigint
+    AND d.source='LIVE' AND NOT d.is_demo AND d.status='VERIFIED'
+    AND d.publish AND NOT d.anonymous AND NOT d.moderated AND d.excluded_at IS NULL`;
+  return { ...feed, newCount: Number(summary.n) };
+}
 export async function history(b: Donor, page: number, id?: string) {
   const sql = db();
   const result =
     await sql`WITH owned AS MATERIALIZED (SELECT id,amount,status,excluded_at FROM donations WHERE event_id=${b.event} AND donor_digest=${b.digest} AND source='LIVE' AND NOT is_demo), entries AS (SELECT d.id,d.donor_name,d.amount,d.created_at,d.expires_at,
- CASE WHEN d.excluded_at IS NOT NULL THEN 'EXCLUDED' WHEN p.status='SUBMITTED' THEN 'REVIEW'
+ p.rejections, h.help_ref,h.help_status,h.reopened, d.verified_at IS NOT NULL AS has_receipt,
+ CASE WHEN d.excluded_at IS NOT NULL THEN 'EXCLUDED' WHEN d.status='VERIFIED' THEN 'VERIFIED' WHEN p.status='SUBMITTED' THEN 'REVIEW'
  WHEN d.status IN ('PENDING','REJECTED') AND d.expires_at<=now() THEN 'EXPIRED' ELSE d.status END AS status,
  CASE WHEN p.status='REJECTED' AND d.status='REJECTED' THEN left(p.rejection_reason,300) END AS reason
- FROM donations d LEFT JOIN LATERAL (SELECT status,rejection_reason FROM payment_submissions
+ FROM donations d LEFT JOIN LATERAL (SELECT status,rejection_reason,
+ (count(*) FILTER (WHERE status='REJECTED') OVER())::int AS rejections FROM payment_submissions
  WHERE source_type='DONATION' AND source_id=d.id ORDER BY submitted_at DESC,id DESC LIMIT 1) p ON true
+ LEFT JOIN LATERAL (SELECT left(id::text,8) help_ref,status help_status,reopened_at IS NOT NULL AS reopened
+ FROM payment_exceptions WHERE source_type='DONATION' AND source_id=d.id
+ ORDER BY (status='OPEN') DESC,created_at DESC,id DESC LIMIT 1) h ON true
  WHERE d.event_id=${b.event} AND d.donor_digest=${b.digest} AND d.source='LIVE' AND NOT d.is_demo
  AND (${id ?? null}::uuid IS NULL OR d.id=${id ?? null})
  ORDER BY d.created_at DESC,d.id LIMIT 21 OFFSET ${page * 20})
- SELECT (SELECT json_agg(entries ORDER BY created_at DESC,id) FROM entries) items,
+ SELECT now() AS server_now,(SELECT json_agg(entries ORDER BY created_at DESC,id) FROM entries) items,
  (SELECT coalesce(sum(amount),0) FROM owned WHERE status='VERIFIED' AND excluded_at IS NULL) total`;
   return {
+    serverNow: result[0].server_now,
     items: (result[0].items ?? []).slice(0, 20),
     total: result[0]?.total ?? 0,
     more: result[0].items?.length > 20,

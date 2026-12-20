@@ -3,10 +3,17 @@
 import {
   CUSTOM_NAME,
   CUSTOM_SLUG,
+  normalizeGiftInput,
   validAmount,
   type GivingSettings,
 } from "@/lib/giving";
-import { useState, useActionState, useEffect, useRef, useCallback } from "react";
+import {
+  useState,
+  useActionState,
+  useEffect,
+  useRef,
+  useCallback,
+} from "react";
 import { unstable_rethrow } from "next/navigation";
 import { submitDonationWithFeedback } from "@/lib/buyer-checkout";
 import { contributionTiers } from "@/lib/event";
@@ -121,7 +128,7 @@ function GiftAmount({
 }: GiftProps & { amount: string; change: (value: string) => void }) {
   const en = locale === "en";
   const invalid = !!amount && !validAmount(amount, min, max);
-  const range = `${en ? "Enter digits only, from" : "Masukkan angka tanpa pemisah, dari"} ${rp(min)} ${en ? "to" : "hingga"} ${rp(max)}.`;
+  const range = `${en ? "Enter an amount from" : "Masukkan nominal dari"} ${rp(min)} ${en ? "to" : "hingga"} ${rp(max)}.`;
   return (
     <>
       <input type="hidden" name="tier" value={CUSTOM_SLUG} />
@@ -142,7 +149,7 @@ function GiftAmount({
           aria-describedby="amount-range"
           value={amount}
           onChange={(e) => {
-            const value = e.currentTarget.value;
+            const value = normalizeGiftInput(e.currentTarget.value);
             e.currentTarget.setCustomValidity(
               value && !validAmount(value, min, max) ? range : "",
             );

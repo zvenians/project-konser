@@ -3,6 +3,8 @@ import { z } from "zod";
 import { redirect } from "next/navigation";
 import { expireReservations } from "@/lib/orders";
 import {
+  assertPaymentWindow,
+  QrisReviewError,
   parseMerchantPayment,
   referenceKey,
   validReference,
@@ -12,6 +14,24 @@ import { requireFinance, requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { demoModeEnabled } from "@/lib/demo-config";
 
+function failure(e: unknown) {
+  if (e instanceof QrisReviewError) return e.message;
+  if (e instanceof Error && e.message === "stale") return "stale";
+  if (e && typeof e === "object" && "code" in e) {
+    if (e.code === "23505") return "duplicate";
+    if (["40001", "40P01", "55P03", "57014"].includes(String(e.code)))
+      return "retry";
+  }
+  return "uncertain";
+}
+function back(form: FormData, result: string) {
+  const q = new URLSearchParams({ result });
+  for (const name of ["q", "page", "status"]) {
+    const v = form.get(name);
+    if (typeof v === "string" && v) q.set(name, v.slice(0, 100));
+  }
+  return "/admin/reconciliation?" + q;
+}
 export async function recordPaymentException(form: FormData) {
   const actor = await requireFinance();
   const input = z
@@ -51,20 +71,22 @@ export async function resolvePaymentException(form: FormData) {
   const outcome = z
     .enum(["VERIFIED_REFUND", "NO_MATCH", "RECORDED"])
     .parse(form.get("outcome"));
-  const refund =
-    outcome === "VERIFIED_REFUND"
-      ? (() => {
-          try {
-            return parseMerchantPayment(form);
-          } catch {
-            return null;
-          }
-        })()
-      : null;
-  if (outcome === "VERIFIED_REFUND" && !refund)
-    redirect("/admin/reconciliation?result=invalid");
+  let refund: ReturnType<typeof parseMerchantPayment> | null = null;
+  if (outcome === "VERIFIED_REFUND") {
+    try {
+      refund = parseMerchantPayment(form);
+    } catch (e) {
+      redirect(back(form, failure(e)));
+    }
+  }
   const result = await db()
     .begin(async (tx) => {
+      const [target] =
+        await tx`SELECT source_type,source_id FROM payment_exceptions WHERE id=${id}`;
+      if (!target) throw Error("stale");
+      const [lockedSource] =
+        await tx`SELECT id,created_at FROM ${tx(target.source_type === "ORDER" ? "orders" : "donations")} WHERE id=${target.source_id} AND is_demo=${actor.is_demo} FOR UPDATE`;
+      if (!lockedSource) throw Error("stale");
       const [p] =
         await tx`SELECT p.*,EXISTS(SELECT FROM payment_help_requests WHERE case_id=p.id) AS requested
  FROM payment_exceptions p WHERE id=${id} AND status='OPEN' FOR UPDATE`;
@@ -77,11 +99,17 @@ export async function resolvePaymentException(form: FormData) {
           p.source_type !== "ORDER" ||
           source.status !== "EXPIRED" ||
           !p.refund_review_at ||
-          refund.receivedAmount !== Number(p.received_amount) ||
-          refund.paidAt.getTime() + 60000 <
-            new Date(p.refund_review_at).getTime()
+          refund.receivedAmount !== Number(p.received_amount)
         )
           return "invalid";
+        const [clock] = await tx`SELECT clock_timestamp() AS checked_at`;
+        assertPaymentWindow(
+          refund.paidAt,
+          new Date(p.refund_review_at),
+          null,
+          new Date(clock.checked_at),
+          form.get("boundaryConfirmed") === "on",
+        );
         await tx`UPDATE orders SET status='REFUNDED' WHERE id=${p.source_id}`;
         await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES(${p.source_id},${actor.id},'EXPIRED','REFUNDED')`;
       } else {
@@ -103,11 +131,11 @@ export async function resolvePaymentException(form: FormData) {
       }
       await tx`UPDATE payment_exceptions SET status='RESOLVED',resolution=${outcome + " · " + resolution},resolved_by=${actor.id},resolved_at=now(),
  refund_reference=${refund ? referenceKey(refund.bankReference) : null},refunded_at=${refund?.paidAt ?? null} WHERE id=${id}`;
-      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'RESOLVE_PAYMENT_EXCEPTION',${id},${tx.json({ resolution, outcome, before: "OPEN", after: "RESOLVED", noMoneyTransferred: !refund, refundReference: refund?.bankReference ?? null })})`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${actor.id},'RESOLVE_PAYMENT_EXCEPTION',${id},${tx.json({ resolution, outcome, before: "OPEN", after: "RESOLVED", noMoneyTransferred: !refund, boundaryConfirmed: form.get("boundaryConfirmed") === "on", refundReference: refund?.bankReference ?? null })})`;
       return "resolved";
     })
-    .catch((e) => (e.code === "23505" ? "duplicate" : "stale"));
-  if (result !== "resolved") redirect("/admin/reconciliation?result=" + result);
+    .catch(failure);
+  if (result !== "resolved") redirect(back(form, result));
   redirect("/admin/reconciliation");
 }
 
@@ -160,57 +188,89 @@ export async function correctReceipt(form: FormData) {
       await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${admin.id},'CORRECT_QRIS_REFERENCE',${id},${tx.json({ previous, reference, reason, evidence, legacy: !proof.length })})`;
       return "corrected";
     })
-    .catch((e) => (e.code === "23505" ? "duplicate" : "stale"));
-  redirect("/admin/reconciliation?result=" + result);
+    .catch(failure);
+  redirect(back(form, result));
 }
 
 // Restore a reservation only. A separate proof and normal Finance approval are still mandatory.
 export async function reopenLatePayment(form: FormData) {
   const actor = await requireAdmin();
-  const id = z.uuid().parse(form.get("id"));
-  const evidence = z
-    .string()
-    .trim()
-    .min(12)
-    .max(500)
-    .parse(form.get("evidence"));
-  if (form.get("confirmed") !== "on")
-    redirect("/admin/reconciliation?result=invalid");
-  const payment = (() => {
-    try {
-      return parseMerchantPayment(form);
-    } catch {
-      return null;
-    }
-  })();
-  if (!payment) redirect("/admin/reconciliation?result=invalid");
+  const parsed = z
+    .object({
+      id: z.uuid(),
+      evidence: z.string().trim().min(12).max(500),
+      confirmed: z.literal("on"),
+    })
+    .safeParse(Object.fromEntries(form));
+  if (!parsed.success) redirect(back(form, "invalid"));
+  const { id, evidence } = parsed.data;
+  let payment: ReturnType<typeof parseMerchantPayment>;
+  try {
+    payment = parseMerchantPayment(form);
+  } catch (e) {
+    redirect(back(form, failure(e)));
+  }
   const key = referenceKey(payment.bankReference);
   await expireReservations();
   const result = await db()
     .begin(async (tx) => {
+      const [target] =
+        await tx`SELECT source_type,source_id FROM payment_exceptions WHERE id=${id}`;
+      if (!target) throw Error("stale");
+      const [lockedSource] =
+        await tx`SELECT id,created_at FROM ${tx(target.source_type === "ORDER" ? "orders" : "donations")} WHERE id=${target.source_id} AND is_demo=${actor.is_demo} FOR UPDATE`;
+      if (!lockedSource) throw Error("stale");
       const [p] =
-        await tx`SELECT * FROM payment_exceptions WHERE id=${id} AND status='OPEN' AND kind='LATE' AND reopened_at IS NULL AND refund_review_at IS NULL AND received_amount=expected_amount FOR UPDATE`;
-      if (!p || Number(p.received_amount) !== payment.receivedAmount)
-        return "stale";
+        await tx`SELECT * FROM payment_exceptions WHERE id=${id} AND status='OPEN' AND (kind='LATE' OR (kind IN ('UNDERPAID','OVERPAID') AND EXISTS(SELECT FROM payment_help_requests WHERE case_id=${id}))) AND reopened_at IS NULL AND refund_review_at IS NULL FOR UPDATE`;
+      if (!p || p.source_id !== lockedSource.id) return "stale";
+      if (Number(p.expected_amount) !== payment.receivedAmount)
+        return "INVALID_AMOUNT";
       await tx`SELECT pg_advisory_xact_lock(hashtext(${"recovery:" + key}))`;
       const [claimed] =
         await tx`SELECT 1 FROM qris_reference_claims WHERE reference_key=${key} UNION ALL SELECT 1 FROM payment_exceptions WHERE status='OPEN' AND recovery_reference=${key}`;
       if (claimed) return "duplicate";
       const [request] =
-        await tx`SELECT reference,merchant_paid_at,reservation_version FROM payment_help_requests WHERE case_id=${id}`;
-      if (
+        await tx`SELECT reference,merchant_paid_at,reservation_version,reported_amount FROM payment_help_requests WHERE case_id=${id}`;
+      if (!request) {
+        if (Number(p.received_amount) !== payment.receivedAmount)
+          return "INVALID_AMOUNT";
+        if (p.source_type === "ORDER") {
+          // A manual case must never bypass review of the buyer's current report.
+          const [active] = await tx`SELECT 1 FROM payment_help_requests h
+            JOIN orders o ON o.id=h.order_id AND o.reservation_version=h.reservation_version
+            JOIN payment_exceptions c ON c.id=h.case_id
+            WHERE o.id=${p.source_id} AND c.status='OPEN'`;
+          if (active) return "report";
+        }
+      }
+      const mismatch =
         request &&
-        (referenceKey(request.reference) !== key ||
-          new Date(request.merchant_paid_at).getTime() !==
-            payment.paidAt.getTime())
+        (Number(request.reported_amount ?? p.received_amount) !==
+          payment.receivedAmount ||
+          referenceKey(request.reference) !== key ||
+          +new Date(request.merchant_paid_at) !== +payment.paidAt);
+      const explanation = String(form.get("differenceReason") ?? "").trim();
+      if (
+        mismatch &&
+        (form.get("identityMatched") !== "on" ||
+          explanation.length < 12 ||
+          explanation.length > 500)
       )
-        return "invalid";
+        return "mismatch";
+      const [clock] = await tx`SELECT clock_timestamp() AS checked_at`;
+      assertPaymentWindow(
+        payment.paidAt,
+        new Date(lockedSource.created_at),
+        null,
+        new Date(clock.checked_at),
+        form.get("boundaryConfirmed") === "on",
+      );
       let deadline: Date;
 
       if (p.source_type === "ORDER") {
         const [order] =
-          await tx`SELECT status,reservation_version FROM orders o WHERE id=${p.source_id} AND total=${p.received_amount} AND is_demo=${actor.is_demo}
-          AND created_at<=${payment.paidAt}::timestamptz+interval '1 minute'
+          await tx`SELECT status,reservation_version FROM orders o WHERE id=${p.source_id} AND total=${payment.receivedAmount} AND is_demo=${actor.is_demo}
+          AND created_at<${payment.paidAt}::timestamptz+interval '1 minute'
           AND ((status='EXPIRED' AND expires_at<=clock_timestamp()) OR
           (status='PAYMENT_REJECTED' AND order_proof_limit_reached(o.id))) FOR UPDATE`;
         if (
@@ -270,7 +330,7 @@ export async function reopenLatePayment(form: FormData) {
             });
           if (!reserved) {
             await tx`UPDATE payment_exceptions SET stock_failed_at=now() WHERE id=${id}`;
-            await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'RECOVERY_STOCK_UNAVAILABLE',${p.source_id},${tx.json({ id, evidence, key, paidAt: payment.paidAt.toISOString() })})`;
+            await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'RECOVERY_STOCK_UNAVAILABLE',${p.source_id},${tx.json({ id, evidence, key, paidAt: payment.paidAt.toISOString(), amount: payment.receivedAmount, boundaryConfirmed: form.get("boundaryConfirmed") === "on", before: { kind: p.kind, amount: p.received_amount, report: request ?? null }, differenceReason: mismatch ? explanation : null })})`;
             return "stock";
           }
         }
@@ -281,19 +341,19 @@ export async function reopenLatePayment(form: FormData) {
         deadline = changed.expires_at;
       } else {
         const [d] =
-          await tx`UPDATE donations SET status='PENDING',expires_at=clock_timestamp()+interval '24 hours' WHERE id=${p.source_id} AND amount=${p.received_amount} AND is_demo=${actor.is_demo} AND status IN ('PENDING','EXPIRED') AND expires_at<now() AND created_at<=${payment.paidAt}::timestamptz+interval '1 minute' RETURNING expires_at`;
+          await tx`UPDATE donations SET status='PENDING',expires_at=clock_timestamp()+interval '24 hours' WHERE id=${p.source_id} AND amount=${payment.receivedAmount} AND is_demo=${actor.is_demo} AND (status IN ('PENDING','EXPIRED','REJECTED') AND expires_at<=clock_timestamp() OR status='REJECTED' AND (SELECT count(*) FROM payment_submissions WHERE source_type='DONATION' AND source_id=${p.source_id} AND status='REJECTED')>=3) AND excluded_at IS NULL AND NOT EXISTS(SELECT FROM payment_submissions WHERE source_type='DONATION' AND source_id=${p.source_id} AND status='SUBMITTED') AND created_at<${payment.paidAt}::timestamptz+interval '1 minute' RETURNING expires_at`;
         if (!d) return "stale";
         const [prior] =
           await tx`SELECT id FROM payment_exceptions WHERE source_type='DONATION' AND source_id=${p.source_id} AND (reopened_at IS NOT NULL OR refund_review_at IS NOT NULL)`;
         if (prior) throw Error("stale");
         deadline = d.expires_at;
       }
-      await tx`UPDATE payment_exceptions SET reopened_at=clock_timestamp(),reopened_by=${actor.id},recovery_reference=${key},merchant_paid_at=${payment.paidAt},recovery_deadline=${deadline},resolution=${"24h: " + evidence} WHERE id=${id}`;
-      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'REOPEN_PAYMENT_REVIEW',${p.source_id},${tx.json({ id, evidence, key, paidAt: payment.paidAt.toISOString() })})`;
+      await tx`UPDATE payment_exceptions SET kind='LATE',stock_failed_at=NULL,received_amount=${payment.receivedAmount},reopened_at=clock_timestamp(),reopened_by=${actor.id},recovery_reference=${key},merchant_paid_at=${payment.paidAt},recovery_deadline=${deadline},resolution=${"24h: " + evidence} WHERE id=${id}`;
+      await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES(${actor.id},'REOPEN_PAYMENT_REVIEW',${p.source_id},${tx.json({ id, evidence, key, paidAt: payment.paidAt.toISOString(), amount: payment.receivedAmount, boundaryConfirmed: form.get("boundaryConfirmed") === "on", before: { kind: p.kind, amount: p.received_amount, report: request ?? null }, differenceReason: mismatch ? explanation : null })})`;
       return "reopened";
     })
-    .catch((e) => (e.code === "23505" ? "duplicate" : "stale"));
-  redirect("/admin/reconciliation?result=" + result);
+    .catch(failure);
+  redirect(back(form, result));
 }
 
 export async function reviewRefund(form: FormData) {
@@ -301,6 +361,12 @@ export async function reviewRefund(form: FormData) {
   const id = z.uuid().parse(form.get("id"));
   const reason = z.string().trim().min(12).max(500).parse(form.get("reason"));
   await db().begin(async (tx) => {
+    const [target] =
+      await tx`SELECT source_type,source_id FROM payment_exceptions WHERE id=${id}`;
+    if (!target) throw Error("stale");
+    const [lockedSource] =
+      await tx`SELECT id,created_at FROM ${tx(target.source_type === "ORDER" ? "orders" : "donations")} WHERE id=${target.source_id} AND is_demo=${actor.is_demo} FOR UPDATE`;
+    if (!lockedSource) throw Error("stale");
     const [locked] =
       await tx`SELECT p.id FROM payment_exceptions p JOIN orders o ON o.id=p.source_id WHERE p.id=${id} AND p.source_type='ORDER' AND o.is_demo=${actor.is_demo} AND o.status='EXPIRED' FOR UPDATE OF p,o`;
     if (!locked) throw Error("stale");

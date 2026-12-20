@@ -16,6 +16,7 @@ export function ReservationCountdown({
   const [left, setLeft] = useState(() =>
     Math.max(0, deadline - (serverNow ?? Date.now())),
   );
+  const [reason, stop] = useState("");
   useEffect(() => {
     let base = performance.now();
     let origin = serverNow ?? Date.now();
@@ -29,7 +30,21 @@ export function ReservationCountdown({
       if (!remaining) {
         finished = true;
         window.clearInterval(timer);
-        router.refresh();
+        const draft =
+          typeof document !== "undefined" &&
+          Array.from(
+            document.querySelectorAll<HTMLInputElement>('input[type="file"]'),
+          ).some((f) => f.files?.length);
+        if (draft) stop("draft");
+        else if (navigator.onLine === false) stop("offline");
+        else {
+          stop("expired");
+          try {
+            router.refresh();
+          } catch {
+            stop("offline");
+          }
+        }
       }
     };
     const timer = window.setInterval(update, 1000);
@@ -55,11 +70,22 @@ export function ReservationCountdown({
     }
     const visible = () => {
       if (!document.hidden) {
+        void sync();
+      }
+    };
+    const reconnect = () => {
+      if (!finished) void sync();
+      else if (
+        !Array.from(
+          document.querySelectorAll<HTMLInputElement>('input[type="file"]'),
+        ).some((f) => f.files?.length)
+      ) {
+        stop("expired");
         router.refresh();
-        if (serverNow === undefined) void sync();
       }
     };
     if (typeof document !== "undefined") {
+      window.addEventListener("online", reconnect);
       document.addEventListener("visibilitychange", visible);
       void sync();
     }
@@ -68,8 +94,10 @@ export function ReservationCountdown({
       finished = true;
       controller.abort();
       window.clearInterval(timer);
-      if (typeof document !== "undefined")
+      if (typeof document !== "undefined") {
+        window.removeEventListener("online", reconnect);
         document.removeEventListener("visibilitychange", visible);
+      }
     };
   }, [deadline, router, serverNow]);
   const en = locale === "en";
@@ -88,11 +116,22 @@ export function ReservationCountdown({
       style={{ color: urgent ? "#ac2231" : warning ? "#884900" : undefined }}
     >
       {t === 0 ? (
-        en ? (
-          "Checking reservation…"
-        ) : (
-          "Memeriksa reservasi…"
-        )
+        <>
+          {reason === "draft"
+            ? en
+              ? "Time is up. Refreshing may clear your selected file."
+              : "Waktu habis. File yang dipilih bisa hilang saat halaman diperbarui."
+            : reason === "offline"
+              ? en
+                ? "You are offline. Reconnect to check your payment."
+                : "Koneksi terputus. Sambungkan internet untuk mengecek pembayaran."
+              : en
+                ? "Time is up. Check status before paying."
+                : "Waktu habis. Cek status sebelum membayar."}
+          <button type="button" onClick={() => router.refresh()}>
+            {en ? "Check status" : "Perbarui status"}
+          </button>
+        </>
       ) : (
         <>
           {urgent

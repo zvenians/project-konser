@@ -19,7 +19,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const phase = process.argv[2];
 assert(["before", "after"].includes(phase));
-const out = resolve("artifacts/screenshots/v31", phase);
+const help = process.argv.includes("--payment-help");
+if (help) assert.equal(phase, "after");
+const out = resolve(help ? "artifacts/screenshots/v32" : "artifacts/screenshots/v31", phase);
 const root = await mkdtemp(join(tmpdir(), "visual31-"));
 const name = "visual31_" + randomBytes(8).toString("hex");
 const base = "postgres://postgres@127.0.0.1:58431/";
@@ -138,7 +140,7 @@ try {
   ]);
   console.log("Ready");
   await (
-    await import("./visual31-scenes.mjs")
+    help ? await import("../tests/expired-help.browser.mjs") : await import("./visual31-scenes.mjs")
   ).capture({ sql, url, out, safe });
 } finally {
   if (server && server.exitCode === null) {

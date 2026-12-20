@@ -61,9 +61,12 @@ export function EventCountdown({
       );
     }
 
+    let lastSync = -Infinity;
+    let trailing: ReturnType<typeof setTimeout>;
     async function sync() {
       if (document.hidden || pending) return;
       const sent = performance.now();
+      lastSync = sent;
       pending = new AbortController();
       const timeout = setTimeout(() => pending?.abort(), 8000);
       try {
@@ -94,9 +97,13 @@ export function EventCountdown({
     function offline() {
       setClock((old) => ({ ...old, live: false, offline: true }));
     }
-    function resume() {
+    function resume(e: Event) {
       tick();
-      void sync();
+      clearTimeout(trailing);
+      const delay = 1000 - (performance.now() - lastSync);
+      if (e.type === "focus" && delay > 0) {
+        trailing = setTimeout(sync, delay);
+      } else void sync();
     }
     tick();
     void sync();
@@ -111,6 +118,7 @@ export function EventCountdown({
       stopped = true;
       pending?.abort();
       clearTimeout(timer);
+      clearTimeout(trailing);
       clearInterval(refresh);
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("focus", resume);

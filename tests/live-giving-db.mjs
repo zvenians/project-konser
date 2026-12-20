@@ -59,6 +59,8 @@ async function setup() {
       "site_settings",
       "bank_receipts",
       "payment_submissions",
+      "payment_exceptions",
+      "audit_logs",
       "claim_sessions",
       "stream_viewer_sessions",
       "stream_entitlements",
@@ -487,6 +489,8 @@ test("live giving on isolated loopback PostgreSQL", async (t) => {
         const h = await get(u, "?page=0");
         assert.equal(h.items[0].status, "REJECTED");
         assert.equal(h.items[0].reason, "Unclear");
+        assert.equal(h.items[0].rejections, n + 1);
+        assert.ok(Date.parse(h.serverNow) < Date.parse(h.items[0].expires_at));
       }
       live.invalidateGiving();
       assert.ok(!(await get(u)).leaders.some((r) => r.name === "Rejected"));
@@ -522,26 +526,33 @@ test("live giving on isolated loopback PostgreSQL", async (t) => {
     },
   );
   await t.test(
-    "35 and 100 approvals, stable cursor, old details and empty total",
+    "35/100/101/250 approvals, moderation, stable cursor, old details and empty total",
     async () => {
       const [u] = await buyer(event, "burst@example.test");
       let prev = (await get(u)).cursor;
       let old;
-      for (const n of [35, 100]) {
+      for (const n of [35, 100, 101, 250]) {
         const rows =
           await sql`insert into donations(campaign_id,event_id,donor_digest,source,donor_name,donor_email,amount,publish,anonymous,price_mode,program_slug,contribution_tier)
  select c.id,c.event_id,${guest.tokenDigest(u.email)},'LIVE','Burst',${u.email},101,true,false,'CUSTOM_AMOUNT','live','Donasi Livestream' from donation_campaigns c cross join generate_series(1,${n}::int) where c.event_id=${event} returning id`;
         old ??= rows[0].id;
         await sql`update donations set status='VERIFIED',verified_at=now(),bank_reference=id::text where id=ANY(${rows.map((x) => x.id)}::uuid[])`;
+        if (n === 250) {
+          await sql`update donations set moderated=true where id=${rows[0].id}`;
+          await sql`update donations set excluded_at=now() where id=${rows[1].id}`;
+        }
         live.invalidateGiving();
-        const snap = await get(u);
+        const snap = await get(u, "?after=" + prev);
+        assert.equal(snap.newCount, n === 250 ? 248 : n);
+        assert.equal((await get(u, "?after=" + snap.cursor)).newCount, 0);
+        assert.doesNotMatch(JSON.stringify(snap), /@example|donor_digest|donor_email/i);
         assert.equal(
           new Set(
             snap.recent
               .filter((x) => BigInt(x.id) > BigInt(prev))
               .map((x) => x.id),
           ).size,
-          n,
+          Math.min(n, 100),
         );
         assert.equal((await get(u)).cursor, snap.cursor);
         prev = snap.cursor;
@@ -550,7 +561,7 @@ test("live giving on isolated loopback PostgreSQL", async (t) => {
       await get(c, "?detail=" + old, 404);
       const empty = await get(u, "?page=80");
       assert.equal(empty.items.length, 0);
-      assert.equal(Number(empty.total), 135 * 101);
+      assert.equal(Number(empty.total), 485 * 101);
     },
   );
   await t.test(

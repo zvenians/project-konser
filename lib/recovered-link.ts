@@ -7,9 +7,15 @@ export async function recoverTracking(id: string, verifiedContact?: string) {
   const admin = await requireAdmin();
   if (!z.uuid().safeParse(id).success) return null;
   return db().begin(async (tx) => {
+    const [target] =
+      await tx`SELECT source_type,source_id FROM payment_exceptions WHERE id=${id}`;
+    if (!target) return null;
+    const [source] =
+      await tx`SELECT id FROM ${tx(target.source_type === "ORDER" ? "orders" : "donations")} WHERE id=${target.source_id} AND is_demo=${admin.is_demo} FOR UPDATE`;
+    if (!source) return null;
     const [p] =
       await tx`SELECT source_type,source_id FROM payment_exceptions WHERE id=${id} AND kind='LATE' AND status='OPEN' AND (source_type='ORDER' OR reopened_at>now()-interval '24 hours') FOR UPDATE`;
-    if (!p) return null;
+    if (!p || p.source_id !== source.id) return null;
     const token = newGuestToken(),
       order = p.source_type === "ORDER";
     if (order) {

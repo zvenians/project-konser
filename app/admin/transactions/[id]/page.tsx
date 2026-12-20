@@ -226,6 +226,8 @@ export default async function TransactionDetailPage({
       )}
       {proofUrl && row.proof_id ? (
         <PaymentReviewActions
+          min={new Date(row.created_at).toISOString()}
+          max={new Date(row.expires_at).toISOString()}
           sourceId={row.id}
           sourceType={row.source_type}
           proofId={row.proof_id}

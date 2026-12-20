@@ -8,12 +8,25 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { validReference } from "@/lib/qris-review";
+import { PaymentTime } from "./payment-time";
+import { referenceKey, validReference } from "@/lib/qris-review";
 import { checkReference } from "@/lib/payment-exception-actions";
 import { reviewQrisPayment } from "@/app/actions";
 import { toast } from "sonner";
 
 const messages: Record<string, [string, string]> = {
+  RECOVERY_MISMATCH: [
+    "Nomor, waktu, atau nominal berbeda dari hasil pemulihan. Cek rekonsiliasi.",
+    "Check the reference, time and amount against the recovery record.",
+  ],
+  BOUNDARY_REVIEW: [
+    "Periksa detik transaksi di mutasi sebelum melanjutkan.",
+    "Check the exact time on the statement.",
+  ],
+  SERVICE_RETRY: [
+    "Transaksi dibatalkan. Perbarui halaman sebelum mencoba lagi.",
+    "Transaction rolled back. Refresh before retrying.",
+  ],
   INVALID_AMOUNT: [
     "Masukkan nominal rupiah yang tercatat di riwayat merchant.",
     "Enter the amount recorded in your merchant history.",
@@ -74,6 +87,8 @@ export function PaymentReviewActions({
   returnFilters = "",
   reviewable = true,
   transactionFacts,
+  min,
+  max,
 }: {
   sourceId: string;
   sourceType?: "ORDER" | "DONATION";
@@ -83,6 +98,8 @@ export function PaymentReviewActions({
   locale?: "id" | "en";
   returnFilters?: string;
   reviewable?: boolean;
+  min?: string;
+  max?: string;
   transactionFacts?: ReactNode;
 }) {
   const submitting = useRef(false);
@@ -104,6 +121,9 @@ export function PaymentReviewActions({
   const [proofFailed, setProofFailed] = useState(false);
   const [decision, setDecision] = useState("approve");
   const [amount, setAmount] = useState("");
+  const lookup = useRef(0);
+  const snapshot = useRef("");
+  const [lookupFailed, setFailed] = useState(false);
   const [used, setUsed] = useState("");
   const [reference, setReference] = useState("");
   const [paidAt, setPaidAt] = useState("");
@@ -136,20 +156,32 @@ export function PaymentReviewActions({
       event.preventDefault();
       return;
     }
+    const data = new FormData(event.currentTarget);
+    const current = JSON.stringify([...data]);
+    const approving = data.get("decision") === "approve";
+    if (
+      data.get("proofId") !== proofId ||
+      (approving &&
+        (!validReference(reference.trim()) ||
+          used === reference.trim() ||
+          Number(amount) !== total ||
+          !confirmed))
+    ) {
+      event.preventDefault();
+      confirmedSubmission.current = false;
+      return;
+    }
     if (confirmedSubmission.current) {
+      confirmedSubmission.current = false;
+      if (snapshot.current !== current) {
+        event.preventDefault();
+        return;
+      }
       submitting.current = true;
       return;
     }
     event.preventDefault();
-    if (
-      new FormData(event.currentTarget).get("decision") === "approve" &&
-      (!validReference(reference.trim()) || used === reference.trim())
-    ) {
-      event.currentTarget
-        .querySelector<HTMLInputElement>("[name=qrisReference]")
-        ?.focus();
-      return;
-    }
+    snapshot.current = current;
     pendingForm.current = event.currentTarget;
     setDecision(String(new FormData(event.currentTarget).get("decision")));
     dialog.current?.showModal();
@@ -262,7 +294,10 @@ export function PaymentReviewActions({
                     required
                     name="receivedAmount"
                     value={amount}
-                    onChange={(event) => setAmount(event.target.value)}
+                    onChange={(event) => {
+                      setConfirmed(false);
+                      setAmount(event.target.value);
+                    }}
                     type="text"
                     inputMode="numeric"
                     pattern="[1-9][0-9]{0,11}"
@@ -276,16 +311,34 @@ export function PaymentReviewActions({
                   <input
                     required
                     name="qrisReference"
-                    placeholder="123456789012"
+                    aria-invalid={used !== "" && used === reference.trim()}
                     onBlur={() => {
-                      const raw = reference.trim();
+                      const raw = reference.trim(),
+                        id = ++lookup.current,
+                        key = referenceKey(raw);
                       if (validReference(raw))
                         void checkReference(raw)
-                          .then((taken) => setUsed(taken ? raw : ""))
-                          .catch(() => setUsed(""));
+                          .then((taken) => {
+                            if (
+                              id === lookup.current &&
+                              key === referenceKey(reference)
+                            ) {
+                              setUsed(taken ? raw : "");
+                              setFailed(false);
+                            }
+                          })
+                          .catch(() => {
+                            if (id === lookup.current) setFailed(true);
+                          });
                     }}
                     value={reference}
-                    onChange={(event) => setReference(event.target.value)}
+                    onChange={(event) => {
+                      lookup.current++;
+                      setConfirmed(false);
+                      setFailed(false);
+                      setUsed("");
+                      setReference(event.target.value);
+                    }}
                     minLength={4}
                     maxLength={100}
                     autoCapitalize="off"
@@ -310,18 +363,30 @@ export function PaymentReviewActions({
                       </span>
                     )}
                 </label>
-                <label>
-                  {en
-                    ? "Merchant transaction date and time (WIB)"
-                    : "Tanggal dan jam transaksi merchant (WIB)"}
-                  <input
-                    required
-                    name="merchantPaidAt"
-                    value={paidAt}
-                    onChange={(event) => setPaidAt(event.target.value)}
-                    type="datetime-local"
-                  />
-                </label>
+                {lookupFailed && (
+                  <span role="alert">
+                    {en
+                      ? "Reference check unavailable. Check the statement."
+                      : "Referensi belum dapat diperiksa. Cek lagi mutasi."}
+                  </span>
+                )}
+                {amount && Number(amount) !== total && (
+                  <span role="alert">
+                    {messages.AMOUNT_MISMATCH[en ? 1 : 0]}{" "}
+                    {en ? "Open reconciliation." : "Buka rekonsiliasi."}
+                  </span>
+                )}
+                <PaymentTime
+                  name="merchantPaidAt"
+                  locale={locale}
+                  context="merchant"
+                  min={min}
+                  max={max}
+                  onChange={(v) => {
+                    setPaidAt(v);
+                    setConfirmed(false);
+                  }}
+                />
                 <label className="check">
                   <input
                     required
@@ -415,13 +480,24 @@ export function PaymentReviewActions({
               : "Tolak bukti ini?"}
         </h2>
         <p>
-          {decision === "approve"
-            ? en
-              ? `Confirm ${expected} against merchant reference ${reference}. This records your approval.`
-              : `Konfirmasi ${expected} dengan referensi merchant ${reference}. Persetujuan Anda akan dicatat.`
-            : en
-              ? "The rejection and this reason will be recorded:"
-              : "Penolakan dan alasan berikut akan dicatat:"}
+          {decision === "approve" ? (
+            <>
+              {sourceId.slice(0, 8).toUpperCase()} · {reference}
+              <br />
+              {en ? "Invoice" : "Tagihan"} {expected}
+              <br />
+              {en ? "Received" : "Diterima"} Rp
+              {Number(amount).toLocaleString("id-ID")} ·{" "}
+              {en ? "Difference" : "Selisih"} Rp
+              {(Number(amount) - total).toLocaleString("id-ID")}
+              <br />
+              {paidAt.replace("T", " ").replace(":", ".")} WIB
+            </>
+          ) : en ? (
+            "The rejection and this reason will be recorded:"
+          ) : (
+            "Penolakan dan alasan berikut akan dicatat:"
+          )}
         </p>
         {decision === "reject" && <blockquote>{reason}</blockquote>}
         <div className="qris-confirm-actions">
@@ -437,7 +513,8 @@ export function PaymentReviewActions({
             type="button"
             disabled={pending}
             onClick={() => {
-              dialog.current?.close();
+              if (!dialog.current?.open) return;
+              dialog.current.close();
               confirmedSubmission.current = true;
               pendingForm.current?.requestSubmit();
             }}

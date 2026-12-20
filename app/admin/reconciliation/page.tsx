@@ -1,3 +1,5 @@
+import { ReceiptComparison } from "@/components/receipt-comparison";
+import { PaymentTime } from "@/components/payment-time";
 import { VerifiedLink } from "./verified-link";
 import { Reservations, OrderSnapshot, wib } from "./reservations";
 import { expireReservations } from "@/lib/orders";
@@ -44,6 +46,33 @@ export default async function Reconciliation({
  ORDER BY (b.bank_reference !~ '[0-9]') DESC,b.recorded_at DESC LIMIT 25`
     : [];
   const notices: Record<string, string> = {
+    report: en
+      ? "Use the open buyer report for this order."
+      : "Gunakan laporan pembeli yang masih terbuka untuk pesanan ini.",
+    INVALID_REFERENCE: en
+      ? "Enter the QRIS transaction reference, not the bank name."
+      : "Isi nomor referensi transaksi QRIS, bukan nama bank.",
+    UNCONFIRMED: en
+      ? "Check the merchant statement before continuing."
+      : "Cocokkan dulu dengan mutasi merchant.",
+    mismatch: en
+      ? "The buyer report differs. Check the transaction and explain the difference."
+      : "Laporan pembeli berbeda. Cocokkan transaksi dan jelaskan selisihnya.",
+    INVALID_AMOUNT: en
+      ? "Amount must match the invoice."
+      : "Nominal harus sama dengan tagihan.",
+    INVALID_TIME: en
+      ? "Check the transaction time."
+      : "Periksa jam pada mutasi.",
+    BOUNDARY_REVIEW: en
+      ? "Check the seconds in the statement."
+      : "Periksa detik transaksi di mutasi.",
+    retry: en
+      ? "Change rolled back. Refresh and retry."
+      : "Perubahan dibatalkan. Muat ulang dan coba lagi.",
+    uncertain: en
+      ? "Result unknown. Check the case before retrying."
+      : "Hasil belum diketahui. Periksa kasus sebelum mencoba lagi.",
     corrected: en
       ? "Reference corrected. Payment and tickets are unchanged."
       : "Nomor diperbaiki. Pembayaran dan tiket tetap sama.",
@@ -80,7 +109,8 @@ export default async function Reconciliation({
     </>
   );
   const rows =
-    await db()`SELECT p.*,h.id AS help_id,h.reference,h.merchant_paid_at AS reported_time,h.merchant_paid_at<=o.original_deadline AS on_time,u.name AS actor,staff.name AS recovery_actor,CASE WHEN p.source_type='ORDER' THEN (SELECT status FROM orders WHERE id=p.source_id) ELSE (SELECT status FROM donations WHERE id=p.source_id) END AS payment_state FROM payment_exceptions p LEFT JOIN payment_help_requests h ON h.case_id=p.id LEFT JOIN orders o ON o.id=p.source_id AND p.source_type='ORDER' LEFT JOIN users staff ON staff.id=p.reopened_by LEFT JOIN users u ON u.id=p.created_by WHERE p.status=${status} AND (h.reference ILIKE ${"%" + q + "%"} OR p.reason ILIKE ${"%" + q + "%"} OR p.source_id::text ILIKE ${"%" + q + "%"})
+    await db()`SELECT p.*,coalesce(o.created_at,(SELECT d.created_at FROM donations d WHERE d.id=p.source_id)) AS source_created,h.reported_amount,h.reported_note,h.reported_zone,h.id AS help_id,h.reference,h.merchant_paid_at AS reported_time,CASE WHEN h.merchant_paid_at>o.original_deadline THEN false
+WHEN h.merchant_paid_at+interval '1 minute'<=o.original_deadline THEN true END AS on_time,u.name AS actor,staff.name AS recovery_actor,CASE WHEN p.source_type='ORDER' THEN (SELECT status FROM orders WHERE id=p.source_id) ELSE (SELECT status FROM donations WHERE id=p.source_id) END AS payment_state FROM payment_exceptions p LEFT JOIN payment_help_requests h ON h.case_id=p.id LEFT JOIN orders o ON o.id=p.source_id AND p.source_type='ORDER' LEFT JOIN users staff ON staff.id=p.reopened_by LEFT JOIN users u ON u.id=p.created_by WHERE p.status=${status} AND (h.reference ILIKE ${"%" + q + "%"} OR p.reason ILIKE ${"%" + q + "%"} OR p.source_id::text ILIKE ${"%" + q + "%"})
     AND ((p.source_type='ORDER' AND EXISTS(SELECT 1 FROM orders o WHERE o.id=p.source_id AND o.is_demo=${demo})) OR(p.source_type='DONATION' AND EXISTS(SELECT 1 FROM donations d WHERE d.id=p.source_id AND d.is_demo=${demo}))) ORDER BY p.created_at DESC,p.id LIMIT 26 OFFSET ${(page - 1) * 25}`;
   const stale =
     await db()`SELECT o.id,o.buyer_name,p.submitted_at,extract(epoch FROM now()-p.submitted_at)/3600 AS hours FROM orders o CROSS JOIN LATERAL(SELECT max(submitted_at) AS submitted_at FROM payment_submissions WHERE source_type='ORDER' AND source_id=o.id) p WHERE o.status='PAYMENT_REVIEW' AND o.is_demo=${demo} AND p.submitted_at<now()-interval '24 hours' ORDER BY p.submitted_at LIMIT 25`;
@@ -230,13 +260,17 @@ export default async function Reconciliation({
                     ? "Stock unavailable"
                     : "Stok tidak tersedia"
                   : row.help_id
-                    ? row.on_time
+                    ? row.on_time == null
                       ? en
-                        ? "Late upload"
-                        : "Terlambat unggah"
-                      : en
-                        ? "Late payment"
-                        : "Terlambat bayar"
+                        ? "Check the exact time"
+                        : "Periksa detik transaksi"
+                      : row.on_time
+                        ? en
+                          ? "Late upload"
+                          : "Terlambat unggah"
+                        : en
+                          ? "Late payment"
+                          : "Terlambat bayar"
                     : null}{" "}
               {kinds[row.kind as keyof typeof kinds]} · {row.source_id} ·{" "}
               {row.status === "RESOLVED"
@@ -259,7 +293,7 @@ export default async function Reconciliation({
             <p>
               {en ? "Expected / reported" : "Tagihan / dilaporkan"} ·{" "}
               {formatRupiah(Number(row.expected_amount))} /{" "}
-              {formatRupiah(Number(row.received_amount))}
+              {formatRupiah(Number(row.reported_amount ?? row.received_amount))}
             </p>
             {row.source_type === "ORDER" && (
               <OrderSnapshot id={row.source_id} en={en} />
@@ -267,7 +301,16 @@ export default async function Reconciliation({
             {row.help_id && (
               <p>
                 {en ? "Buyer report" : "Laporan pembeli"} · {row.reference} ·{" "}
-                {wib(row.reported_time, en)} ·{" "}
+                {wib(row.reported_time, en)}{" "}
+                {row.reported_zone &&
+                  (en ? "(receipt zone " : "(zona struk ") +
+                    row.reported_zone +
+                    ")"}{" "}
+                ·{" "}
+                {formatRupiah(
+                  Number(row.reported_amount ?? row.received_amount),
+                )}{" "}
+                · {row.reported_note !== row.reason && row.reported_note}{" "}
                 <a
                   href={"/admin/reconciliation/proof/" + row.help_id}
                   target="_blank"
@@ -279,8 +322,9 @@ export default async function Reconciliation({
             )}
             {row.recovery_reference && (
               <p>
-                {row.recovery_actor} · {row.recovery_reference} ·{" "}
-                {wib(row.merchant_paid_at, en)} ·{" "}
+                {row.recovery_actor} ·{" "}
+                {formatRupiah(Number(row.received_amount))} ·{" "}
+                {row.recovery_reference} · {wib(row.merchant_paid_at, en)} ·{" "}
                 {en ? "Recovery deadline" : "Batas pemulihan"}{" "}
                 {wib(row.recovery_deadline, en)}
               </p>
@@ -300,6 +344,9 @@ export default async function Reconciliation({
               !row.reopened_at &&
               !row.refund_review_at && (
                 <form action={recordAlternative}>
+                  <input name="page" type="hidden" value={page} />
+                  <input name="q" type="hidden" value={q} />
+                  <input name="status" type="hidden" value={status} />
                   <input type="hidden" name="id" value={row.id} />
                   <label>
                     {en
@@ -359,11 +406,14 @@ export default async function Reconciliation({
             </p>
             {admin &&
               row.status === "OPEN" &&
-              row.kind === "LATE" &&
+              (row.kind === "LATE" || row.help_id) &&
               !row.reopened_at &&
               !row.refund_review_at &&
-              row.expected_amount === row.received_amount && (
+              (row.expected_amount === row.received_amount || row.help_id) && (
                 <form action={reopenLatePayment}>
+                  <input name="page" type="hidden" value={page} />
+                  <input name="q" type="hidden" value={q} />
+                  <input name="status" type="hidden" value={status} />
                   <input type="hidden" name="id" value={row.id} />
                   <label>
                     {en
@@ -380,16 +430,22 @@ export default async function Reconciliation({
                     {en ? "Merchant QRIS reference" : "Referensi QRIS merchant"}
                     <input name="qrisReference" required maxLength={100} />
                   </label>
-                  <label>
-                    {en
-                      ? "Merchant payment time (WIB)"
-                      : "Waktu bayar merchant (WIB)"}
-                    <input
-                      type="datetime-local"
-                      name="merchantPaidAt"
-                      required
+                  <PaymentTime
+                    context="merchant"
+                    name="merchantPaidAt"
+                    locale={en ? "en" : "id"}
+                    min={new Date(row.source_created).toISOString()}
+                  />
+                  {row.help_id && (
+                    <ReceiptComparison
+                      en={en}
+                      amount={Number(
+                        row.reported_amount ?? row.received_amount,
+                      )}
+                      reference={row.reference}
+                      time={new Date(row.reported_time).getTime()}
                     />
-                  </label>
+                  )}
                   <label>
                     <input type="checkbox" required name="merchantConfirmed" />
                     {en
@@ -411,6 +467,9 @@ export default async function Reconciliation({
                 row.payment_state,
               )) ? (
               <form action={resolvePaymentException}>
+                <input name="page" type="hidden" value={page} />
+                <input name="q" type="hidden" value={q} />
+                <input name="status" type="hidden" value={status} />
                 <input type="hidden" name="id" value={row.id} />
                 <label>
                   {en ? "Verified outcome" : "Hasil terverifikasi"}
@@ -464,16 +523,12 @@ export default async function Reconciliation({
                         : "Referensi transfer pengembalian"}
                       <input required name="qrisReference" maxLength={100} />
                     </label>
-                    <label>
-                      {en
-                        ? "Refund transfer time (WIB)"
-                        : "Waktu transfer pengembalian (WIB)"}
-                      <input
-                        type="datetime-local"
-                        required
-                        name="merchantPaidAt"
-                      />
-                    </label>
+                    <PaymentTime
+                      context="refund"
+                      name="merchantPaidAt"
+                      locale={en ? "en" : "id"}
+                      min={new Date(row.refund_review_at).toISOString()}
+                    />
                     <label>
                       <input
                         type="checkbox"

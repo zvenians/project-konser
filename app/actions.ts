@@ -40,6 +40,7 @@ import {
 } from "@/lib/delivery-worker";
 import { after } from "next/server";
 import {
+  assertPaymentWindow,
   parseMerchantPayment,
   parseTransactionFilters,
   QrisReviewError,
@@ -620,12 +621,17 @@ function donationSelection(form: FormData) {
     throw new Error("INVALID_AMOUNT");
   const amount = Number(amounts[0]);
   const custom = tier === CUSTOM_SLUG;
-  if (!custom && !contributionTiers.some(
-    (item) => item.name === tier && item.price === amount,
-  ))
+  if (
+    !custom &&
+    !contributionTiers.some(
+      (item) => item.name === tier && item.price === amount,
+    )
+  )
     throw new Error("INVALID_INPUT");
   const program = custom ? CUSTOM_NAME : tier;
-  const slug = custom ? CUSTOM_SLUG : program.toLowerCase().replaceAll(" ", "-");
+  const slug = custom
+    ? CUSTOM_SLUG
+    : program.toLowerCase().replaceAll(" ", "-");
   return { tier, amount, custom, program, slug };
 }
 
@@ -684,13 +690,16 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       await tx`SELECT total,status,buyer_phone,buyer_email,created_at,expires_at FROM orders WHERE id=${id} AND is_demo=${demo} FOR UPDATE`;
     if (!order || order.status !== "PAYMENT_REVIEW")
       throw new QrisReviewError("ALREADY_REVIEWED");
-    if (
-      payment &&
-      payment.paidAt.getTime() < new Date(order.created_at).getTime() - 60_000
-    )
-      throw new QrisReviewError("INVALID_TIME");
-    if (payment && payment.paidAt > new Date(order.expires_at))
-      throw new QrisReviewError("LATE_PAYMENT");
+    if (payment) {
+      const [clock] = await tx`SELECT clock_timestamp() AS checked_at`;
+      assertPaymentWindow(
+        payment.paidAt,
+        new Date(order.created_at),
+        new Date(order.expires_at),
+        new Date(clock.checked_at),
+        form.get("boundaryConfirmed") === "on",
+      );
+    }
 
     const [claim] = await tx`UPDATE payment_submissions SET
       status=${approve ? "VERIFIED" : "REJECTED"},
@@ -777,7 +786,7 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
       if (recipient && (channel === "WHATSAPP" || !streaming || locked.length))
         await tx`INSERT INTO delivery_jobs(order_id,channel,kind,recipient) VALUES (${id},${channel},'ORDER_FULFILLMENT',${recipient}) ON CONFLICT(order_id,channel,kind,recipient) DO NOTHING`;
     }
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'CONFIRM_ORDER',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString(), boundaryConfirmed: form.get("boundaryConfirmed") === "on" })})`;
   });
   after(async () => {
     await processDeliveryJobs(3, { orderId: id }).catch(() =>
@@ -809,14 +818,16 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
       await tx`SELECT amount,status,created_at,expires_at FROM donations WHERE id=${id} AND is_demo=${demo} FOR UPDATE`;
     if (!donation || donation.status !== "PENDING")
       throw new QrisReviewError("ALREADY_REVIEWED");
-    if (
-      payment &&
-      payment.paidAt.getTime() <
-        new Date(donation.created_at).getTime() - 60_000
-    )
-      throw new QrisReviewError("INVALID_TIME");
-    if (payment && payment.paidAt > new Date(donation.expires_at))
-      throw new QrisReviewError("LATE_PAYMENT");
+    if (payment) {
+      const [clock] = await tx`SELECT clock_timestamp() AS checked_at`;
+      assertPaymentWindow(
+        payment.paidAt,
+        new Date(donation.created_at),
+        new Date(donation.expires_at),
+        new Date(clock.checked_at),
+        form.get("boundaryConfirmed") === "on",
+      );
+    }
     if (payment && Number(donation.amount) !== payment.receivedAmount)
       throw new QrisReviewError("AMOUNT_MISMATCH");
 
@@ -837,7 +848,7 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
       VALUES (${payment.bankReference},${payment.receivedAmount},'DONATION',${id},${admin.id},${payment.paidAt})`;
     await tx`UPDATE donations SET status='VERIFIED',bank_reference=${payment.bankReference},verified_by=${admin.id},verified_at=now() WHERE id=${id}`;
     await enqueueDonationDelivery(tx, id);
-    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString() })})`;
+    await tx`INSERT INTO audit_logs(actor_id,action,resource_id,details) VALUES (${admin.id},'VERIFY_DONATION',${id},${tx.json({ ...payment, paidAt: payment.paidAt.toISOString(), boundaryConfirmed: form.get("boundaryConfirmed") === "on" })})`;
   });
   if (!payment) dispatchPaymentMail({ donationId: id });
   if (payment)
@@ -876,6 +887,20 @@ export async function reviewQrisPayment(_previous: string, form: FormData) {
       ].includes(String(error.constraint_name))
     )
       return "DUPLICATE_REFERENCE";
+    if (error instanceof Error && "code" in error) {
+      if (
+        error.code === "23505" &&
+        error.message.includes("Merchant details differ")
+      )
+        return "RECOVERY_MISMATCH";
+      if (
+        error.code === "23505" &&
+        error.message.includes("Reference reserved")
+      )
+        return "DUPLICATE_REFERENCE";
+      if (["40001", "40P01", "55P03", "57014"].includes(String(error.code)))
+        return "SERVICE_RETRY";
+    }
     console.error("finance.review_uncertain", source, decision);
     return "REVIEW_UNCERTAIN";
   }
@@ -894,9 +919,10 @@ async function checkGivingLimits(
 ) {
   const [setting] =
     await sql`SELECT value FROM site_settings WHERE key='giving' FOR SHARE`;
-  const value = typeof setting?.value === "string"
-    ? JSON.parse(setting.value)
-    : setting?.value;
+  const value =
+    typeof setting?.value === "string"
+      ? JSON.parse(setting.value)
+      : setting?.value;
   if (value?.custom !== true || value.min == null || value.max == null)
     throw new Error("INVALID_AMOUNT");
   const config = parseGiving(value);

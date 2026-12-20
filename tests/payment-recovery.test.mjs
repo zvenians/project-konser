@@ -64,14 +64,23 @@ test("help requires a valid private file, buyer authorization and matching purch
     note: "late",
     buyer: "Example",
     contact: "wrong@example.org",
-    proof: new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64")], "sample.png", {
-      type: "image/png",
-    }),
+    proof: new File(
+      [
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      ],
+      "sample.png",
+      {
+        type: "image/png",
+      },
+    ),
   });
   assert.equal(await requestPaymentHelp("", f), "invalid");
   f.set("contact", "test@example.org");
   f.set("proof", "bad");
-  assert.equal(await requestPaymentHelp("", f), "invalid");
+  assert.equal(await requestPaymentHelp("", f), "proof");
   assert.equal(writes, 0);
 });
 
@@ -87,7 +96,9 @@ test(
       new URL("../db/migrations/", import.meta.url),
     )
       .sort()
-      .filter((f) => f.endsWith(".sql") && parseInt(f) <= 51)) {
+      .filter(
+        (f) => f.endsWith(".sql") && (parseInt(f) <= 51 || parseInt(f) === 54),
+      )) {
       try {
         await pg.exec(read("db/migrations/" + file));
       } catch (e) {
@@ -211,9 +222,18 @@ test(
       buyer: "Buyer",
       contact: "buyer@example.org",
       note: "late",
-      proof: new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==", "base64")], "sample.png", {
-        type: "image/png",
-      }),
+      proof: new File(
+        [
+          Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==",
+            "base64",
+          ),
+        ],
+        "sample.png",
+        {
+          type: "image/png",
+        },
+      ),
     });
     assert.equal(await requestPaymentHelp("", help), "invalid");
     const [p] = await query(
@@ -242,16 +262,35 @@ test(
     help.set("accessToken", token);
     assert.equal(await requestPaymentHelp("", help), "received");
     assert.equal(await requestPaymentHelp("", help), "received");
+    const originalProof = help.get("proof");
+    const replacement = new File(
+      [new Uint8Array(await originalProof.arrayBuffer()), new Uint8Array([0])],
+      "changed.png",
+      { type: "image/png" },
+    );
+    help.set("proof", replacement);
+    assert.equal(await requestPaymentHelp("", help), "conflict");
+    help.set("proof", originalProof);
     const requests = await query(
       "select case_id from payment_help_requests where order_id=$1",
       [o.id],
     );
     assert.equal(requests.length, 1);
+    assert.notEqual(requests[0].case_id, p.id);
     assert.equal(
       (await query("select status from orders where id=$1", [o.id]))[0].status,
       "EXPIRED",
     );
+    await assert.rejects(
+      reopenLatePayment(form({ ...details, id: p.id })),
+      /result=report/,
+    );
     const f = form({ ...details, id: requests[0].case_id });
+    f.set("merchantPaidAt", "2020-01-02T07:01");
+    await assert.rejects(reopenLatePayment(f), /result=mismatch/);
+    f.set("identityMatched", "on");
+    f.set("differenceReason", "Checked statement against bank receipt");
+
     await query("update ticket_inventory set status='SOLD' where id=$1", [
       ticket.id,
     ]);
@@ -278,7 +317,7 @@ test(
       /result=stale/,
     );
     const receipt =
-      "insert into bank_receipts(bank_reference,amount,source_type,source_id,recorded_by,merchant_paid_at) values($1,20000,'ORDER',$2,$3,'2020-01-02T00:00Z')";
+      "insert into bank_receipts(bank_reference,amount,source_type,source_id,recorded_by,merchant_paid_at) values($1,20000,'ORDER',$2,$3,'2020-01-02T00:01Z')";
     await assert.rejects(
       query(receipt, ["ABC1234", crypto.randomUUID(), actor.id]),
       /reserved/,
@@ -340,6 +379,7 @@ test(
         .toISOString()
         .slice(0, 16),
     });
+    verification.set("boundaryConfirmed", "on");
     verification.set("receivedAmount", "1");
     await assert.rejects(
       resolvePaymentException(verification),
@@ -355,54 +395,116 @@ test(
   },
 );
 
-test("existing payment help distinguishes open from resolved without a new exception",async()=>{
- for(const status of ["OPEN","RESOLVED"]){
- const sql=[];
- const tx=async strings=>{
-   sql.push(strings.join("?"));
-   return sql.length===1?[{buyer_name:"Maria",buyer_email:"m@example.org",reservation_version:1}]:[{status,case_id:crypto.randomUUID()}];
- };
- const {requestPaymentHelp}=load("lib/payment-help.ts",{
- zod,"next/headers":{headers:async()=>new Headers()},"next/cache":{revalidatePath(){}},
- "@/lib/security-rate-limit":{consumeRateLimit:async()=>true},
- "@/lib/auth":{currentUser:async()=>({id:crypto.randomUUID()})},
- "@/lib/db":{db:()=>({begin:fn=>fn(tx)})},
- "@/lib/guest":{guestOrderTokenHash:async()=>null},
- "@/lib/buyer-order":buyer,"@/lib/qris-review":qris,
- "@/lib/payment-proof":{validatePaymentProof:async()=>new Blob(["proof"])},
- "@/lib/demo-config":{demoModeEnabled:()=>false}
- });
- assert.equal(await requestPaymentHelp("",form({...details,orderId:crypto.randomUUID(),buyer:"Maria",contact:"m@example.org",note:"late"})),status==="OPEN"?"received":"resolved");
- assert.equal(sql.length,2);
- assert.match(sql[0],/FOR UPDATE/);
- assert.match(sql[1],/reservation_version/);
- }
+test("existing payment help distinguishes open from resolved without a new exception", async () => {
+  for (const status of ["OPEN", "RESOLVED"]) {
+    const sql = [];
+    const tx = async (strings) => {
+      sql.push(strings.join("?"));
+      return sql.length === 1
+        ? [
+            {
+              buyer_name: "Maria",
+              buyer_email: "m@example.org",
+              reservation_version: 1,
+            },
+          ]
+        : [{ status, case_id: crypto.randomUUID() }];
+    };
+    const { requestPaymentHelp } = load("lib/payment-help.ts", {
+      zod,
+      "next/headers": { headers: async () => new Headers() },
+      "next/cache": { revalidatePath() {} },
+      "@/lib/security-rate-limit": { consumeRateLimit: async () => true },
+      "@/lib/auth": { currentUser: async () => ({ id: crypto.randomUUID() }) },
+      "@/lib/db": { db: () => ({ begin: (fn) => fn(tx) }) },
+      "@/lib/guest": { guestOrderTokenHash: async () => null },
+      "@/lib/buyer-order": buyer,
+      "@/lib/qris-review": qris,
+      "@/lib/payment-proof": {
+        validatePaymentProof: async () => new Blob(["proof"]),
+      },
+      "@/lib/demo-config": { demoModeEnabled: () => false },
+    });
+    assert.equal(
+      await requestPaymentHelp(
+        "",
+        form({
+          ...details,
+          orderId: crypto.randomUUID(),
+          buyer: "Maria",
+          contact: "m@example.org",
+          note: "late",
+        }),
+      ),
+      status === "OPEN" ? "received" : "resolved",
+    );
+    assert.equal(sql.length, 2);
+    assert.match(sql[0], /FOR UPDATE/);
+    assert.match(sql[1], /reservation_version/);
+  }
 });
 
-test("receipt checks exclusion before and after rendering for delivery, guest and owner", async()=>{
- const id=crypto.randomUUID();
- for(const channel of ["delivery","guest","owner"]){
- for(const exclude of ["before","during","never"]){
- let reads=0,renders=0;
- const {GET}=load("app/api/donations/[id]/receipt/route.ts",{
- zod,"@/lib/demo-config":{demoModeEnabled:()=>false},
- "@/lib/auth":{currentUser:async()=>channel==="owner"?{id}:null},
- "@/lib/guest":{guestDonationTokenHash:async()=>channel==="guest"?"cookie":null,tokenDigest:()=>"hash"},
- "@/lib/buyer-order":buyer,
- "@/lib/donation-receipts":{renderDonationReceipt:async()=>{renders++;return [1]}},
- "@/lib/db":{db:()=>async(strings,...values)=>{
- const sql=strings.join("?");
- assert.match(sql,/d.status='VERIFIED' AND d.excluded_at IS NULL AND d.verified_at IS NOT NULL AND d.is_demo=false/);
- assert.doesNotMatch(sql,/moderated/);
- assert.ok(values.includes(channel==="delivery"?"hash":channel==="guest"?"cookie":id));
- reads++;
- return exclude==="before"||(exclude==="during"&&reads===2)?[]:[{id}];
- }}
- });
- const response=await GET(new Request("https://example.test/"+(channel==="delivery"?"?token="+"x".repeat(43):"")),{params:Promise.resolve({id})});
- assert.equal(response.status,exclude==="never"?200:404);
- assert.equal(renders,exclude==="before"?0:1);
- assert.equal(response.headers.get("cache-control"),"private, no-store");
- }
- }
+test("receipt checks exclusion before and after rendering for delivery, guest and owner", async () => {
+  const id = crypto.randomUUID();
+  for (const channel of ["delivery", "guest", "owner"]) {
+    for (const exclude of ["before", "during", "never"]) {
+      let reads = 0,
+        renders = 0;
+      const { GET } = load("app/api/donations/[id]/receipt/route.ts", {
+        zod,
+        "@/lib/demo-config": { demoModeEnabled: () => false },
+        "@/lib/auth": {
+          currentUser: async () => (channel === "owner" ? { id } : null),
+        },
+        "@/lib/guest": {
+          guestDonationTokenHash: async () =>
+            channel === "guest" ? "cookie" : null,
+          tokenDigest: () => "hash",
+        },
+        "@/lib/buyer-order": buyer,
+        "@/lib/donation-receipts": {
+          renderDonationReceipt: async () => {
+            renders++;
+            return [1];
+          },
+        },
+        "@/lib/db": {
+          db:
+            () =>
+            async (strings, ...values) => {
+              const sql = strings.join("?");
+              assert.match(
+                sql,
+                /d.status='VERIFIED' AND d.excluded_at IS NULL AND d.verified_at IS NOT NULL AND d.is_demo=false/,
+              );
+              assert.doesNotMatch(sql, /moderated/);
+              assert.ok(
+                values.includes(
+                  channel === "delivery"
+                    ? "hash"
+                    : channel === "guest"
+                      ? "cookie"
+                      : id,
+                ),
+              );
+              reads++;
+              return exclude === "before" ||
+                (exclude === "during" && reads === 2)
+                ? []
+                : [{ id }];
+            },
+        },
+      });
+      const response = await GET(
+        new Request(
+          "https://example.test/" +
+            (channel === "delivery" ? "?token=" + "x".repeat(43) : ""),
+        ),
+        { params: Promise.resolve({ id }) },
+      );
+      assert.equal(response.status, exclude === "never" ? 200 : 404);
+      assert.equal(renders, exclude === "before" ? 0 : 1);
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+    }
+  }
 });

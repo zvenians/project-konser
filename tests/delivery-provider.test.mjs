@@ -72,6 +72,33 @@ async function worker({ sql, reserve, clock, providers }) {
   return { ...loaded.exports, ProviderError };
 }
 
+test("email accepted before an acknowledgement failure stays UNKNOWN and drops its OTP", async () => {
+  const clock = {now: 1_800_000_000_000};
+  let submissions = 0, recovery;
+  const providers = { email: { send: async () => {
+    submissions++;
+    return {reference:"accepted-fixture"};
+  }}};
+  const sql = async (strings,...values) => {
+    const query = strings.join("?");
+    if (query.includes("SELECT id FROM delivery_jobs")) return [{id:"job"}];
+    if (query.includes("RETURNING provider_reference")) throw Error("private diagnostic");
+    if (values.includes("UNKNOWN")) recovery = {query, values};
+    return [];
+  };
+  const loaded = await worker({sql,clock,providers,reserve:async()=>null});
+  const result = await loaded.processJob({
+    id:"job",kind:"TICKET_OTP",channel:"EMAIL",payload:{code:"123456"},
+    created_at:new Date(clock.now),dispatch_key:"dispatch",attempt_lease:"lease",
+  },providers,clock.now+45_000);
+  assert.equal(result,false);
+  assert.equal(submissions,1);
+  assert.equal(recovery.values[0],"UNKNOWN");
+  assert.ok(recovery.values.includes("accepted-fixture"));
+  assert.doesNotMatch(JSON.stringify(recovery.values),/private diagnostic|123456/);
+  assert.match(recovery.query,/payload=CASE WHEN .* THEN '\{\}'/);
+});
+
 test("OTP expiring while waiting for quota is erased without submitting to either provider", async () => {
   const clock = { now: 1_800_000_000_000 };
   const calls = [],

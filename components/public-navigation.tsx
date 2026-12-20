@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -29,10 +30,21 @@ export function LanguageSwitcher({ locale }: { locale: Locale }) {
   );
 }
 
-export function PublicNavigation({ locale = "id" }: { locale?: Locale }) {
+export function PublicNavigation({
+  locale = "id",
+  target,
+}: {
+  locale?: Locale;
+  target?: string | null;
+}) {
   const [open, setOpen] = useState(false);
+  const path = usePathname();
+  if (path === "/" && target === undefined) return null;
   const links = [
-    { href: "/#tickets", label: locale === "id" ? "Tiket" : "Tickets" },
+    {
+      href: target ?? "/#tickets",
+      label: locale === "id" ? "Tiket" : "Tickets",
+    },
     {
       href: "/#information",
       label: locale === "id" ? "Informasi" : "Information",
@@ -67,9 +79,11 @@ export function PublicNavigation({ locale = "id" }: { locale?: Locale }) {
           <Link className="nav-account" href="/claim-ticket">
             {locale === "id" ? "Klaim tiket" : "Claim tickets"}
           </Link>
-          <Link className="nav-buy" href="/#tickets">
-            {locale === "id" ? "Beli tiket" : "Get tickets"}
-          </Link>
+          {target !== null && (
+            <Link className="nav-buy" href={target ?? "/#tickets"}>
+              {locale === "id" ? "Beli tiket" : "Get tickets"}
+            </Link>
+          )}
           <button
             className="nav-menu-button"
             type="button"

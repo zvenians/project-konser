@@ -83,6 +83,11 @@ export default async function Deliveries({
   const [clock] =
     await db()`SELECT now() AS current_at, (SELECT string_agg(hours::text,', ' ORDER BY hours DESC) FROM payment_reminder_hours) AS hours`;
   const [backlog] = await db()`SELECT count(*)::int AS due,
+    (SELECT json_build_object('at',ran_at,'status',status,'durationMs',duration_ms,'disabled',disabled) FROM recovery_health WHERE job='delivery') delivery_run,
+    (SELECT json_build_object('at',ran_at,'status',status,'durationMs',duration_ms,'disabled',disabled) FROM recovery_health WHERE job='expire') expire_run,
+    (SELECT count(*) FROM delivery_jobs j JOIN orders o ON o.id=j.order_id WHERE o.is_demo=${demo} AND j.kind LIKE 'MAIL:REMINDER:%' AND j.status='CANCELLED' AND j.created_at>now()-interval '24 hours') suppressed,
+    (SELECT count(*) FROM delivery_jobs j JOIN orders o ON o.id=j.order_id WHERE o.is_demo=${demo} AND j.kind LIKE 'MAIL:REMINDER:%' AND j.status IN ('READ','DELIVERED','SENT') AND j.submission_started_at>now()-interval '24 hours' AND j.submission_started_at>=j.created_at AND j.submission_started_at<j.created_at+interval '15 minutes') on_time,
+    (SELECT count(*) FROM delivery_jobs j LEFT JOIN orders o ON j.order_id=o.id LEFT JOIN donations d ON j.donation_id=d.id WHERE j.status='UNKNOWN' AND coalesce(o.is_demo,d.is_demo)=${demo}) unknown_count,
     floor(extract(epoch FROM now()-min(due_at))/60)::int AS minutes,
     (SELECT count(*)::int FROM orders o WHERE is_demo=${demo} AND status IN ('PENDING','PAYMENT_REJECTED')
       AND expires_at<=now()-interval '5 minutes'
@@ -93,6 +98,17 @@ export default async function Deliveries({
       ((j.status='PROCESSING' AND j.updated_at<now()-interval '5 minutes') OR
        ((j.status='PENDING' OR (j.status='FAILED' AND j.failure_class='TEMPORARY')) AND j.attempts<5 AND j.next_attempt_at<=now()))) jobs`;
   const now = new Date(clock.current_at).getTime();
+  const runs = [
+    ["delivery", backlog.delivery_run, 15],
+    ["expire", backlog.expire_run, 1560],
+  ] as const;
+  const delay = runs.some(
+    ([, run, limit]) =>
+      !run ||
+      run.disabled ||
+      run.status !== 200 ||
+      now - Date.parse(run.at) >= limit * 60000,
+  );
   const waiting = (date: Date) => {
     const minutes = Math.max(
       0,
@@ -124,6 +140,34 @@ export default async function Deliveries({
   return (
     <main className="ops-page">
       <h1>{en ? "Deliveries" : "Pengiriman"}</h1>
+      <section role={delay ? "alert" : "status"} className="ops-status-note">
+        <strong>{en ? "Recovery checks" : "Pemeriksaan pemulihan"}</strong>
+        {runs.map(([key, run]) => (
+          <div key={key}>
+            {key} ·{" "}
+            {run
+              ? `HTTP ${run.status} · ${run.durationMs} ms · ${Math.floor((now - new Date(run.at).getTime()) / 60000)} min${run.disabled ? (en ? " (off)" : " (nonaktif)") : ""}`
+              : en
+                ? "No record yet"
+                : "Belum ada catatan"}
+          </div>
+        ))}
+        <div>
+          {en
+            ? "Reminders in 24 hours (within 15 min of queueing)"
+            : "Pengingat 24 jam (dalam 15 menit sejak masuk antrean)"}{" "}
+          · {backlog.on_time} {en ? "on time" : "tepat waktu"} ·{" "}
+          {backlog.suppressed} {en ? "suppressed" : "dibatalkan"} ·{" "}
+          {backlog.unknown_count} UNKNOWN
+        </div>
+        {delay && (
+          <p>
+            {en
+              ? "Check GitHub Actions and the daily expiry schedule. Run the recovery workflow by manual dispatch if needed. Check UNKNOWN jobs with the provider and do not resend."
+              : "Periksa GitHub Actions dan jadwal kedaluwarsa harian. Jalankan pemulihan manual bila perlu. Untuk status UNKNOWN, cek penyedia dulu dan jangan kirim ulang."}
+          </p>
+        )}
+      </section>
       <p className="ops-status-note">
         {scheduler && clock.hours
           ? en
@@ -536,11 +580,12 @@ export default async function Deliveries({
                                   <option value="" disabled>
                                     {en ? "Choose outcome" : "Pilih hasil"}
                                   </option>
-                                  {row.status === "UNKNOWN" && (
-                                    <option value="SENT">
-                                      {en ? "Accepted" : "Diterima"}
-                                    </option>
-                                  )}
+                                  {row.status === "UNKNOWN" &&
+                                    !row.provider_reference && (
+                                      <option value="SENT">
+                                        {en ? "Accepted" : "Diterima"}
+                                      </option>
+                                    )}
                                   {row.status !== "DELIVERED" && (
                                     <option value="DELIVERED">
                                       {en ? "Delivered" : "Terkirim"}
@@ -549,13 +594,14 @@ export default async function Deliveries({
                                   <option value="READ">
                                     {en ? "Read" : "Dibaca"}
                                   </option>
-                                  {row.status === "UNKNOWN" && (
-                                    <option value="NOT_ACCEPTED">
-                                      {en
-                                        ? "Confirmed not accepted"
-                                        : "Dipastikan tidak diterima"}
-                                    </option>
-                                  )}
+                                  {row.status === "UNKNOWN" &&
+                                    !row.provider_reference && (
+                                      <option value="NOT_ACCEPTED">
+                                        {en
+                                          ? "Confirmed not accepted"
+                                          : "Dipastikan tidak diterima"}
+                                      </option>
+                                    )}
                                 </select>
                               </label>
                               <label>
