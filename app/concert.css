@@ -1557,7 +1557,6 @@
 .eyebrow,
 .auth-heading span,
 .picker-row-action strong,
-.summary-total strong,
 .order-sheet .order-total,
 .success-modal dd {
   color: var(--brand-gold);
@@ -3449,6 +3448,43 @@ form[data-submitting="true"] button[type="submit"]::before {
 }
 .checkout-summary {
   top: 92px;
+}
+.checkout-summary .summary-line,
+.checkout-summary > p {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.checkout-summary .summary-total strong {
+  color: var(--brand-red);
+  font-variant-numeric: tabular-nums;
+}
+.checkout-summary input::placeholder {
+  color: color-mix(in srgb, var(--brand-charcoal) 72%, transparent);
+  opacity: 1;
+}
+.checkout-page > .organizer-support {
+  display: grid;
+  gap: 8px;
+  max-width: 68ch;
+  margin-top: clamp(24px, 4vw, 40px);
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.checkout-page > .organizer-support h3 {
+  color: var(--brand-cream);
+  font-size: 17px;
+  font-weight: 700;
+}
+.checkout-page > .organizer-support a {
+  display: inline-block;
+  padding-block: 10px;
+  color: var(--brand-cream);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.checkout-page > .organizer-support a:hover {
+  color: var(--brand-gold);
 }
 
 .order-sheet {

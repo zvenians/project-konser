@@ -8,7 +8,7 @@ import {
 export function OrganizerSupport({ locale }: { locale: Locale }) {
   const t = organizerSupportMessages[locale];
   return (
-    <div lang={locale}>
+    <div lang={locale} className="organizer-support">
       <h3>{t.title}</h3>
       <p>{t.policy}</p>
       <p>
