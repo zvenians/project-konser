@@ -7,3 +7,9 @@ node_modules/
 next-env.d.ts
 artifacts/screenshots/
 artifacts/reference/
+
+# Local development tool metadata and deployment markers
+/.agents/
+/AGENTS.md
+/skills-lock.json
+/.vercel-redeploy*
