@@ -62,7 +62,7 @@ export default async function TransactionDetailPage({
   });
   const formatDate = new Intl.DateTimeFormat(en ? "en-GB" : "id-ID", {
     dateStyle: "medium",
-    timeStyle: "short",
+    timeStyle: "medium",
     timeZone: "Asia/Jakarta",
   });
   const proofUrl = row.proof_id

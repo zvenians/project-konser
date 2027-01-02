@@ -208,9 +208,11 @@ try {
       ),
     );
   await finance.locator("[name=qrisReference]").fill(tag);
-  await finance
-    .locator("[name=merchantPaidAt]")
-    .fill(new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 16));
+  const [stamp] = await sql`SELECT date_trunc('second',clock_timestamp()) AS paid_at`;
+  const merchantTime = new Date(+new Date(stamp.paid_at) + 7 * 3600000)
+    .toISOString();
+  await finance.locator("[name=merchantPaidAt]").fill(merchantTime.slice(0, 16));
+  await finance.locator("[name=merchantSecond]").selectOption(merchantTime.slice(17, 19));
   if(await finance.locator("[name=boundaryConfirmed]").count())await finance.locator("[name=boundaryConfirmed]").check();
   await finance.locator("[name=merchantConfirmed]").check();
   await finance
@@ -220,6 +222,9 @@ try {
     .getByRole("button", { name: "Konfirmasi persetujuan", exact: true })
     .click();
   await finance.waitForURL("**&result=approve");
+  const [receiptTime] = await sql`SELECT merchant_paid_at FROM bank_receipts
+    WHERE source_type='ORDER' AND source_id=${orderId}`;
+  assert.equal(+new Date(receiptTime.merchant_paid_at), +new Date(stamp.paid_at));
   await guest.goto(tracking);
   assert.equal(
     (await sql`SELECT status FROM orders WHERE id=${orderId}`)[0].status,

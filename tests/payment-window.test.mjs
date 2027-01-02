@@ -2,6 +2,54 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as q from "../lib/qris-review.ts";
 const now = Date.parse("2027-03-07T17:00:10Z");
+test("merchant seconds are explicit, validated, and checked against the server clock", () => {
+  const f = new FormData();
+  f.set("receivedAmount", "500000");
+  f.set("qrisReference", "QR123456");
+  f.set("merchantConfirmed", "on");
+  f.set("merchantPaidAt", "2027-03-07T23:37");
+  for (let n = 0; n < 60; n++) {
+    f.set("merchantSecond", String(n).padStart(2, "0"));
+    const p = q.parseMerchantPayment(f, now);
+    assert.equal(p.paidAt.getTime(), Date.UTC(2027, 2, 7, 16, 37, n));
+    assert.equal(p.precision, "second");
+  }
+  for (const bad of ["0", "60", "-1", "1e1", " 5", "ab", "000"]) {
+    f.set("merchantSecond", bad);
+    assert.throws(() => q.parseMerchantPayment(f, now), /INVALID_TIME/);
+  }
+  f.set("merchantSecond", "37");
+  assert.throws(() => q.parseMerchantPayment(f, now, true), /INVALID_TIME/);
+  f.append("merchantSecond", "36");
+  assert.throws(() => q.parseMerchantPayment(f, now), /INVALID_TIME/);
+  f.set("merchantPaidAt", "2027-03-08T00:00");
+  f.set("merchantSecond", "11");
+  assert.throws(() => q.parseMerchantPayment(f, now), /INVALID_TIME/);
+  f.set("merchantSecond", "10");
+  assert.equal(+q.parseMerchantPayment(f, now).paidAt, now);
+  f.set("merchantSecond", "");
+  assert.equal(q.parseMerchantPayment(f, now).precision, "minute");
+});
+test("the :38 cutoff only applies at its actual timestamp, even when confirmed", () => {
+  const start = new Date("2027-03-07T15:38:38Z");
+  const end = new Date("2027-03-07T16:38:38Z");
+  const check = (time) =>
+    q.assertPaymentWindow(
+      new Date("2027-03-07T" + time + "Z"),
+      start,
+      end,
+      new Date(now),
+      true,
+      "second",
+    );
+  assert.throws(() => check("15:38:37"), /INVALID_TIME/);
+  check("15:38:38");
+  check("16:36:00");
+  check("16:37:36");
+  check("16:38:37");
+  check("16:38:38");
+  assert.throws(() => check("16:38:39"), /LATE_PAYMENT/);
+});
 function parse(time, zone = "WIB", clock = now, buyer = false) {
   const f = new FormData();
   for (const [k, v] of Object.entries({

@@ -1,6 +1,19 @@
 "use client";
 import { useEffect, useId, useState } from "react";
-import { parsePaymentMinute } from "@/lib/qris-review";
+import { assertPaymentWindow, parsePaymentMinute } from "@/lib/qris-review";
+
+const secondOptions = Array.from({ length: 60 }, (_, i) =>
+  String(i).padStart(2, "0"),
+);
+
+function wibTime(iso: string, en: boolean) {
+  return new Date(iso).toLocaleString(en ? "en-GB" : "id-ID", {
+    timeZone: "Asia/Jakarta",
+    dateStyle: "medium",
+    timeStyle: "medium",
+    hourCycle: "h23",
+  });
+}
 
 function localMinute(ms: number, zone: string) {
   const d = new Date(
@@ -28,6 +41,7 @@ export function PaymentTime({
   const id = useId();
   const [zone, setZone] = useState("WIB");
   const [time, setTime] = useState("");
+  const [second, setSecond] = useState("");
   const [clock, setClock] = useState<number>();
   const [invalid, setInvalid] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -70,22 +84,48 @@ export function PaymentTime({
       document.removeEventListener("visibilitychange", sync);
     };
   }, []);
-  const first = min ? localMinute(Date.parse(min), zone) : undefined;
-  const last = Math.min(clock ?? Infinity, max ? Date.parse(max) : Infinity);
-  const limit = Number.isFinite(last) ? localMinute(last, zone) : undefined;
+  const limit =
+    buyer && clock !== undefined ? localMinute(clock, zone) : undefined;
   let instant: Date | undefined;
+  let boundary = false;
+  let warning = "";
   try {
-    if (time) instant = parsePaymentMinute(time, zone);
-  } catch {}
-  const bad =
-    invalid ||
-    (!!time &&
-      (!instant || (!!first && time < first) || (!!limit && time > limit)));
-  const boundary =
-    !buyer &&
-    instant &&
-    ((min && +instant < Date.parse(min)) ||
-      (max && +instant + 60000 > Date.parse(max)));
+    if (time) {
+      instant = parsePaymentMinute(time, zone);
+      if (second) instant.setUTCSeconds(Number(second));
+      assertPaymentWindow(
+        instant,
+        min ? new Date(min) : new Date(0),
+        max ? new Date(max) : null,
+        new Date(clock ?? +instant),
+        false,
+        second ? "second" : "minute",
+      );
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === "BOUNDARY_REVIEW") {
+      boundary = true;
+    } else if (instant && max && +instant > Date.parse(max)) {
+      warning = en
+        ? "Payment is past the deadline. Check the statement and open reconciliation."
+        : "Waktu pembayaran melewati batas. Cek mutasi dan buka rekonsiliasi.";
+    } else if (instant && min && +instant < Date.parse(min)) {
+      warning = en
+        ? "This is before the allowed start. Check the date and hour in WIB."
+        : "Waktu ini terlalu awal. Cek lagi tanggal dan jam dalam WIB.";
+    } else {
+      warning = en
+        ? "Enter a valid time that is not in the future."
+        : "Pastikan tanggal dan jam benar dan tidak melebihi waktu sekarang.";
+    }
+  }
+  const bad = !!warning || (invalid && !time);
+  function update(minute: string, seconds: string) {
+    setInvalid(false);
+    setTime(minute);
+    setSecond(seconds);
+    onChange?.(minute && seconds ? minute + ":" + seconds : minute);
+  }
   return (
     <div style={{ minWidth: 0, display: "grid", gap: 6 }}>
       {buyer && (
@@ -105,55 +145,97 @@ export function PaymentTime({
           </select>
         </label>
       )}
-      <label>
-        {buyer
-          ? en
-            ? "Payment time on receipt"
-            : "Tanggal dan jam di struk"
-          : context === "refund"
+      <div className={buyer ? undefined : "merchant-time-fields"}>
+        <label style={{ minWidth: 0 }}>
+          {buyer
             ? en
-              ? "Refund transfer time"
-              : "Waktu transfer pengembalian"
-            : en
-              ? "Merchant payment time"
-              : "Waktu uang masuk ke merchant"}{" "}
-        ({zone})
-        <input
-          style={{
-            minWidth: 0,
-            maxWidth: "100%",
-            boxSizing: "border-box",
-            width: "100%",
-          }}
-          type="datetime-local"
-          required
-          name={name}
-          step={60}
-          min={first}
-          max={limit}
-          value={time}
-          aria-invalid={bad}
-          aria-describedby={id}
-          onInvalid={() => setInvalid(true)}
-          onChange={(e) => {
-            setInvalid(false);
-            setTime(e.target.value);
-            onChange?.(e.target.value);
-          }}
-        />
-      </label>
+              ? "Payment time on receipt"
+              : "Tanggal dan jam di struk"
+            : context === "refund"
+              ? en
+                ? "Refund transfer time"
+                : "Waktu transfer pengembalian"
+              : en
+                ? "Merchant payment time"
+                : "Waktu uang masuk ke merchant"}{" "}
+          ({zone})
+          <input
+            style={{
+              minWidth: 0,
+              maxWidth: "100%",
+              boxSizing: "border-box",
+              width: "100%",
+            }}
+            type="datetime-local"
+            required
+            name={name}
+            step={60}
+            // Native pickers can restrict the minute wheel to the start hour's
+            // minimum. Validate the complete WIB timestamp instead.
+            max={limit}
+            ref={(field) => {
+              field?.setCustomValidity(warning);
+            }}
+            value={time}
+            aria-invalid={bad}
+            aria-describedby={id}
+            onInvalid={() => setInvalid(true)}
+            onChange={(e) =>
+              update(e.target.value, e.target.value ? second : "")
+            }
+          />
+        </label>
+        {!buyer && (
+          <label>
+            {en ? "Seconds" : "Detik"}
+            <select
+              name="merchantSecond"
+              value={second}
+              aria-describedby={id}
+              onChange={(e) => update(time, e.target.value)}
+            >
+              <option value="">—</option>
+              {secondOptions.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
       <small id={id}>
+        {!buyer && (
+          <>
+            {en
+              ? "Leave seconds blank if not shown."
+              : "Kosongkan detik jika tidak tertera."}
+            {min && (
+              <>
+                <br />
+                {en ? "From " : "Mulai "}
+                {wibTime(min, en)} WIB
+              </>
+            )}
+            {max && (
+              <>
+                <br />
+                {en ? "Until " : "Sampai "}
+                {wibTime(max, en)} WIB
+              </>
+            )}
+            <br />
+          </>
+        )}
         {bad ? (
           <span role="alert">
             {!time
               ? en
                 ? "Enter a date and time."
                 : "Isi tanggal dan jam."
-              : en
-                ? "Check the date and time against the permitted period."
-                : "Cek lagi tanggal dan jamnya. Pastikan sesuai batas waktu."}
+              : warning}
           </span>
-        ) : instant ? (
+        ) : instant && buyer ? (
           <output>
             {instant
               .toLocaleString(en ? "en-GB" : "id-ID", {
@@ -182,10 +264,15 @@ export function PaymentTime({
       </small>
       {boundary && !bad && (
         <label className="check">
-          <input key={time} type="checkbox" required name="boundaryConfirmed" />
+          <input
+            key={time + second}
+            type="checkbox"
+            required
+            name="boundaryConfirmed"
+          />
           {en
-            ? "This minute overlaps the time limit. I checked the exact seconds on the statement and the transfer was within the allowed period."
-            : "Menit ini bertepatan dengan batas waktu. Saya sudah cek detik di mutasi dan transfer masih dalam waktu yang diizinkan."}
+            ? "I checked the exact time on the statement. The transfer was within the allowed period."
+            : "Saya sudah cek waktu di mutasi. Transfer masih dalam batas waktu."}
         </label>
       )}
     </div>

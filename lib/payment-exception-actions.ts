@@ -109,6 +109,7 @@ export async function resolvePaymentException(form: FormData) {
           null,
           new Date(clock.checked_at),
           form.get("boundaryConfirmed") === "on",
+          refund.precision,
         );
         await tx`UPDATE orders SET status='REFUNDED' WHERE id=${p.source_id}`;
         await tx`INSERT INTO order_status_history(order_id,actor_id,from_status,to_status) VALUES(${p.source_id},${actor.id},'EXPIRED','REFUNDED')`;
@@ -248,7 +249,9 @@ export async function reopenLatePayment(form: FormData) {
         (Number(request.reported_amount ?? p.received_amount) !==
           payment.receivedAmount ||
           referenceKey(request.reference) !== key ||
-          +new Date(request.merchant_paid_at) !== +payment.paidAt);
+          // Buyer receipts only capture minutes. Keep Finance's exact seconds.
+          Math.floor(+new Date(request.merchant_paid_at) / 60000) !==
+            Math.floor(+payment.paidAt / 60000));
       const explanation = String(form.get("differenceReason") ?? "").trim();
       if (
         mismatch &&
@@ -264,6 +267,7 @@ export async function reopenLatePayment(form: FormData) {
         null,
         new Date(clock.checked_at),
         form.get("boundaryConfirmed") === "on",
+        payment.precision,
       );
       let deadline: Date;
 

@@ -96,24 +96,26 @@ export function validReference(value: string) {
   );
 }
 
-// A statement minute represents [start, start + 60s). Payment endpoints
-// are inclusive. A crossing needs a human check, never an invented second.
+// A statement displays either an entire minute or a specific second.
+// Check the interval at the supplied precision, including fractional DB times.
 export function assertPaymentWindow(
   paidAt: Date,
   start: Date,
   end: Date | null,
   now: Date,
   confirmed: boolean,
+  precision: "minute" | "second" = "minute",
 ) {
   const t = paidAt.getTime();
+  const until = t + (precision === "second" ? 1000 : 60000);
   if (
     ![t, +start, +now, ...(end ? [+end] : [])].every(Number.isFinite) ||
     t > +now ||
-    t + 60000 <= +start
+    until <= +start
   )
     throw new QrisReviewError("INVALID_TIME");
   if (end && t > +end) throw new QrisReviewError("LATE_PAYMENT");
-  if (!confirmed && (t < +start || (end && t + 60000 > +end)))
+  if (!confirmed && (t < +start || (end && until > +end)))
     throw new QrisReviewError("BOUNDARY_REVIEW");
 }
 export function parsePaymentMinute(time: string, zone: string) {
@@ -148,11 +150,26 @@ export function parseMerchantPayment(
   const zone = String(form.get("paymentZone") ?? "WIB");
   if (!buyer && zone !== "WIB") throw new QrisReviewError("INVALID_TIME");
   const paidAt = parsePaymentMinute(time, zone);
+  const seconds = form.getAll("merchantSecond");
+  const second = seconds[0] ?? "";
+  if (
+    seconds.length > 1 ||
+    typeof second !== "string" ||
+    (second !== "" && (buyer || !/^[0-5]\d$/.test(second)))
+  )
+    throw new QrisReviewError("INVALID_TIME");
+  const precision: "minute" | "second" = second === "" ? "minute" : "second";
+  if (second !== "") paidAt.setUTCSeconds(Number(second));
   if (!Number.isFinite(now) || paidAt.valueOf() > now)
     throw new QrisReviewError("INVALID_TIME");
   if (form.get("merchantConfirmed") !== "on")
     throw new QrisReviewError("UNCONFIRMED");
-  return { receivedAmount: Number(amount), bankReference: reference, paidAt };
+  return {
+    receivedAmount: Number(amount),
+    bankReference: reference,
+    paidAt,
+    precision,
+  };
 }
 
 export const transactionLabels = {

@@ -134,10 +134,54 @@ test("05 receipt keeps local minute and zone, previews WIB and refreshes the ser
   assert.ok(await time.evaluate((el) => el === document.activeElement));
 });
 
+test("Finance can move below 38 minutes and seconds within the valid hour", async (t) => {
+  const { page, field, time, fill, checked, approve, confirm } = await fixture(
+    t,
+    {
+      min: "2027-03-07T15:38:38Z",
+      max: "2027-03-07T16:38:38Z",
+    },
+  );
+  await fill();
+  const seconds = field("merchantSecond");
+  assert.equal(await seconds.locator("option").count(), 61);
+  assert.equal(await seconds.inputValue(), "");
+  assert.equal(await time.getAttribute("min"), null);
+  await time.fill("2027-03-07T23:37");
+  await checked.check();
+  for (const s of ["38", "37", "36", "00", "59", "05"]) {
+    await seconds.selectOption(s);
+    assert.equal(await time.evaluate((el) => el.checkValidity()), true);
+    assert.equal(await checked.isChecked(), false);
+  }
+  await time.fill("2027-03-07T22:38");
+  await seconds.selectOption("37");
+  assert.equal(await time.evaluate((el) => el.checkValidity()), false);
+  await seconds.selectOption("38");
+  assert.equal(await time.evaluate((el) => el.checkValidity()), true);
+  await time.fill("2027-03-07T23:38");
+  await seconds.selectOption("39");
+  assert.equal(await time.evaluate((el) => el.checkValidity()), false);
+  await time.fill("2027-03-07T23:36");
+  await seconds.selectOption("07");
+  await checked.check();
+  await approve.click();
+  await confirm.waitFor();
+  assert.match(
+    await page.getByRole("dialog").innerText(),
+    /23[.:]36[.:]07 WIB/,
+  );
+  await confirm.click();
+  await page.waitForFunction(() => saved.length === 1);
+  assert.equal(await page.evaluate(() => saved[0].merchantSecond), "07");
+});
+
 test("05 merchant requires independent confirmation at both inclusive bounds", async (t) => {
   const { time, field } = await fixture(t);
-  assert.equal(await time.getAttribute("min"), "2027-03-07T23:00");
-  assert.equal(await time.getAttribute("max"), "2027-03-07T23:59");
+  await time.fill("2027-03-07T22:59");
+  assert.equal(await time.evaluate((el) => el.checkValidity()), false);
+  await time.fill("2027-03-08T00:00");
+  assert.equal(await time.evaluate((el) => el.checkValidity()), false);
   await time.fill("2027-03-07T23:00");
   const boundary = field("boundaryConfirmed");
   assert.ok(await boundary.evaluate((el) => el.required));
@@ -146,6 +190,32 @@ test("05 merchant requires independent confirmation at both inclusive bounds", a
   assert.equal(await boundary.isChecked(), false);
   await time.fill("2027-03-07T23:20");
   assert.equal(await boundary.count(), 0);
+});
+
+test("donation review accepts 00 after midnight and blocks future seconds until the clock catches up", async (t) => {
+  const { page, field, time } = await fixture(t, {
+    sourceType: "DONATION",
+    locale: "en",
+    min: "2027-03-07T16:38:38Z",
+    max: "2027-03-07T17:38:38Z",
+  });
+  const seconds = field("merchantSecond");
+  await time.fill("2027-03-08T00:20");
+  await seconds.selectOption("00");
+  assert.ok(await time.evaluate((el) => el.checkValidity()));
+  await seconds.selectOption("59");
+  assert.equal(await time.evaluate((el) => el.checkValidity()), false);
+  await page.getByText(/not in the future/).waitFor();
+  await page.evaluate(() => {
+    window.now += 60000;
+    window.dispatchEvent(new Event("online"));
+  });
+  await page.waitForFunction(
+    () => document.querySelector("[name=merchantPaidAt]").validity.valid,
+  );
+  assert.equal(await seconds.inputValue(), "59");
+  await time.clear();
+  assert.equal(await seconds.inputValue(), "");
 });
 
 test("06 mismatched amount blocks approval and edits clear the check", async (t) => {

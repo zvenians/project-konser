@@ -21,11 +21,17 @@ export function ReceiptComparison({
     if (!form) return;
     function compare(event?: Event) {
       if (!form) return;
-      if (event?.target instanceof HTMLInputElement) {
+      if (
+        event?.target instanceof HTMLInputElement ||
+        event?.target instanceof HTMLSelectElement
+      ) {
         if (
-          !["receivedAmount", "qrisReference", "merchantPaidAt"].includes(
-            event.target.name,
-          )
+          ![
+            "receivedAmount",
+            "qrisReference",
+            "merchantPaidAt",
+            "merchantSecond",
+          ].includes(event.target.name)
         )
           return;
         for (const name of ["identityMatched", "merchantConfirmed"]) {

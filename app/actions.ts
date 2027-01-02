@@ -698,6 +698,7 @@ async function reviewQrisOrder(form: FormData, approve: boolean) {
         new Date(order.expires_at),
         new Date(clock.checked_at),
         form.get("boundaryConfirmed") === "on",
+        payment.precision,
       );
     }
 
@@ -826,6 +827,7 @@ async function reviewQrisDonation(form: FormData, approve: boolean) {
         new Date(donation.expires_at),
         new Date(clock.checked_at),
         form.get("boundaryConfirmed") === "on",
+        payment.precision,
       );
     }
     if (payment && Number(donation.amount) !== payment.receivedAmount)

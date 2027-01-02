@@ -491,7 +491,7 @@ export function PaymentReviewActions({
               {en ? "Difference" : "Selisih"} Rp
               {(Number(amount) - total).toLocaleString("id-ID")}
               <br />
-              {paidAt.replace("T", " ").replace(":", ".")} WIB
+              {paidAt.replace("T", " ").replaceAll(":", ".")} WIB
             </>
           ) : en ? (
             "The rejection and this reason will be recorded:"
